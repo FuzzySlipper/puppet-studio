@@ -1,0 +1,4336 @@
+/* Catchlight's default theme. Hosts override tokens or compose the unstyled
+ * React parts; every rule stays inside this layer and the .catchlight root. */
+@layer catchlight {
+  .catchlight {
+    /* The blues are the gradient stops in assets/logo.svg. */
+    --cl-accent: #72bffb;
+    --cl-accent-hover: #9bd3fd;
+    --cl-accent-strong: #68b7f7;
+    --cl-on-accent: #0b2233;
+    --cl-accent-soft: #16303f;
+    --cl-selection-text: #dcefff;
+    /* Anything an agent said or is doing. */
+    --cl-agent: #b9a3ff;
+    --cl-agent-soft: #241f3d;
+    --cl-ok: #7fd6a4;
+    --cl-warn: #e9bd81;
+    --cl-danger: #f5a6a6;
+    --cl-record: #dc3345;
+    --cl-record-hover: #c2293a;
+    --cl-record-marker: #ff6370;
+    --cl-record-text: #ffcbc7;
+    --cl-record-soft: #33222a;
+    /* Backdrop, input wells, panels, controls, darkest first. The stage is
+     * the colour the viewport clears to (CLEAR in the wasm viewport). */
+    --cl-crust: #090b0e;
+    --cl-well: #0d1014;
+    --cl-bg: #171d22;
+    --cl-mantle: #14181d;
+    --cl-surface: #1d232a;
+    --cl-surface-raised: #272f38;
+    --cl-surface-active: #323c47;
+    --cl-border: #20262d;
+    --cl-border-strong: #333d48;
+    --cl-divider: #1e242b;
+    --cl-text: #e7ebef;
+    --cl-text-secondary: #b3bcc6;
+    --cl-text-dim: #8491a0;
+    --cl-radius: 6px;
+    --cl-radius-large: 12px;
+    --cl-gutter: 6px;
+    --cl-font:
+      "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --cl-font-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    --cl-font-size: 13px;
+    --cl-font-size-small: 11px;
+    --cl-shadow: 0 16px 64px #0008, 0 1px 4px #0006;
+    --cl-island-shadow: 0 6px 18px #0006, 0 1px 2px #0006;
+    --cl-control-height: 28px;
+    --cl-row-height: 28px;
+    --cl-label-width: 70px;
+    --cl-panel-width: 248px;
+    --cl-properties-width: 304px;
+    --cl-toolbar-height: 44px;
+    --cl-model-tabs-height: 0px;
+    --cl-status-height: 24px;
+    inline-size: 100%;
+    block-size: 100%;
+    min-block-size: 0;
+    background: var(--cl-crust);
+    color: var(--cl-text);
+    font: var(--cl-font-size) / 1.5 var(--cl-font);
+    color-scheme: dark;
+    accent-color: var(--cl-accent);
+    isolation: isolate;
+    -webkit-font-smoothing: antialiased;
+  }
+  .catchlight *,
+  .catchlight *::before,
+  .catchlight *::after {
+    box-sizing: border-box;
+  }
+  .catchlight :focus-visible {
+    outline: 2px solid var(--cl-accent);
+    outline-offset: 2px;
+  }
+  .catchlight ::selection {
+    background: var(--cl-accent);
+    color: var(--cl-crust);
+  }
+  .catchlight :where(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+  }
+  .catchlight :where(button, summary, select) {
+    -webkit-tap-highlight-color: transparent;
+  }
+  .catchlight button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 3px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--cl-radius);
+    background: var(--cl-surface);
+    cursor: pointer;
+    line-height: 1.4;
+    white-space: nowrap;
+    transition:
+      background 0.12s,
+      border-color 0.12s,
+      color 0.12s;
+    min-height: var(--cl-control-height);
+  }
+  .catchlight button:hover:not(:disabled) {
+    background: var(--cl-surface-raised);
+    color: var(--cl-text);
+  }
+  .catchlight button:active:not(:disabled) {
+    background: var(--cl-surface-active);
+  }
+  .catchlight button:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .catchlight button[data-primary] {
+    color: var(--cl-on-accent);
+    background: var(--cl-accent);
+    font-weight: 650;
+  }
+  .catchlight button[data-primary]:hover:not(:disabled) {
+    background: var(--cl-accent-hover);
+    color: var(--cl-on-accent);
+  }
+  .catchlight button[data-catchlight-icon-button] {
+    padding: 4px;
+    background: transparent;
+    color: var(--cl-text-secondary);
+    width: var(--cl-control-height);
+    height: var(--cl-control-height);
+    flex: 0 0 var(--cl-control-height);
+  }
+  .catchlight button[aria-pressed="true"] {
+    background: var(--cl-accent-soft);
+    border-color: transparent;
+    color: var(--cl-selection-text);
+  }
+  .catchlight button[data-catchlight-danger] {
+    color: var(--cl-danger);
+    background: color-mix(in srgb, var(--cl-danger) 6%, transparent);
+  }
+  .catchlight
+    :where(input:not([type="range"]):not([type="checkbox"]), select, textarea) {
+    border-radius: var(--cl-radius);
+    background: var(--cl-surface);
+    padding: 3px 8px;
+    width: 100%;
+    min-width: 0;
+    outline-offset: 0;
+    min-height: var(--cl-control-height);
+    border: 1px solid transparent;
+  }
+  .catchlight :where(input, textarea)::placeholder {
+    color: var(--cl-text-dim);
+    opacity: 0.8;
+  }
+  .catchlight input[type="number"] {
+    font-variant-numeric: tabular-nums;
+    -moz-appearance: textfield;
+  }
+  .catchlight input::-webkit-inner-spin-button,
+  .catchlight input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .catchlight input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    cursor: pointer;
+  }
+  .catchlight input[type="range"] {
+    appearance: none;
+    width: 100%;
+    min-width: 0;
+    border-radius: 3px;
+    cursor: pointer;
+    height: 24px;
+    background: linear-gradient(var(--cl-surface-active), var(--cl-surface-active)) center / 100% 3px no-repeat;
+  }
+  .catchlight input[type="range"]::-webkit-slider-thumb {
+    appearance: none;
+    border-radius: 50%;
+    background: var(--cl-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--cl-accent) 8.6%, transparent);
+    width: 12px;
+    height: 12px;
+  }
+  .catchlight input[type="range"]::-moz-range-thumb {
+    border: 0;
+    border-radius: 50%;
+    background: var(--cl-accent);
+    width: 12px;
+    height: 12px;
+  }
+  .catchlight fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .catchlight fieldset:disabled {
+    opacity: 0.6;
+  }
+  .catchlight :where(h1, h2, h3, p, ul) {
+    margin: 0;
+  }
+  .catchlight ul {
+    padding: 0;
+    list-style: none;
+  }
+  .catchlight svg {
+    flex-shrink: 0;
+    vertical-align: middle;
+  }
+  .catchlight kbd {
+    font: 11px/1.6 var(--cl-font);
+    color: var(--cl-text-dim);
+    border: 1px solid var(--cl-border-strong);
+    padding: 0 4px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .catchlight hr {
+    border: 0;
+    border-top: 1px solid var(--cl-border);
+    margin: 5px 0;
+  }
+  .catchlight small {
+    font-size: var(--cl-font-size-small);
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-hidden-file] {
+    display: none;
+  }
+  .catchlight * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--cl-surface-active) transparent;
+  }
+  .catchlight [data-catchlight-workspace] {
+    display: grid;
+    grid-template-columns:
+      var(--cl-panel-width) minmax(0, 1fr)
+      var(--cl-properties-width);
+    grid-template-areas: "toolbar toolbar toolbar" "left center right" "status status status";
+    grid-template-rows: var(--cl-toolbar-height) minmax(0, 1fr) var(--cl-status-height);
+    column-gap: var(--cl-gutter);
+    padding-inline: var(--cl-gutter);
+    height: 100%;
+    overflow: hidden;
+    position: relative;
+    background: var(--cl-crust);
+  }
+  .catchlight [data-catchlight-toolbar] {
+    grid-area: toolbar;
+    display: flex;
+    align-items: center;
+    z-index: 10;
+    gap: 10px;
+    padding: 0 6px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-brand] {
+    display: inline-flex;
+    gap: 9px;
+    align-items: center;
+    color: var(--cl-text);
+    text-decoration: none;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.5px;
+    flex-shrink: 0;
+  }
+  .catchlight [data-catchlight-logo] {
+    display: block;
+    flex-shrink: 0;
+  }
+  .catchlight [data-catchlight-main-menus],
+  .catchlight [data-catchlight-history-tools] {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .catchlight [data-catchlight-command-trigger] {
+    margin-left: auto;
+    justify-content: start;
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    background: var(--cl-well);
+    border: 1px solid var(--cl-border);
+    padding-inline: 8px 6px;
+  }
+  .catchlight [data-catchlight-command-trigger] kbd {
+    margin-left: 14px;
+  }
+  .catchlight [data-catchlight-save-state] {
+    color: var(--cl-text-dim);
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-save-state] i,
+  .catchlight [data-catchlight-environment] i {
+    width: 5px;
+    height: 5px;
+    background: var(--cl-accent);
+    border-radius: 50%;
+  }
+  .catchlight [data-catchlight-save-state] i[data-dirty] {
+    background: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-menu] {
+    position: relative;
+  }
+  .catchlight [data-catchlight-menu] > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    color: var(--cl-text-secondary);
+    padding: 3px 8px;
+    min-height: var(--cl-control-height);
+    cursor: pointer;
+    border-radius: 5px;
+    font-size: 12px;
+  }
+  .catchlight summary::-webkit-details-marker {
+    display: none;
+  }
+  .catchlight [data-catchlight-menu] > summary:hover,
+  .catchlight [data-catchlight-menu][open] > summary {
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-menu] > div {
+    position: absolute;
+    z-index: 30;
+    left: 0;
+    top: calc(100% + 5px);
+    min-width: 222px;
+    padding: 4px;
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 9px;
+    background: var(--cl-surface);
+    box-shadow: var(--cl-shadow);
+  }
+  .catchlight [data-catchlight-menu] > div > button {
+    width: 100%;
+    justify-content: flex-start;
+    background: transparent;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-menu] > div > button svg {
+    width: 15px;
+    height: 15px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-menu] > div > button kbd {
+    margin-left: auto;
+  }
+  .catchlight [data-catchlight-model-tabs] {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 2px;
+    padding-left: 10px;
+    border-left: 1px solid var(--cl-border);
+    margin-block: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .catchlight [data-catchlight-model-tabs] > button {
+    flex: none;
+  }
+  .catchlight [data-catchlight-version-select] {
+    position: relative;
+    flex: none;
+  }
+  .catchlight [data-catchlight-version-trigger] {
+    gap: 6px;
+    max-width: 220px;
+    padding-inline: 8px 6px;
+    background: transparent;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-version-trigger]:hover:not(:disabled),
+  .catchlight [data-catchlight-version-select][data-open] > [data-catchlight-version-trigger] {
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-version-select][data-viewing] > [data-catchlight-version-trigger] {
+    color: var(--cl-text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cl-warn) 55%, var(--cl-border));
+  }
+  .catchlight [data-catchlight-version-trigger] [data-catchlight-version-label] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-version-badge] {
+    flex: none;
+    min-width: 26px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--cl-surface-raised);
+    color: var(--cl-text-secondary);
+    font-family: var(--cl-font-mono);
+    font-size: 10.5px;
+    font-weight: 650;
+    text-align: center;
+  }
+  .catchlight [data-catchlight-version-badge][data-active] {
+    background: var(--cl-accent-soft);
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-version-popover] {
+    position: absolute;
+    z-index: 30;
+    left: 0;
+    top: calc(100% + 5px);
+    width: 300px;
+    max-width: calc(100vw - 16px);
+    padding: 4px;
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 9px;
+    background: var(--cl-surface);
+    box-shadow: var(--cl-shadow);
+  }
+  .catchlight [data-catchlight-version-list] {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .catchlight [data-catchlight-version-option] {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 8px;
+    width: 100%;
+    min-height: 0;
+    padding: 6px 8px;
+    background: transparent;
+    text-align: left;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-version-option]:hover,
+  .catchlight [data-catchlight-version-option]:focus-visible {
+    background: var(--cl-surface-raised);
+  }
+  .catchlight [data-catchlight-version-option][aria-selected="true"] {
+    background: var(--cl-surface-active);
+  }
+  .catchlight [data-catchlight-version-row] {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+  .catchlight [data-catchlight-version-row] [data-catchlight-version-label] {
+    color: var(--cl-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-version-row] > small {
+    display: flex;
+    gap: 8px;
+    color: var(--cl-text-dim);
+    font-size: var(--cl-font-size-small);
+  }
+  .catchlight [data-catchlight-version-author] {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .catchlight [data-catchlight-version-author][data-role="agent"] {
+    color: var(--cl-agent);
+  }
+  .catchlight [data-catchlight-version-summary] {
+    color: var(--cl-text-secondary);
+    font-size: var(--cl-font-size-small);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .catchlight [data-catchlight-version-empty],
+  .catchlight [data-catchlight-version-kept] {
+    margin: 0;
+    padding: 6px 8px;
+    color: var(--cl-text-dim);
+    font-size: var(--cl-font-size-small);
+  }
+  .catchlight [data-catchlight-version-kept="unreadable"] {
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-version-save-open] {
+    width: 100%;
+    justify-content: flex-start;
+    margin-top: 4px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--cl-border);
+    border-radius: 0 0 6px 6px;
+    background: transparent;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-version-save] {
+    display: flex;
+    gap: 6px;
+    margin-top: 4px;
+    padding: 6px 4px 2px;
+    border-top: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-version-save] input {
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-version-banner] {
+    position: absolute;
+    z-index: 6;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100% - 24px);
+    padding: 6px 6px 6px 12px;
+    border: 1px solid color-mix(in srgb, var(--cl-warn) 45%, var(--cl-border-strong));
+    border-radius: 999px;
+    background: var(--cl-surface);
+    box-shadow: var(--cl-island-shadow);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-version-banner] > svg {
+    color: var(--cl-warn);
+    flex: none;
+  }
+  .catchlight [data-catchlight-version-banner] > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .catchlight [data-catchlight-version-banner] small {
+    color: var(--cl-text-dim);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-version-banner] > button {
+    flex: none;
+    border-radius: 999px;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-version-chip] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: fit-content;
+    min-height: 0;
+    padding: 1px 7px;
+    border: 1px solid color-mix(in srgb, var(--cl-agent) 40%, var(--cl-border));
+    border-radius: 999px;
+    background: var(--cl-agent-soft);
+    color: var(--cl-agent);
+    font-family: var(--cl-font-mono);
+    font-size: 11px;
+    font-weight: 650;
+  }
+  .catchlight button[data-catchlight-version-chip]:hover {
+    border-color: var(--cl-agent);
+  }
+  .catchlight [data-catchlight-session-list] {
+    display: flex;
+    min-width: 0;
+    gap: 2px;
+  }
+  .catchlight [data-catchlight-session] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 200px;
+    height: var(--cl-control-height);
+    padding: 0 4px 0 10px;
+    border-radius: var(--cl-radius);
+  }
+  .catchlight [data-catchlight-session][data-current] {
+    background: var(--cl-surface);
+    box-shadow: inset 0 0 0 1px var(--cl-border-strong);
+  }
+  .catchlight [data-catchlight-session] > button:first-child {
+    min-width: 0;
+    flex: 1;
+    padding: 0;
+    background: transparent;
+    text-align: left;
+    justify-content: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-session][data-current] > button:first-child {
+    color: var(--cl-text);
+  }
+  .catchlight
+    [data-catchlight-session][data-dirty]
+    > button:first-child::after {
+    content: "";
+    display: inline-block;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-session-close] {
+    padding: 0 4px;
+    background: transparent;
+    min-height: 20px;
+    color: var(--cl-text-dim);
+    opacity: 0;
+  }
+  .catchlight [data-catchlight-session]:hover [data-catchlight-session-close],
+  .catchlight [data-catchlight-session][data-current] [data-catchlight-session-close],
+  .catchlight [data-catchlight-session-close]:focus-visible {
+    opacity: 1;
+  }
+  .catchlight [data-catchlight-panel] {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--cl-mantle);
+    border: 1px solid var(--cl-border);
+    border-radius: var(--cl-radius-large);
+  }
+  .catchlight [data-catchlight-panel="left"] {
+    grid-area: left;
+  }
+  .catchlight [data-catchlight-panel="right"] {
+    grid-area: right;
+  }
+  .catchlight [data-catchlight-panel-tabs] {
+    display: flex;
+    align-items: stretch;
+    flex-shrink: 0;
+    gap: 16px;
+    height: 38px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--cl-divider);
+  }
+  .catchlight [data-catchlight-panel-tabs] > button {
+    border-radius: 0;
+    background: transparent;
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    font-weight: 600;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    padding: 0 1px;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-panel-tabs] > button:hover {
+    background: transparent;
+  }
+  .catchlight [data-catchlight-panel-tabs] > button[data-active] {
+    color: var(--cl-text);
+    border-bottom-color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-panel-scroll] {
+    overflow: auto;
+    min-height: 0;
+    flex: 1;
+  }
+  .catchlight [data-catchlight-panel-scroll] > [data-catchlight-search] {
+    margin: 14px;
+  }
+  .catchlight [data-catchlight-search] {
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    color: var(--cl-text-dim);
+    min-width: 0;
+    background: var(--cl-well);
+    border: 1px solid var(--cl-border);
+    border-radius: 6px;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-search] input {
+    border: 0 !important;
+    background: transparent !important;
+    padding: 2px 0;
+    min-height: 26px;
+    box-shadow: none;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-search]:focus-within {
+    border-color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-search] input:focus-visible {
+    outline: none;
+  }
+  .catchlight [data-catchlight-tree-tools] {
+    display: flex;
+    gap: 4px;
+    padding: 8px 8px 6px;
+  }
+  .catchlight [data-catchlight-tree-tools] [data-catchlight-search] {
+    flex: 1;
+  }
+  .catchlight [data-catchlight-tree-tools] [data-catchlight-menu] > div {
+    left: auto;
+    right: 0;
+  }
+  .catchlight [data-catchlight-tree-scroll] {
+    overflow: auto;
+    min-height: 0;
+    flex: 1;
+    padding: 0 6px;
+  }
+  .catchlight [data-catchlight-node-tree] {
+    padding-bottom: 20px;
+  }
+  .catchlight [data-catchlight-node] > ul {
+    margin-left: 9px;
+    padding-left: 5px;
+    border-left: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-node-row] {
+    display: flex;
+    align-items: center;
+    min-height: var(--cl-row-height);
+    border-radius: 5px;
+    padding: 0 4px 0 2px;
+    gap: 5px;
+    border: 1px solid transparent;
+  }
+  .catchlight [data-catchlight-node-row]:hover {
+    background: #ffffff05;
+  }
+  .catchlight
+    [data-catchlight-node][data-selected]
+    > [data-catchlight-node-row] {
+    background: var(--cl-accent-soft);
+    border-color: transparent;
+  }
+  .catchlight
+    [data-catchlight-node][data-selected]
+    > [data-catchlight-node-row]
+    [data-catchlight-node-label] {
+    color: var(--cl-selection-text);
+    font-weight: 550;
+  }
+  .catchlight
+    [data-catchlight-node][data-drop="into"]
+    > [data-catchlight-node-row] {
+    outline: 1px solid var(--cl-accent);
+  }
+  .catchlight
+    [data-catchlight-node][data-drop="before"]
+    > [data-catchlight-node-row] {
+    border-top-color: var(--cl-accent);
+  }
+  .catchlight
+    [data-catchlight-node][data-drop="after"]
+    > [data-catchlight-node-row] {
+    border-bottom-color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-disclosure-toggle],
+  .catchlight [data-catchlight-disclosure-spacer] {
+    width: 12px;
+    min-width: 12px;
+    min-height: 20px;
+    padding: 0;
+    background: transparent;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-kind-icon] {
+    color: var(--cl-text-dim);
+    display: flex;
+  }
+  .catchlight
+    [data-kind="spine"]
+    > [data-catchlight-node-row]
+    [data-catchlight-kind-icon] {
+    color: #d5bce9;
+  }
+  .catchlight
+    [data-kind="part"]
+    > [data-catchlight-node-row]
+    [data-catchlight-kind-icon] {
+    color: #b7c7df;
+  }
+  .catchlight [data-catchlight-node-label] {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    justify-content: start;
+    background: transparent;
+    padding: 0;
+    color: var(--cl-text-secondary);
+    font-size: 12.5px;
+    font-weight: 400;
+    border: 0;
+    min-height: 24px;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-node-label]:hover {
+    background: transparent !important;
+  }
+  .catchlight [data-catchlight-visibility] {
+    order: 5;
+    cursor: pointer;
+    display: flex;
+    color: var(--cl-text-dim);
+    position: relative;
+    opacity: 0;
+    flex-shrink: 0;
+  }
+  .catchlight [data-catchlight-node-row]:hover [data-catchlight-visibility] {
+    opacity: 1;
+  }
+  .catchlight [data-catchlight-visibility] input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+  }
+  .catchlight [data-catchlight-visibility]:focus-within {
+    outline: 1px solid var(--cl-accent);
+  }
+  .catchlight
+    [data-catchlight-node-row]:has(input:not(:checked))
+    [data-catchlight-node-label] {
+    opacity: 0.4;
+  }
+  .catchlight [data-catchlight-tree-footer] {
+    display: flex;
+    padding: 8px;
+    gap: 4px;
+    border-top: 1px solid var(--cl-divider);
+  }
+  .catchlight [data-catchlight-tree-footer] > button:first-child {
+    flex: 1;
+    justify-content: center;
+    font-size: 12px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight button[data-catchlight-import-artwork] {
+    padding-inline: 16px;
+  }
+  .catchlight
+    [data-catchlight-panel-scroll]
+    > [data-catchlight-import-artwork] {
+    margin-inline: 12px;
+    margin-bottom: 12px;
+    width: calc(100% - 24px);
+  }
+  /* Canvas, selection and posing shelf. */
+  .catchlight [data-catchlight-center] {
+    grid-area: center;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--cl-bg);
+    border: 1px solid var(--cl-border);
+    border-radius: var(--cl-radius-large);
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-canvas-toolbar] {
+    position: absolute;
+    z-index: 5;
+    inset: 10px 10px auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-canvas-toolbar] > * {
+    pointer-events: auto;
+  }
+  .catchlight [data-catchlight-workspace-modes] {
+    grid-column: 2;
+    display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+  }
+  .catchlight [data-catchlight-workspace-modes],
+  .catchlight [data-catchlight-tool-group],
+  .catchlight [data-catchlight-canvas-tools],
+  .catchlight [data-catchlight-zoom-tools],
+  .catchlight [data-catchlight-panel-toggle] {
+    background: color-mix(in srgb, var(--cl-surface) 86%, transparent);
+    backdrop-filter: blur(14px) saturate(1.3);
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 9px;
+    box-shadow: var(--cl-island-shadow);
+  }
+  .catchlight [data-catchlight-tool-group] {
+    padding: 2px;
+  }
+  .catchlight [data-catchlight-tool-group],
+  .catchlight [data-catchlight-zoom-tools] {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .catchlight [data-catchlight-zoom] {
+    background: transparent;
+
+    font-variant-numeric: tabular-nums;
+    padding: 3px;
+    font-size: 12px;
+    min-width: 47px;
+    color: var(--cl-selection-text);
+  }
+  .catchlight [data-catchlight-stage-wrap] {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 100px;
+    overflow: hidden;
+    background: var(--cl-bg);
+  }
+  .catchlight [data-catchlight-stage] {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-viewport] {
+    width: 100%;
+    height: 100%;
+    outline-offset: -2px;
+  }
+  .catchlight [data-catchlight-stage][data-tool="hand"] {
+    cursor: grab;
+  }
+  .catchlight [data-catchlight-stage][data-dragging] {
+    cursor: grabbing;
+  }
+  .catchlight [data-catchlight-selection-overlay],
+  .catchlight [data-catchlight-grid-overlay] {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-grid-overlay] {
+    background-image: radial-gradient(#ffffff40 0.7px, transparent 0.7px);
+    background-size: 24px 24px;
+    opacity: 0.32;
+  }
+  .catchlight [data-catchlight-selection-box] {
+    stroke: var(--cl-accent-strong);
+    fill: none;
+    stroke-width: 1;
+  }
+  .catchlight [data-catchlight-selection-corner],
+  .catchlight [data-catchlight-rotation-handle] {
+    fill: var(--cl-bg);
+    stroke: var(--cl-accent-strong);
+    stroke-width: 1.25;
+    pointer-events: all;
+    cursor: nwse-resize;
+  }
+  .catchlight [data-catchlight-rotation-handle] {
+    cursor: grab;
+  }
+  .catchlight [data-catchlight-rotation-stem] {
+    fill: none;
+    stroke: var(--cl-accent-strong);
+    stroke-width: 0.7;
+  }
+  .catchlight [data-catchlight-vertex-handle] {
+    pointer-events: all;
+    cursor: move;
+  }
+  .catchlight [data-catchlight-vertex-handle]:hover,
+  .catchlight [data-catchlight-selection-corner]:hover,
+  .catchlight [data-catchlight-rotation-handle]:hover {
+    fill: white;
+    stroke-width: 3;
+  }
+  .catchlight [data-catchlight-selection-overlay][data-gesturing] {
+    cursor: grabbing;
+  }
+  .catchlight [data-catchlight-mesh-lines] {
+    stroke: var(--cl-accent-strong);
+    fill: none;
+    stroke-width: 0.6;
+    opacity: 0.75;
+  }
+  .catchlight [data-catchlight-mesh-lines] circle {
+    fill: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-canvas-hint] {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+
+    border-radius: 6px;
+    pointer-events: none;
+    white-space: nowrap;
+    left: 92px;
+    transform: none;
+    bottom: 17px;
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: 11px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-canvas-hint] kbd {
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-dock] {
+    position: relative;
+    flex-shrink: 0;
+    height: 36px;
+    overflow: visible;
+    background: var(--cl-mantle);
+    border-top: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-dock][data-open] {
+    height: var(--cl-dock-height, 220px);
+    max-height: 48%;
+  }
+  .catchlight [data-catchlight-dock-header] {
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .catchlight [data-catchlight-dock-header] [data-catchlight-panel-tabs] {
+    height: 36px;
+    border-bottom: 0;
+  }
+  .catchlight [data-catchlight-dock-actions] {
+    display: flex;
+    gap: 2px;
+    padding-right: 8px;
+  }
+  .catchlight [data-catchlight-dock-actions] > button:first-child {
+    background: transparent;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-dock-body] {
+    height: calc(100% - 36px);
+    overflow: auto;
+  }
+  .catchlight [data-catchlight-panel-tools] {
+    display: flex;
+    padding: 2px 10px 8px;
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .catchlight [data-catchlight-panel-tools] > button {
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-panel-tools] [data-catchlight-search] {
+    width: 190px;
+  }
+  .catchlight [data-catchlight-param-cards] {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 1px 10px;
+    padding: 0 8px 10px;
+  }
+  .catchlight [data-catchlight-param-card] {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+    column-gap: 8px;
+    min-width: 0;
+    min-height: 30px;
+    padding: 0 6px 0 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .catchlight [data-catchlight-param-card]:hover {
+    background: #ffffff05;
+  }
+  .catchlight [data-catchlight-param-card][data-selected] {
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-param-card-head] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 2px;
+  }
+  .catchlight [data-catchlight-param-name] {
+    background: transparent;
+    padding: 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12.5px;
+    font-weight: 500;
+    flex: 1;
+    justify-content: start;
+    min-height: 24px;
+  }
+  .catchlight [data-catchlight-param-name]:hover {
+    background: transparent !important;
+  }
+  .catchlight [data-catchlight-param-name] svg {
+    color: var(--cl-accent);
+  }
+  .catchlight
+    [data-catchlight-param-card-head]
+    > [data-catchlight-icon-button] {
+    position: absolute;
+    right: 0;
+    width: 22px;
+    height: 22px;
+    min-height: 22px;
+    flex-basis: 22px;
+    opacity: 0;
+    background: var(--cl-surface-raised);
+  }
+  .catchlight
+    [data-catchlight-param-card-head]
+    > [data-catchlight-review-comment-on] {
+    right: 24px;
+  }
+  .catchlight [data-catchlight-param-card]:is(:hover, :focus-within)
+    [data-catchlight-param-card-head]
+    > [data-catchlight-icon-button] {
+    opacity: 1;
+  }
+  .catchlight
+    [data-catchlight-param-card-head]
+    > [data-catchlight-icon-button]
+    svg {
+    width: 13px;
+    height: 13px;
+  }
+  .catchlight [data-catchlight-param-value-row] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-param-value-row] [data-catchlight-number] {
+    flex: 0 0 54px;
+    height: 24px;
+  }
+  .catchlight [data-catchlight-param-value-row] input[type="number"] {
+    text-align: right;
+    font-size: 12px;
+    min-height: 22px;
+    padding: 2px 6px;
+  }
+  .catchlight [data-catchlight-param-range] {
+    display: none;
+    grid-column: 2;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--cl-text-dim);
+    line-height: 18px;
+    padding-right: 62px;
+    margin-top: -4px;
+  }
+  .catchlight [data-catchlight-param-card][data-selected] [data-catchlight-param-range] {
+    display: flex;
+  }
+  .catchlight [data-catchlight-param-range] button {
+    background: transparent;
+    color: var(--cl-text-dim);
+    min-height: 16px;
+    font-size: 10.5px;
+    padding: 0 4px;
+  }
+  .catchlight [data-catchlight-driven-params-head] {
+    padding: 4px 10px 2px;
+  }
+  .catchlight [data-catchlight-driven-params-head] h3 {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-driven-params-head] [data-catchlight-hint] {
+    margin: 2px 0 4px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-motion-toggle] {
+    flex: none;
+    gap: 5px;
+    font-size: 11px;
+    min-height: 24px;
+    padding: 2px 8px;
+  }
+  .catchlight [data-catchlight-dock-actions] > [data-catchlight-motion-toggle] {
+    min-height: var(--cl-control-height);
+    background: transparent;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-dock-actions] > [data-catchlight-motion-toggle][data-active] {
+    background: var(--cl-accent-soft);
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-param-card][data-driven] [data-catchlight-param-value-row] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .catchlight [data-catchlight-param-card][data-driven] [data-catchlight-param-range] {
+    grid-row: 3;
+  }
+  .catchlight [data-catchlight-param-driver] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-top: -4px;
+    padding-bottom: 2px;
+  }
+  .catchlight [data-catchlight-param-driver] > button {
+    gap: 4px;
+    min-width: 0;
+    min-height: 18px;
+    padding: 0 4px;
+    margin-left: -4px;
+    background: transparent;
+    font-size: 10.5px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-param-driver] > button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .catchlight [data-catchlight-param-driver] strong {
+    font-weight: 600;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-param-driver] svg {
+    flex: none;
+  }
+  .catchlight [data-catchlight-param-card][data-held] input[type="range"]:disabled {
+    cursor: default;
+    opacity: 1;
+    background: linear-gradient(var(--cl-border-strong), var(--cl-border-strong)) center / 100% 1px no-repeat;
+  }
+  .catchlight [data-catchlight-param-card][data-held] input[type="range"]:disabled::-webkit-slider-thumb {
+    background: var(--cl-text-dim);
+    box-shadow: none;
+    width: 8px;
+    height: 8px;
+  }
+  .catchlight [data-catchlight-param-card][data-held] input[type="range"]:disabled::-moz-range-thumb {
+    background: var(--cl-text-dim);
+    width: 8px;
+    height: 8px;
+  }
+  .catchlight [data-catchlight-param-card][data-held] [data-catchlight-number] {
+    background: transparent;
+  }
+  .catchlight [data-catchlight-param-card][data-held] input[type="number"]:disabled {
+    cursor: default;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-bindings-panel] {
+    padding: 12px 16px;
+  }
+  .catchlight [data-catchlight-bindings-panel] > [data-catchlight-field] {
+    max-width: 300px;
+  }
+  .catchlight [data-catchlight-binding-add],
+  .catchlight [data-catchlight-binding-head],
+  .catchlight [data-catchlight-binding-row],
+  .catchlight [data-catchlight-binding-cell-actions] {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 7px 0;
+  }
+  .catchlight [data-catchlight-binding-add] {
+    max-width: 300px;
+  }
+  .catchlight [data-catchlight-binding-head],
+  .catchlight [data-catchlight-binding-cell-actions] {
+    flex-wrap: wrap;
+  }
+  .catchlight [data-catchlight-binding] {
+    border-top: 1px solid var(--cl-border);
+    margin-top: 10px;
+    padding-top: 3px;
+  }
+  .catchlight [data-catchlight-binding-name] {
+    font-family: var(--cl-font-mono);
+    color: var(--cl-accent);
+    min-width: 105px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-binding-interpolate] {
+    width: 110px;
+    margin-left: auto;
+  }
+  .catchlight [data-catchlight-binding-cell] {
+    width: 60px;
+    text-align: center;
+  }
+  .catchlight [data-catchlight-binding-cell][data-set] {
+    border-color: color-mix(in srgb, var(--cl-accent) 26.7%, transparent);
+  }
+  .catchlight [data-catchlight-binding-cell][data-selected] {
+    background: var(--cl-accent-soft);
+    color: var(--cl-accent);
+    border-color: var(--cl-accent);
+  }
+  /* The property system: shared rhythm for native and specialized controls. */
+  .catchlight [data-catchlight-selection-heading] {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 14px 14px 12px;
+  }
+  .catchlight [data-catchlight-selection-heading] > svg {
+    border-radius: 8px;
+    width: 32px;
+    height: 32px;
+    padding: 8px;
+    border: 0;
+    background: var(--cl-accent-soft);
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-selection-heading] > div {
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-selection-heading] strong {
+    display: block;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.3;
+  }
+  .catchlight [data-catchlight-selection-heading] small {
+    display: block;
+    font-size: 11px;
+    margin-top: 1px;
+  }
+  .catchlight [data-catchlight-disclosure] {
+    border-top: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-disclosure] > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    list-style: none;
+    cursor: pointer;
+    min-height: 34px;
+    font-weight: 600;
+    color: var(--cl-text-secondary);
+    user-select: none;
+    font-size: 12px;
+    padding: 8px 14px;
+  }
+  .catchlight [data-catchlight-disclosure] > summary > svg {
+    width: 11px;
+    height: 11px;
+    color: var(--cl-text-dim);
+    transition: transform 0.12s;
+  }
+  .catchlight [data-catchlight-disclosure][open] > summary > svg {
+    transform: rotate(90deg);
+  }
+  .catchlight [data-catchlight-disclosure-body] {
+    padding: 0 14px 12px;
+  }
+  .catchlight [data-catchlight-disclosure-body] > [data-catchlight-disclosure] {
+    margin: 10px -8px 0;
+  }
+  .catchlight
+    [data-catchlight-disclosure-body]
+    > [data-catchlight-disclosure]
+    > summary {
+    padding: 9px 8px;
+  }
+  .catchlight
+    [data-catchlight-disclosure-body]
+    > [data-catchlight-disclosure]
+    > div {
+    padding: 0 8px 8px;
+  }
+  .catchlight [data-catchlight-badge] {
+    margin-left: auto;
+    border-radius: 4px;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+    font-weight: 400;
+    border: 0;
+    padding: 2px 7px;
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-field=""],
+  .catchlight [data-catchlight-inspector-row] {
+    display: grid;
+    grid-template-columns: var(--cl-label-width) minmax(0, 1fr);
+    align-items: center;
+    min-height: var(--cl-control-height);
+    gap: 8px;
+    margin: 4px 0;
+  }
+  .catchlight [data-catchlight-field-label],
+  .catchlight [data-catchlight-inspector-label] {
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-field-control],
+  .catchlight [data-catchlight-inspector-controls] {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-inspector-row][data-field="id"],
+  .catchlight [data-catchlight-inspector-row][data-field="kind"],
+  .catchlight [data-catchlight-inspector-row][data-field="parent"] {
+    display: none;
+  }
+  .catchlight [data-catchlight-number] {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    flex: 1;
+    position: relative;
+    height: var(--cl-control-height);
+    border: 1px solid transparent;
+    border-radius: var(--cl-radius);
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-number] > span {
+    color: var(--cl-text-dim);
+    pointer-events: none;
+    position: static;
+    flex: none;
+    font-size: 11px;
+    margin-inline: 8px;
+  }
+  .catchlight [data-catchlight-number]:has(> span) input {
+    padding-left: 8px;
+  }
+  .catchlight [data-catchlight-number] input {
+    font-size: 12px;
+    text-align: right;
+    border: 0;
+    background: transparent;
+    flex: 1;
+    width: 0;
+    min-height: 24px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-number][data-invalid] input {
+    color: var(--cl-danger);
+  }
+  .catchlight [data-catchlight-inspector-controls] input[type="number"] {
+    width: 0;
+    flex: 1;
+    font-size: 12px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 8px;
+  }
+  .catchlight [data-catchlight-inspector-controls] select {
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-hint],
+  .catchlight [data-catchlight-field-hint] {
+    color: var(--cl-text-dim);
+    margin: 6px 0 10px;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .catchlight [data-catchlight-toggle] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 9px 0;
+    font-size: 12px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-action] {
+    width: 100%;
+    margin-top: 8px;
+    font-size: 12px;
+    border-color: var(--cl-border);
+  }
+  .catchlight [data-catchlight-upload-art] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 0 16px 16px;
+    padding: 8px;
+    border: 1px dashed var(--cl-border-strong);
+    border-radius: 6px;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .catchlight [data-catchlight-upload-art] input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .catchlight [data-catchlight-upload-art]:hover {
+    border-color: var(--cl-accent);
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-upload-art]:focus-within {
+    outline: 2px solid var(--cl-accent);
+    outline-offset: 2px;
+  }
+  .catchlight [data-catchlight-id] {
+    display: block;
+    overflow-wrap: anywhere;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-metrics] {
+    display: flex;
+    gap: 12px;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+    padding: 0 0 10px;
+  }
+  .catchlight [data-catchlight-metrics] b {
+    color: var(--cl-text-secondary);
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-joint] {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin-top: 12px;
+  }
+  .catchlight [data-catchlight-joint] > div {
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-joint] [data-catchlight-field] {
+    grid-template-columns: 1fr;
+  }
+  .catchlight [data-catchlight-joint] select {
+    margin-top: 3px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-index] {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--cl-accent-soft);
+    color: var(--cl-accent);
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-mask],
+  .catchlight [data-catchlight-slot],
+  .catchlight [data-catchlight-inline] {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    margin: 6px 0;
+  }
+  .catchlight [data-catchlight-mask] {
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-mask] > span {
+    flex: 1;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .catchlight [data-catchlight-mask] select {
+    width: 100px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-slot] > span {
+    width: 74px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-slot] [data-catchlight-number] {
+    width: 42px;
+  }
+  .catchlight [data-catchlight-model-stats] {
+    display: flex;
+    margin: 20px 16px;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-model-stats] > div {
+    flex: 1;
+    padding: 12px 8px;
+    text-align: center;
+    border-radius: 8px;
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-model-stats] b {
+    display: block;
+    font-size: 21px;
+    font-weight: 450;
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-model-stats] span {
+    font-size: 11px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-health] {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin: 16px;
+    padding: 12px;
+    border: 1px solid color-mix(in srgb, var(--cl-accent) 12.5%, transparent);
+    border-radius: 8px;
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-health] > svg {
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-health] strong {
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .catchlight [data-catchlight-health] p {
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+    margin-top: 3px;
+  }
+  .catchlight [data-catchlight-warning] {
+    color: var(--cl-warn);
+    font-size: 12px;
+    line-height: 1.7;
+    margin: 8px 0;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+    border: 0;
+    border-left: 3px solid var(--cl-warn);
+    background: color-mix(in srgb, var(--cl-warn) 10%, var(--cl-mantle));
+    padding: 8px 10px;
+  }
+  .catchlight [data-catchlight-warning] svg {
+    width: 14px;
+    height: 14px;
+    margin-right: 5px;
+  }
+  .catchlight [data-catchlight-asset-list] {
+    padding: 0 12px;
+  }
+  .catchlight button:where([data-catchlight-asset]) {
+    display: flex;
+    gap: 10px;
+    padding: 8px;
+    align-items: center;
+    width: 100%;
+    background: transparent;
+    justify-content: start;
+    text-align: left;
+  }
+  .catchlight [data-catchlight-asset-thumb] {
+    width: 46px;
+    height: 46px;
+    display: grid;
+    place-items: center;
+    background: var(--cl-surface);
+    border: 1px solid var(--cl-border);
+    border-radius: 7px;
+    color: var(--cl-text-dim);
+    flex-shrink: 0;
+  }
+  .catchlight [data-catchlight-asset] > span {
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-asset-thumb] canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .catchlight [data-catchlight-asset] strong {
+    display: block;
+    font-size: 12px;
+    font-weight: 450;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .catchlight [data-catchlight-asset] small {
+    display: block;
+    font-size: 11px;
+    margin-top: 3px;
+  }
+  .catchlight [data-catchlight-extension] {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-extension] > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-extension] small {
+    display: block;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-extension-refs] ul {
+    margin: 0 0 16px;
+    padding: 0;
+    list-style: none;
+    max-height: 160px;
+    overflow-y: auto;
+    font: 12px/1.8 var(--cl-font-mono);
+    color: var(--cl-text-secondary);
+  }
+  /* Dialogs, notifications, empty states and keyboard navigation. */
+  .catchlight [data-catchlight-empty-state] {
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    text-align: center;
+    color: var(--cl-text-dim);
+    padding: 32px 20px;
+  }
+  .catchlight [data-catchlight-empty-state] > svg {
+    margin-bottom: 12px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-empty-state] strong {
+    color: var(--cl-text-secondary);
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .catchlight [data-catchlight-empty-state] p {
+    font-size: 12px;
+    line-height: 1.8;
+    max-width: 240px;
+    margin-top: 7px;
+  }
+  .catchlight [data-catchlight-dock] [data-catchlight-empty-state] {
+    padding: 12px;
+  }
+  .catchlight [data-catchlight-dock] [data-catchlight-empty-state] > svg {
+    width: 20px;
+    height: 20px;
+    margin-bottom: 7px;
+  }
+  .catchlight [data-catchlight-dock] [data-catchlight-empty-state] p {
+    max-width: 420px;
+  }
+  .catchlight [data-catchlight-empty] {
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    padding: 18px;
+  }
+  .catchlight [data-catchlight-dialog] {
+    padding: 0;
+    color: var(--cl-text);
+    background: var(--cl-mantle);
+    border: 1px solid var(--cl-border-strong);
+    border-radius: var(--cl-radius-large);
+    box-shadow: var(--cl-shadow);
+    width: min(480px, calc(100vw - 32px));
+    max-height: min(720px, calc(100dvh - 64px));
+    overflow: auto;
+  }
+  .catchlight [data-catchlight-dialog][data-wide] {
+    width: min(720px, calc(100vw - 32px));
+  }
+  .catchlight [data-catchlight-dialog]::backdrop {
+    background: #070a0eb3;
+    backdrop-filter: blur(5px);
+  }
+  .catchlight [data-catchlight-dialog] > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-dialog] h2 {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.2px;
+  }
+  .catchlight [data-catchlight-dialog-body] {
+    padding: 20px;
+  }
+  .catchlight [data-catchlight-dialog-body] > p {
+    color: var(--cl-text-secondary);
+    font-size: 13px;
+    line-height: 1.8;
+  }
+  .catchlight [data-catchlight-dialog-actions] {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 24px;
+  }
+  .catchlight [data-catchlight-form-label] {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 0 16px;
+    font-size: 12px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-form-label] input {
+    min-height: 36px;
+  }
+  .catchlight [data-catchlight-form-label] textarea {
+    font: 12px/1.8 var(--cl-font-mono);
+    resize: vertical;
+  }
+  .catchlight [data-catchlight-file-save] {
+    display: flex;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .catchlight [data-catchlight-file-save] > button {
+    background: var(--cl-accent);
+    color: var(--cl-on-accent);
+  }
+  .catchlight [data-catchlight-palette] {
+    margin: -8px;
+  }
+  .catchlight [data-catchlight-palette] > [data-catchlight-search] {
+    margin-bottom: 12px;
+    padding: 5px 10px;
+  }
+  .catchlight [data-catchlight-palette-results] {
+    max-height: 350px;
+    overflow: auto;
+  }
+  .catchlight [data-catchlight-palette-results] > button {
+    width: 100%;
+    min-height: 48px;
+    text-align: left;
+    justify-content: start;
+    gap: 12px;
+    background: transparent;
+    padding: 8px 10px;
+  }
+  .catchlight [data-catchlight-palette-results] > button[data-active] {
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-palette-results] > button > svg {
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-palette-results] > button[data-active] > svg {
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-palette-results] > button > span {
+    flex: 1;
+  }
+  .catchlight [data-catchlight-palette-results] strong {
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-palette-results] small {
+    display: block;
+    font-size: 11px;
+    margin-top: 2px;
+  }
+  .catchlight [data-catchlight-palette-hint] {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 12px 0 0;
+    margin-top: 8px;
+    border-top: 1px solid var(--cl-border);
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-shortcuts] > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--cl-border);
+    padding: 9px 0;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-toast] {
+    position: fixed;
+    z-index: 50;
+    bottom: 46px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 240px;
+    max-width: min(600px, calc(100vw - 32px));
+    padding: 8px 10px;
+    border: 1px solid color-mix(in srgb, var(--cl-accent) 30%, var(--cl-border-strong));
+    border-radius: 10px;
+    background: var(--cl-surface);
+    box-shadow: var(--cl-shadow);
+    font-size: 13px;
+  }
+  .catchlight [data-catchlight-toast] > svg {
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-toast] > span {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-toast][data-error] {
+    border-color: color-mix(in srgb, var(--cl-danger) 40%, transparent);
+  }
+  .catchlight [data-catchlight-toast][data-error] > svg {
+    color: var(--cl-danger);
+  }
+  .catchlight [data-catchlight-param-fields] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-param-fields] input[type="text"] {
+    width: 100%;
+  }
+  .catchlight [data-catchlight-param-fields] input[type="number"] {
+    flex: 1;
+    width: 65px;
+  }
+  .catchlight [data-catchlight-binding-axis] {
+    display: grid;
+    grid-template-columns: minmax(70px, 96px) minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-binding-axis] [data-catchlight-param-keys] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+  }
+  .catchlight [data-catchlight-binding-axis] [data-catchlight-param-key-track] {
+    height: 14px;
+    margin: 14px 8px 0;
+  }
+  .catchlight [data-catchlight-binding-axis] [data-catchlight-param-key-actions] button {
+    min-height: 26px;
+    width: 26px;
+    padding: 0;
+  }
+  .catchlight [data-catchlight-binding-axis] > span {
+    font-size: 12px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-param-key][data-editable] {
+    cursor: ew-resize;
+  }
+  .catchlight [data-catchlight-param-key-editor] {
+    margin-top: 20px;
+  }
+  .catchlight [data-catchlight-param-key-track] {
+    position: relative;
+    height: 30px;
+    margin: 12px 8px;
+    border-top: 1px solid var(--cl-border-strong);
+  }
+  .catchlight [data-catchlight-param-key] {
+    position: absolute;
+    transform: translateX(-50%);
+    top: -7px;
+    height: 14px;
+    min-height: 14px;
+    width: 14px;
+    padding: 0;
+    border-radius: 3px;
+    border: 1px solid color-mix(in srgb, var(--cl-accent) 26.7%, transparent);
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-param-key][data-current] {
+    background: var(--cl-accent);
+    color: var(--cl-crust);
+  }
+  .catchlight [data-catchlight-param-key-actions] {
+    display: flex;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-welcome] {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    text-align: center;
+    padding: 20px;
+    background:
+      radial-gradient(
+        ellipse at 50% 35%,
+        color-mix(in srgb, var(--cl-accent) 2.7%, transparent),
+        transparent 65%
+      ),
+      var(--cl-bg);
+  }
+  .catchlight [data-catchlight-welcome-symbol] {
+    color: var(--cl-accent);
+    margin-bottom: 20px;
+  }
+  .catchlight [data-catchlight-eyebrow] {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-welcome] h1 {
+    font-size: clamp(28px, 3.2vw, 44px);
+    font-weight: 450;
+    line-height: 1.1;
+    letter-spacing: -1.8px;
+    margin: 16px 0;
+  }
+  .catchlight [data-catchlight-welcome] h1 em {
+    font-family: Georgia, serif;
+    color: var(--cl-accent);
+    font-weight: 400;
+  }
+  .catchlight [data-catchlight-welcome] > p:not([data-catchlight-eyebrow]) {
+    color: var(--cl-text-dim);
+    font-size: 13px;
+    line-height: 1.8;
+  }
+  .catchlight [data-catchlight-welcome] > div {
+    display: flex;
+    gap: 8px;
+    margin: 24px 0 12px;
+  }
+  .catchlight [data-catchlight-welcome] button {
+    min-height: 36px;
+  }
+  .catchlight [data-catchlight-welcome] > small {
+    margin-top: 18px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-text-button] {
+    background: transparent;
+    color: var(--cl-accent);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-drop-hint] {
+    position: absolute;
+    inset: 12px;
+    border: 2px dashed var(--cl-accent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--cl-accent) 12%, var(--cl-bg));
+    color: var(--cl-accent);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    justify-content: center;
+    align-items: center;
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-drop-hint] strong {
+    font-size: 22px;
+    font-weight: 450;
+  }
+  .catchlight [data-catchlight-drop-hint] span {
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-status] {
+    grid-area: status;
+    color: var(--cl-text-dim);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    padding: 0 8px;
+  }
+  .catchlight [data-catchlight-status] > div {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-status-title] {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-status-selection] {
+    opacity: 1;
+  }
+  .catchlight [data-catchlight-status] [data-catchlight-icon-button] {
+    width: 20px;
+    height: 20px;
+    min-height: 20px;
+    flex-basis: 20px;
+    padding: 2px;
+  }
+  .catchlight [data-catchlight-status] svg {
+    width: 13px;
+    height: 13px;
+  }
+  .catchlight [data-catchlight-environment] {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-environment] i {
+    width: 4px;
+    height: 4px;
+  }
+  .catchlight [data-catchlight-mobile-only] {
+    display: none;
+  }
+  .catchlight [data-catchlight-panel] {
+    position: relative;
+  }
+  .catchlight [data-catchlight-resize] {
+    position: absolute;
+    z-index: 15;
+    touch-action: none;
+    user-select: none;
+  }
+  .catchlight [data-catchlight-resize="left"] {
+    width: var(--cl-gutter);
+    top: 12px;
+    bottom: 12px;
+    right: calc(-1px - var(--cl-gutter));
+    border-radius: 3px;
+    cursor: col-resize;
+  }
+  .catchlight [data-catchlight-resize="right"] {
+    width: var(--cl-gutter);
+    top: 12px;
+    bottom: 12px;
+    left: calc(-1px - var(--cl-gutter));
+    border-radius: 3px;
+    cursor: col-resize;
+  }
+  .catchlight [data-catchlight-resize="dock"] {
+    height: 6px;
+    top: -3px;
+    left: 0;
+    right: 0;
+    cursor: row-resize;
+  }
+  .catchlight [data-catchlight-resize]:hover,
+  .catchlight [data-catchlight-resize]:focus-visible {
+    background: color-mix(in srgb, var(--cl-accent) 45%, transparent);
+  }
+  .catchlight [data-catchlight-axis-input] {
+    display: flex;
+    align-items: center;
+    position: relative;
+    min-width: 0;
+    flex: 1;
+    height: var(--cl-control-height);
+    border: 1px solid transparent;
+    border-radius: var(--cl-radius);
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-axis-input] > span {
+    color: var(--cl-text-dim);
+    pointer-events: none;
+    position: static;
+    flex: none;
+    font-size: 11px;
+    margin-inline: 8px;
+  }
+  .catchlight [data-catchlight-axis-input] > input[type="number"] {
+    padding: 2px 8px;
+    width: 0;
+    flex: 1;
+    font-size: 12px;
+    min-height: 24px;
+    border: 0;
+    background: transparent;
+  }
+  .catchlight [data-catchlight-binding-name] small {
+    font-size: 11px;
+    margin-left: 5px;
+  }
+  .catchlight [data-catchlight-bindings-panel] {
+    max-width: 760px;
+    margin-inline: auto;
+  }
+  .catchlight [data-catchlight-bindings-panel] > [data-catchlight-disclosure] {
+    margin-top: 12px;
+  }
+  .catchlight [data-catchlight-workspace][data-focus] {
+    grid-template-columns: 0 minmax(0, 1fr) 0;
+    column-gap: 0;
+  }
+  .catchlight
+    [data-catchlight-workspace][data-focus]
+    > [data-catchlight-panel] {
+    visibility: hidden;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .catchlight *,
+    .catchlight *::before,
+    .catchlight *::after {
+      transition: none !important;
+      animation: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  .catchlight [data-catchlight-center] {
+    container-type: inline-size;
+  }
+  .catchlight [data-catchlight-workspace-modes] button {
+    background: transparent;
+    border: 0;
+    color: var(--cl-text-secondary);
+    border-radius: 6px;
+    font-size: 12px;
+    padding: 3px 10px;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-workspace-modes] button[aria-pressed="true"] {
+    background: var(--cl-surface-active);
+    color: var(--cl-text);
+  }
+  .catchlight
+    [data-mode="mesh"]
+    [data-catchlight-workspace-modes]
+    button[aria-pressed="true"] {
+    color: var(--cl-accent);
+  }
+  .catchlight
+    [data-mode="record"]
+    [data-catchlight-workspace-modes]
+    button[aria-pressed="true"] {
+    background: var(--cl-record-soft);
+    color: var(--cl-record-text);
+  }
+  .catchlight [data-catchlight-editing-bar] {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 12px;
+    padding: 8px 12px;
+    min-height: 52px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--cl-border);
+    background: color-mix(in srgb, var(--cl-accent) 9%, var(--cl-mantle));
+  }
+  .catchlight [data-catchlight-editing-bar][data-mode="record"] {
+    background: color-mix(in srgb, var(--cl-accent) 9%, var(--cl-mantle));
+  }
+  .catchlight [data-catchlight-editing-bar][data-recording] {
+    background: var(--cl-record-soft);
+  }
+  .catchlight [data-catchlight-editing-title] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .catchlight [data-catchlight-editing-title] > svg {
+    flex: none;
+    color: var(--cl-accent);
+  }
+  .catchlight [data-mode="record"] [data-catchlight-editing-title] > svg {
+    color: var(--cl-record);
+  }
+  .catchlight [data-catchlight-editing-title] > div {
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-editing-title] strong {
+    display: block;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .catchlight [data-catchlight-editing-title] strong span {
+    color: var(--cl-text-secondary);
+    font-weight: 400;
+  }
+  .catchlight [data-catchlight-editing-title] small {
+    display: block;
+    margin-top: 3px;
+    line-height: 1.5;
+    color: var(--cl-text-secondary);
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-editing-state] {
+    font-size: 11px;
+    color: var(--cl-text-dim);
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-editing-actions] {
+    display: flex;
+    gap: 6px;
+    flex: none;
+  }
+  .catchlight [data-catchlight-editing-actions] [data-primary] {
+    min-width: 88px;
+  }
+  .catchlight [data-catchlight-record-dot] {
+    display: inline-block;
+    background: currentColor;
+    border-radius: 50%;
+    flex: none;
+    width: 9px;
+    height: 9px;
+  }
+  .catchlight [data-catchlight-record-button] {
+    flex: none;
+
+    min-width: 136px;
+    min-height: 30px;
+    padding-inline: 12px;
+    border-color: transparent;
+    background: var(--cl-record);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: inset 0 1px #ffffff26, 0 2px 3px #0004;
+  }
+  .catchlight [data-catchlight-record-button]:hover {
+    background: var(--cl-record-hover);
+    color: #fff;
+    border-color: transparent;
+  }
+  .catchlight [data-catchlight-record-button][data-recording] {
+    background: var(--cl-record);
+    color: #fff;
+    border-color: transparent;
+  }
+  .catchlight [data-catchlight-record-button][data-recording] i {
+    border-radius: 1px;
+  }
+  .catchlight [data-catchlight-mesh-tools] {
+    display: flex;
+    align-items: center;
+    background: var(--cl-mantle);
+    flex: none;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--cl-divider);
+  }
+  .catchlight [data-catchlight-mesh-tools] button {
+    background: transparent;
+    border-color: transparent;
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-mesh-tools] button[aria-pressed="true"] {
+    background: var(--cl-accent-soft);
+    border-color: color-mix(in srgb, var(--cl-accent) 22%, transparent);
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-mesh-tools] > button:last-child {
+    margin-left: auto;
+  }
+  .catchlight [data-catchlight-mesh-canvas] {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    overflow: hidden;
+    background-color: #14171b;
+    background-image: conic-gradient(
+      #191d22 25%,
+      transparent 0 50%,
+      #191d22 0 75%,
+      transparent 0
+    );
+    background-size: 20px 20px;
+  }
+  .catchlight [data-catchlight-mesh-canvas] > svg {
+    display: block;
+    touch-action: none;
+    outline-offset: -3px;
+  }
+  .catchlight [data-catchlight-mesh-canvas][data-tool="hand"] > svg {
+    cursor: grab;
+  }
+  .catchlight [data-catchlight-mesh-canvas][data-tool="add"] > svg {
+    cursor: crosshair;
+  }
+  .catchlight [data-catchlight-mesh-artwork],
+  .catchlight [data-catchlight-draft-triangles] {
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-draft-triangles] polygon {
+    fill: none;
+    stroke: #419fe8;
+    stroke-width: 0.85;
+    stroke-linejoin: round;
+  }
+  .catchlight [data-catchlight-draft-vertex] > circle:first-child {
+    fill: #24699a;
+    stroke: #c5e5ff;
+    stroke-width: 1.25;
+    pointer-events: none;
+  }
+  .catchlight
+    [data-catchlight-draft-vertex][data-selected]
+    > circle:first-child {
+    fill: #f7fcff;
+    stroke: #228fdf;
+    stroke-width: 2;
+    r: 5px;
+  }
+  .catchlight [data-catchlight-mesh-hit] {
+    fill: transparent;
+    stroke: none;
+    cursor: move;
+  }
+  .catchlight [data-tool="connect"] [data-catchlight-mesh-hit] {
+    cursor: crosshair;
+  }
+  .catchlight [data-tool="hand"] [data-catchlight-mesh-hit] {
+    cursor: grab;
+  }
+  .catchlight [data-catchlight-stage-caption] {
+    position: absolute;
+    z-index: 3;
+    top: 14px;
+    left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    pointer-events: none;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-stage-caption] span:first-child {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-mesh-opacity] {
+    position: absolute;
+    bottom: 14px;
+    right: 16px;
+    padding: 6px 9px;
+    border-radius: 5px;
+    background: var(--cl-mantle);
+    border: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-mesh-opacity] label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-mesh-opacity] input {
+    width: 80px;
+    height: 16px;
+    margin: 0;
+  }
+  .catchlight [data-catchlight-stage-loading] {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--cl-text-secondary);
+    pointer-events: none;
+  }
+  .catchlight [data-mode="mesh"] [data-catchlight-canvas-hint] {
+    z-index: 3;
+    left: 16px;
+    transform: none;
+    font-size: 11px;
+  }
+  .catchlight [data-mode="mesh"] [data-catchlight-dock] {
+    height: 32px;
+    max-height: none;
+    flex: none;
+  }
+  .catchlight [data-mode="mesh"] [data-catchlight-dock-header],
+  .catchlight [data-mode="mesh"] [data-catchlight-resize="dock"] {
+    display: none;
+  }
+  .catchlight [data-mode="mesh"] [data-catchlight-dock-body] {
+    height: 100%;
+    display: flex;
+    align-items: center;
+  }
+  .catchlight [data-catchlight-mesh-pose-held] {
+    margin: 0;
+    padding: 0 16px;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+  }
+  .catchlight
+    [data-mode="mesh"]
+    [data-catchlight-panel="left"]
+    > :not([data-catchlight-resize]) {
+    opacity: 0.5;
+  }
+  .catchlight [data-catchlight-edit-explainer] {
+    padding: 0 16px 12px;
+  }
+  .catchlight [data-catchlight-edit-explainer] strong {
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-edit-explainer] p {
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    line-height: 1.7;
+    margin: 5px 0 0;
+  }
+  .catchlight [data-catchlight-mesh-inspector] > [data-catchlight-metrics] {
+    padding: 0 16px 16px;
+    gap: 20px;
+  }
+  .catchlight [data-catchlight-mesh-inspector] > [data-catchlight-metrics] b {
+    font-size: 16px;
+    color: var(--cl-text-secondary);
+    margin-right: 3px;
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight [data-catchlight-edit-footer] {
+    border-top: 1px solid var(--cl-border);
+    padding: 14px 16px;
+    font-size: 11px;
+    color: var(--cl-text-dim);
+    line-height: 1.7;
+  }
+  .catchlight [data-catchlight-edit-footer] p {
+    margin: 0;
+  }
+  .catchlight [data-catchlight-draft-state] {
+    display: block;
+    color: var(--cl-accent);
+    margin-top: 10px;
+  }
+  .catchlight [data-catchlight-mesh-inspector] > [data-catchlight-warning] {
+    margin: 0 12px 12px;
+  }
+  .catchlight [data-catchlight-record-scope] {
+    display: flex;
+    padding: 0 16px 16px;
+    gap: 5px;
+  }
+  .catchlight [data-catchlight-record-scope] button {
+    flex: 1;
+    padding: 5px 6px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-record-scope] button[aria-pressed="true"] {
+    background: var(--cl-record-soft);
+    color: var(--cl-record-text);
+    border-color: transparent;
+  }
+  .catchlight [data-catchlight-recording-inspector] > [data-catchlight-field] {
+    margin: 0 16px 12px;
+  }
+  .catchlight [data-catchlight-recording-inspector] > [data-catchlight-hint] {
+    margin: 12px 16px;
+  }
+  .catchlight [data-catchlight-recording-inspector] > [data-catchlight-action] {
+    margin: 0 16px 16px;
+    width: calc(100% - 32px);
+  }
+  .catchlight
+    [data-catchlight-recording-inspector]
+    [data-catchlight-selection-heading]
+    > svg {
+    color: var(--cl-record-marker);
+  }
+  .catchlight [data-catchlight-pair-note] {
+    display: flex;
+    gap: 7px;
+    margin: -3px 16px 12px;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-pair-note] b {
+    color: var(--cl-text-secondary);
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-record-target] {
+    border-radius: 8px;
+    padding: 14px;
+    border: 0;
+    background: var(--cl-surface);
+    margin: 0 14px;
+  }
+  .catchlight [data-recording] > [data-catchlight-record-target] {
+    background: var(--cl-record-soft);
+    box-shadow: inset 3px 0 var(--cl-record);
+  }
+  .catchlight [data-catchlight-record-target] > small {
+    display: block;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-size: 11px;
+    color: var(--cl-accent);
+    font-weight: 600;
+  }
+  .catchlight [data-catchlight-record-target] > strong {
+    display: block;
+    margin: 5px 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .catchlight [data-catchlight-record-target] > p {
+    margin: 3px 0;
+    font-size: 12px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-key-state] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-top: 10px;
+    margin-top: 10px;
+    font-size: 11px;
+    border-top: 0;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-key-state] [data-authored] {
+    fill: var(--cl-record-marker);
+    stroke: var(--cl-record-marker);
+  }
+  .catchlight [data-catchlight-record-instructions] {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 4px 16px 16px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-record-instructions] > svg {
+    flex: none;
+    margin-top: 2px;
+    color: var(--cl-record-marker);
+  }
+  .catchlight [data-catchlight-record-instructions] p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.7;
+  }
+  .catchlight [data-catchlight-selection-overlay][data-recording] {
+    color: var(--cl-record);
+  }
+  .catchlight
+    [data-catchlight-selection-overlay][data-recording]
+    [data-catchlight-mesh-lines]
+    polygon {
+    stroke: var(--cl-record);
+    opacity: 0.65;
+  }
+  .catchlight [data-catchlight-recording-keys] {
+    padding: 14px 20px 16px;
+  }
+  .catchlight [data-catchlight-key-shelf-heading] {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    align-items: center;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+    padding-bottom: 14px;
+  }
+  .catchlight [data-catchlight-key-shelf-heading] b {
+    color: var(--cl-text-secondary);
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-key-shelf-heading] small {
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-key-shelf-content] {
+    display: flex;
+    gap: 24px;
+    align-items: start;
+  }
+  .catchlight [data-catchlight-record-sliders] {
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-record-slider] {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  .catchlight [data-catchlight-record-slider] > label {
+    width: 90px;
+    flex: none;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-record-slider] > input {
+    min-width: 40px;
+    width: 100%;
+  }
+  .catchlight [data-catchlight-record-slider] > [data-catchlight-number] {
+    flex: 0 0 64px;
+  }
+  .catchlight [data-catchlight-record-key-strip] {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .catchlight [data-catchlight-record-key] {
+    min-width: 72px;
+    flex: 1;
+    justify-content: flex-start;
+    border-color: var(--cl-border-strong);
+    flex-wrap: wrap;
+    gap: 7px;
+    background: var(--cl-surface);
+    border: 1px solid transparent;
+    padding: 8px 12px;
+  }
+  .catchlight [data-catchlight-record-key] > svg {
+    color: var(--cl-text-dim);
+    flex: none;
+  }
+  .catchlight [data-catchlight-record-key] > span {
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+  }
+  .catchlight [data-catchlight-record-key] > small {
+    flex-basis: 100%;
+    font-size: 11px;
+    text-align: left;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-record-key][data-authored] > svg {
+    fill: currentColor;
+    color: var(--cl-record-marker);
+  }
+  .catchlight [data-catchlight-record-key][aria-pressed="true"] {
+    background: var(--cl-accent-soft);
+    border-color: var(--cl-accent);
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-record-key][aria-pressed="true"] > svg {
+    color: var(--cl-record-marker);
+  }
+  .catchlight [data-catchlight-record-key][data-recording] {
+    box-shadow: none;
+  }
+  .catchlight [data-catchlight-record-pose-hint] {
+    font-size: 11px;
+    color: var(--cl-text-dim);
+    margin: 10px 0 0;
+    line-height: 1.6;
+  }
+  .catchlight [data-catchlight-record-matrix-scroll] {
+    overflow: auto;
+    max-width: 55%;
+    max-height: 210px;
+    flex: 1;
+    padding: 0 2px 3px;
+  }
+  .catchlight [data-catchlight-record-matrix] {
+    display: grid;
+    gap: 6px;
+    min-width: max-content;
+    align-items: center;
+  }
+  .catchlight [data-catchlight-record-matrix] span {
+    font-size: 11px;
+    color: var(--cl-text-dim);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight [data-catchlight-matrix-row] {
+    display: contents;
+  }
+  .catchlight [data-catchlight-record-matrix] button {
+    min-width: 34px;
+    min-height: 30px;
+    padding: 6px;
+    justify-content: center;
+  }
+  .catchlight [data-catchlight-key-gate] {
+    margin-bottom: 16px;
+    padding: 12px;
+    border: 1px solid color-mix(in srgb, var(--cl-warn) 30%, transparent);
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--cl-warn) 5%, var(--cl-mantle));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .catchlight [data-catchlight-key-gate] > div:first-child {
+    flex: 1;
+    min-width: 180px;
+  }
+  .catchlight [data-catchlight-key-gate] strong {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-key-gate] p {
+    margin: 4px 0 0;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-key-gate] > div:nth-child(2) {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .catchlight [data-catchlight-key-gate] button {
+    font-size: 11px;
+    padding-inline: 8px;
+  }
+  .catchlight [data-catchlight-key-gate] small {
+    width: 100%;
+    font-size: 11px;
+    color: var(--cl-text-dim);
+  }
+
+  .catchlight
+    [data-catchlight-selection-overlay][data-recording]
+    :is(
+      [data-catchlight-selection-box],
+      [data-catchlight-selection-corner],
+      [data-catchlight-rotation-handle],
+      [data-catchlight-rotation-stem]
+    ) {
+    stroke: var(--cl-record);
+  }
+  .catchlight [data-catchlight-record-button][data-recording]:hover {
+    background: var(--cl-record-hover);
+    color: #fff;
+  }
+  .catchlight [data-catchlight-toast] {
+    width: max-content;
+  }
+
+  .catchlight [data-catchlight-draft-constraints] {
+    pointer-events: none;
+    stroke: var(--cl-accent);
+    stroke-width: 1.5;
+  }
+  .catchlight
+    [data-catchlight-mesh-canvas][data-tool="connect"]
+    [data-catchlight-draft-triangles] {
+    stroke-dasharray: 3 3;
+    opacity: 0.5;
+  }
+
+  .catchlight [data-catchlight-record-matrix-label] {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+    padding: 0 2px 8px;
+  }
+
+  .catchlight
+    [data-catchlight-selection-overlay][data-recording]
+    [data-catchlight-vertex-handle],
+  .catchlight
+    [data-catchlight-selection-overlay][data-recording]
+    [data-catchlight-vertex-handle]:hover,
+  .catchlight
+    [data-catchlight-selection-overlay][data-recording]
+    [data-catchlight-vertex-handle]:focus {
+    fill: transparent;
+    stroke: none;
+    r: 11px;
+  }
+  .catchlight
+    [data-catchlight-record-vertex]
+    [data-catchlight-record-vertex-dot] {
+    pointer-events: none;
+    fill: #703d40;
+    stroke: #ffccc9;
+    stroke-width: 1.25;
+  }
+  .catchlight
+    [data-catchlight-record-vertex]:hover
+    [data-catchlight-record-vertex-dot],
+  .catchlight
+    [data-catchlight-record-vertex]:focus-within
+    [data-catchlight-record-vertex-dot] {
+    fill: #fff1f0;
+    r: 5px;
+    stroke-width: 2;
+  }
+  .catchlight [data-catchlight-save] {
+    color: var(--cl-text);
+    background: var(--cl-surface-raised);
+    font-size: 12px;
+    padding-inline: 12px;
+  }
+  .catchlight [data-catchlight-canvas-tools] {
+    position: absolute;
+    z-index: 4;
+    left: 10px;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+  }
+  .catchlight [data-catchlight-scene-label] {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    display: flex;
+    gap: 6px;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-canvas-actions] {
+    grid-column: 3;
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: end;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-panel-toggle] {
+    display: none;
+    background: transparent;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .catchlight [data-catchlight-panel-toggle][aria-expanded="true"] {
+    background: var(--cl-accent-soft);
+    color: var(--cl-selection-text);
+  }
+  .catchlight [data-catchlight-panel-scrim] {
+    display: none;
+    position: absolute;
+    inset: calc(var(--cl-toolbar-height) + var(--cl-model-tabs-height)) 0 var(--cl-status-height);
+    z-index: 19;
+    border: 0;
+    border-radius: 0;
+    background: #0005;
+  }
+  .catchlight [data-catchlight-zoom-tools] {
+    position: absolute;
+    z-index: 4;
+    right: 10px;
+    bottom: 10px;
+    padding: 2px;
+  }
+  .catchlight [data-mode="mesh"] [data-catchlight-mesh-opacity] {
+    bottom: 52px;
+    background: var(--cl-mantle);
+  }
+  .catchlight [data-catchlight-properties] > [data-catchlight-inspector] {
+    padding: 0 14px;
+  }
+  .catchlight [data-catchlight-inspector-section] {
+    margin-block: 4px 16px;
+  }
+  .catchlight [data-catchlight-inspector-section] > h3 {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--cl-text-dim);
+    margin-bottom: 6px;
+  }
+  .catchlight [data-catchlight-inspector-row]:has([data-axis="z"]),
+  .catchlight [data-catchlight-inspector-row]:has([data-axis="b"]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    margin-block: 12px;
+  }
+  .catchlight [data-catchlight-number]:hover,
+  .catchlight [data-catchlight-axis-input]:hover {
+    background: var(--cl-surface-raised);
+  }
+  .catchlight [data-catchlight-number]:focus-within,
+  .catchlight [data-catchlight-axis-input]:focus-within {
+    border-color: var(--cl-accent-hover);
+    outline: 2px solid color-mix(in srgb, var(--cl-accent) 35%, transparent);
+    outline-offset: 0;
+    box-shadow: none;
+  }
+  .catchlight [data-catchlight-number] input:focus-visible,
+  .catchlight [data-catchlight-axis-input] input:focus-visible {
+    outline: none;
+  }
+  .catchlight [data-catchlight-number][data-invalid] {
+    border-color: var(--cl-danger);
+    outline-color: color-mix(in srgb, var(--cl-danger) 40%, transparent);
+  }
+  .catchlight [data-catchlight-number] > [data-catchlight-number-prefix],
+  .catchlight [data-catchlight-axis-input] > [data-catchlight-number-prefix] {
+    margin-right: 0;
+    text-transform: uppercase;
+  }
+  .catchlight [data-catchlight-number] > [data-catchlight-number-unit],
+  .catchlight [data-catchlight-axis-input] > [data-catchlight-number-unit] {
+    margin-left: 4px;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-field-hint] {
+    grid-column: 2;
+    margin: 0;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-node-row]:focus-within [data-catchlight-visibility],
+  .catchlight [data-catchlight-node-row]:has(input:not(:checked)) [data-catchlight-visibility] {
+    opacity: 1;
+  }
+  .catchlight [data-catchlight-node-row] button:focus-visible {
+    outline-offset: -2px;
+  }
+  .catchlight [data-catchlight-record-button]:active:not(:disabled) {
+    background: var(--cl-record-hover);
+    box-shadow: inset 0 1px 2px #0003;
+  }
+  .catchlight [data-recording] > [data-catchlight-record-target] > small,
+  .catchlight [data-catchlight-editing-bar][data-recording] [data-catchlight-editing-title] > svg {
+    color: var(--cl-record-text);
+  }
+  .catchlight [data-catchlight-editing-bar][data-recording] small {
+    color: var(--cl-record-text);
+  }
+  .catchlight [data-catchlight-editing-bar][data-recording] strong {
+    color: var(--cl-record-text);
+  }
+  .catchlight [data-catchlight-toolbar] svg,
+  .catchlight [data-catchlight-canvas-toolbar] svg,
+  .catchlight [data-catchlight-zoom-tools] svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* Review: threads for a listening agent. */
+  .catchlight [data-catchlight-review-dot] {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cl-text-dim);
+  }
+  .catchlight [data-phase="away"] [data-catchlight-review-dot] {
+    background: var(--cl-warn);
+  }
+  .catchlight [data-phase="listening"] [data-catchlight-review-dot] {
+    background: var(--cl-ok);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--cl-ok) 22%, transparent);
+  }
+  .catchlight [data-phase="working"] [data-catchlight-review-dot] {
+    background: var(--cl-agent);
+    animation: catchlight-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes catchlight-pulse {
+    50% {
+      box-shadow: 0 0 0 5px color-mix(in srgb, var(--cl-agent) 0%, transparent);
+      opacity: 0.55;
+    }
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--cl-agent) 45%, transparent);
+    }
+  }
+  .catchlight [data-catchlight-review-status] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .catchlight [data-catchlight-review-status] > [data-catchlight-review-agent] {
+    background: var(--cl-well);
+    border: 1px solid var(--cl-border);
+    border-radius: 999px;
+    padding-inline: 10px;
+    font-size: 12px;
+    gap: 7px;
+  }
+  .catchlight [data-catchlight-review-status][data-phase="working"] > [data-catchlight-review-agent] {
+    border-color: color-mix(in srgb, var(--cl-agent) 45%, var(--cl-border));
+    background: var(--cl-agent-soft);
+  }
+  .catchlight [data-catchlight-review-status] small:empty {
+    display: none;
+  }
+  .catchlight [data-catchlight-review-count],
+  .catchlight [data-catchlight-review-tab] > small,
+  .catchlight [data-catchlight-review-tabs] small {
+    min-width: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--cl-surface-raised);
+    color: var(--cl-text-secondary);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: center;
+  }
+  .catchlight [data-catchlight-review-count],
+  .catchlight [data-catchlight-review-tab][data-attention] > small {
+    background: var(--cl-agent);
+    color: #17122b;
+  }
+  .catchlight [data-catchlight-review-send] {
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-review] {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    min-height: 100%;
+  }
+  .catchlight [data-catchlight-review-header] {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .catchlight [data-catchlight-review-header] > [data-catchlight-review-agent] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-inline: 4px;
+  }
+  .catchlight [data-catchlight-review-header] > [data-catchlight-review-agent] > span {
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-review-header] strong {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-review-header] small {
+    display: block;
+    line-height: 1.35;
+  }
+  .catchlight [data-catchlight-review-kept] {
+    margin: 0;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .catchlight [data-catchlight-review-kept="unreadable"] {
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-review-connect] {
+    padding: 10px;
+    border: 1px dashed var(--cl-border-strong);
+    border-radius: 8px;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .catchlight [data-catchlight-review-connect] code {
+    font: 11px/1.5 var(--cl-font-mono);
+    color: var(--cl-text);
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-review-connect] p {
+    color: inherit;
+    font-size: inherit;
+  }
+  .catchlight [data-catchlight-agent-prompt] > code {
+    display: block;
+    margin: 8px 0;
+    padding: 8px;
+    border-radius: 6px;
+    background: var(--cl-well);
+    user-select: all;
+  }
+  .catchlight [data-catchlight-review-tabs] {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--cl-well);
+  }
+  .catchlight [data-catchlight-review-tabs] button {
+    flex: 1;
+    background: transparent;
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    min-height: 24px;
+  }
+  .catchlight [data-catchlight-review-tabs] button[data-active] {
+    background: var(--cl-surface-raised);
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-review-new] {
+    justify-content: start;
+    gap: 8px;
+    min-height: 34px;
+    border: 1px dashed var(--cl-border-strong);
+    background: transparent;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-review-new] > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+  }
+  .catchlight [data-catchlight-review-new] strong {
+    color: var(--cl-text);
+    font-weight: 550;
+  }
+  .catchlight [data-catchlight-review-composer],
+  .catchlight [data-catchlight-review-thread] {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--cl-border);
+    border-radius: 10px;
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-review-composer] {
+    border-color: color-mix(in srgb, var(--cl-accent) 55%, var(--cl-border));
+  }
+  .catchlight [data-catchlight-review] textarea {
+    resize: vertical;
+    min-height: 56px;
+    padding: 6px 8px;
+    background: var(--cl-well);
+    border-color: var(--cl-border);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .catchlight [data-catchlight-review-targets] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .catchlight [data-catchlight-review-targets] button,
+  .catchlight [data-catchlight-review-target] {
+    min-height: 22px;
+    max-width: 100%;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--cl-border-strong);
+    background: transparent;
+    color: var(--cl-text-secondary);
+    font-size: 11.5px;
+    gap: 5px;
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-review-targets] button[data-active] {
+    background: var(--cl-accent-soft);
+    border-color: var(--cl-accent);
+    color: var(--cl-selection-text);
+  }
+  .catchlight [data-catchlight-review-composer-actions] {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-review-composer-actions] > small {
+    margin-right: auto;
+  }
+  .catchlight [data-catchlight-review-attachments],
+  .catchlight [data-catchlight-review-images] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .catchlight [data-catchlight-review-images] {
+    margin-top: 6px;
+  }
+  .catchlight [data-catchlight-review-attachments] > li {
+    position: relative;
+  }
+  .catchlight [data-catchlight-review-markup-open] {
+    display: block;
+    width: 64px;
+    height: 64px;
+    min-height: 0;
+    padding: 0;
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 6px;
+    background: var(--cl-well);
+    overflow: hidden;
+    cursor: crosshair;
+  }
+  .catchlight [data-catchlight-review-markup-open]:hover {
+    border-color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-review-markup-open] > img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .catchlight [data-catchlight-markup-tools] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+  .catchlight [data-catchlight-markup-tools] button {
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-markup-undo] {
+    margin-left: auto;
+  }
+  .catchlight [data-catchlight-markup-stage] {
+    position: relative;
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: 100%;
+    margin: 0 auto;
+    line-height: 0;
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--cl-well);
+  }
+  .catchlight [data-catchlight-markup-stage] > img {
+    display: block;
+    max-width: 100%;
+    max-height: 62dvh;
+    user-select: none;
+  }
+  .catchlight [data-catchlight-markup-surface] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: crosshair;
+  }
+  .catchlight [data-catchlight-review-image] {
+    display: block;
+    min-height: 0;
+    padding: 0;
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 6px;
+    background: var(--cl-well);
+    object-fit: cover;
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-review-image] {
+    width: 96px;
+    height: 72px;
+    cursor: zoom-in;
+  }
+  .catchlight [data-catchlight-review-image] > img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .catchlight [data-catchlight-review-image]:hover {
+    border-color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-review-attachments] [data-catchlight-icon-button] {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    width: 18px;
+    height: 18px;
+    flex-basis: 18px;
+    min-height: 18px;
+    padding: 2px;
+    border-radius: 50%;
+    background: var(--cl-surface-active);
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-review-attach] {
+    display: flex;
+    gap: 2px;
+    margin-right: auto;
+  }
+  .catchlight [data-catchlight-review-image-full] {
+    display: block;
+    max-width: 100%;
+    max-height: 70dvh;
+    margin: 0 auto;
+    border-radius: 6px;
+  }
+  .catchlight [data-catchlight-review-threads] {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-review-thread][data-focused] {
+    border-color: var(--cl-accent);
+    box-shadow: 0 0 0 1px var(--cl-accent);
+  }
+  .catchlight [data-catchlight-review-thread][data-attention] {
+    border-color: color-mix(in srgb, var(--cl-agent) 55%, var(--cl-border));
+  }
+  .catchlight [data-catchlight-review-thread][data-status="resolved"] {
+    background: transparent;
+  }
+  .catchlight [data-catchlight-review-thread] > header {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-review-thread] > header > [data-catchlight-icon-button] {
+    width: 22px;
+    height: 22px;
+    flex-basis: 22px;
+    min-height: 22px;
+    padding: 3px;
+    opacity: 0;
+  }
+  .catchlight [data-catchlight-review-thread]:is(:hover, :focus-within) > header > [data-catchlight-icon-button] {
+    opacity: 1;
+  }
+  .catchlight [data-catchlight-review-target] {
+    margin-right: auto;
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-review-target] > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .catchlight [data-catchlight-review-target] > small {
+    font-size: 10.5px;
+  }
+  .catchlight [data-catchlight-review-thread][data-missing] [data-catchlight-review-target] {
+    border-style: dashed;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-review-thread][data-missing] [data-catchlight-review-target] > span {
+    text-decoration: line-through;
+  }
+  .catchlight [data-catchlight-review-comment] > header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 20px;
+    font-size: 11.5px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-review-comment] > header strong {
+    font-weight: 600;
+  }
+  .catchlight [data-catchlight-review-comment] > header [data-catchlight-icon-button] {
+    width: 20px;
+    height: 20px;
+    flex-basis: 20px;
+    min-height: 20px;
+    padding: 3px;
+    margin-left: auto;
+  }
+  .catchlight [data-catchlight-review-comment] > p {
+    font-size: 12.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-review-comment][data-role="agent"] {
+    margin-inline: -4px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--cl-agent-soft);
+  }
+  .catchlight [data-catchlight-review-comment][data-role="agent"] > header,
+  .catchlight [data-catchlight-review-working] {
+    color: var(--cl-agent);
+  }
+  .catchlight [data-catchlight-review-delivery] {
+    font-size: 10.5px;
+  }
+  .catchlight [data-delivery="unsent"] [data-catchlight-review-delivery] {
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-review-working] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .catchlight [data-catchlight-review-working] > svg {
+    animation: catchlight-spin 2.4s linear infinite;
+  }
+  @keyframes catchlight-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .catchlight [data-catchlight-review-thread] > footer {
+    display: flex;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-review-thread] > footer > button {
+    min-height: 24px;
+    padding-inline: 8px;
+    background: transparent;
+    border-color: var(--cl-border-strong);
+    color: var(--cl-text-secondary);
+    font-size: 11.5px;
+  }
+  .catchlight [data-catchlight-review-reply-open] {
+    flex: 1;
+    justify-content: start;
+  }
+  .catchlight [data-catchlight-review-reply] {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-review-empty] {
+    padding: 20px 12px;
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: center;
+  }
+  .catchlight [data-catchlight-review-badge] {
+    order: 4;
+    flex: none;
+    min-height: 18px;
+    padding: 0 5px;
+    gap: 3px;
+    border-radius: 9px;
+    background: var(--cl-surface-raised);
+    color: var(--cl-text-secondary);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .catchlight [data-catchlight-review-badge][data-attention],
+  .catchlight [data-catchlight-review-badge][data-working] {
+    background: var(--cl-agent-soft);
+    color: var(--cl-agent);
+  }
+  .catchlight [data-catchlight-slot] [data-catchlight-review-comment-on] {
+    margin-left: auto;
+  }
+  @container (max-width: 730px) {
+    .catchlight [data-catchlight-canvas-hint] {
+      display: none;
+    }
+    .catchlight [data-catchlight-editing-state] {
+      display: none;
+    }
+    .catchlight [data-catchlight-key-shelf-content] {
+      gap: 12px;
+    }
+    .catchlight [data-catchlight-record-slider] {
+      gap: 8px;
+    }
+    .catchlight [data-catchlight-record-slider] > label {
+      width: 65px;
+    }
+  }
+  @container (max-width: 500px) {
+    .catchlight [data-catchlight-canvas-toolbar] {
+      position: static;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+      padding: 6px;
+    }
+    .catchlight [data-catchlight-workspace-modes],
+    .catchlight [data-catchlight-canvas-actions] {
+      grid-column: 1;
+      justify-self: stretch;
+    }
+    .catchlight [data-catchlight-scene-label] {
+      display: none;
+    }
+    .catchlight [data-catchlight-workspace-modes] button {
+      flex: 1;
+      padding-inline: 8px;
+    }
+    .catchlight [data-catchlight-canvas-actions] {
+      justify-content: space-between;
+    }
+    .catchlight [data-catchlight-tool-group] {
+      margin-left: auto;
+    }
+    .catchlight [data-catchlight-editing-title] {
+      flex-basis: 100%;
+    }
+    .catchlight [data-catchlight-editing-actions],
+    .catchlight [data-catchlight-record-button] {
+      margin-left: auto;
+    }
+    .catchlight [data-catchlight-editing-bar] {
+      gap: 8px;
+    }
+    .catchlight [data-catchlight-key-shelf-content] {
+      flex-wrap: wrap;
+    }
+    .catchlight [data-catchlight-record-matrix-scroll] {
+      max-width: 100%;
+      flex-basis: 100%;
+    }
+    .catchlight [data-catchlight-panel-tools] {
+      gap: 8px;
+    }
+    .catchlight [data-catchlight-panel-tools] [data-catchlight-search] {
+      width: auto;
+      min-width: 0;
+      flex: 1;
+    }
+    .catchlight [data-catchlight-dock-actions] > button:first-child {
+      font-size: 0;
+      gap: 0;
+    }
+    .catchlight [data-catchlight-dock-header] [data-catchlight-panel-tabs] {
+      gap: 12px;
+      padding-inline: 12px;
+    }
+    .catchlight [data-catchlight-bindings-panel] {
+      padding-inline: 12px;
+    }
+  }
+  /* Dock: humanoid controls, expressions and visemes, animations. */
+  .catchlight [data-catchlight-controls-panel],
+  .catchlight [data-catchlight-expressions-panel],
+  .catchlight [data-catchlight-animations-panel] {
+    padding-bottom: 10px;
+  }
+  .catchlight [data-catchlight-controls-panel] [data-catchlight-panel-tools] {
+    align-items: center;
+  }
+  .catchlight [data-catchlight-controls-panel] [data-catchlight-toggle] {
+    margin: 0;
+  }
+  .catchlight [data-catchlight-control-count] {
+    font-size: 11px;
+    color: var(--cl-text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight [data-catchlight-extension-warnings],
+  .catchlight [data-catchlight-extension-unread] {
+    padding: 0 10px;
+  }
+  .catchlight [data-catchlight-extension-warnings] > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: max-content;
+    margin-bottom: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-warn);
+    cursor: pointer;
+  }
+  .catchlight [data-catchlight-extension-warnings] > summary::-webkit-details-marker {
+    display: none;
+  }
+  .catchlight [data-catchlight-extension-warnings][open] > summary > [data-catchlight-chevron] {
+    transform: rotate(90deg);
+  }
+  .catchlight [data-catchlight-extension-warning-list] {
+    max-height: 120px;
+    overflow-y: auto;
+  }
+  .catchlight [data-catchlight-extension-warnings] [data-catchlight-warning] {
+    margin: 0 0 6px;
+    line-height: 1.5;
+    padding: 5px 10px;
+  }
+  /* Five tabs outgrow a narrow dock; the strip scrolls rather than clipping. */
+  .catchlight [data-catchlight-dock-header] {
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-dock-header] > [data-catchlight-panel-tabs] {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .catchlight [data-catchlight-dock-header] > [data-catchlight-panel-tabs] > button {
+    flex: none;
+  }
+  .catchlight [data-catchlight-dock-actions] {
+    flex: none;
+  }
+  .catchlight [data-catchlight-warning-mark] {
+    display: inline-flex;
+    flex: none;
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-control-cards] {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 2px 10px;
+    padding: 0 8px;
+  }
+  .catchlight [data-catchlight-control-group] {
+    display: contents;
+  }
+  .catchlight [data-catchlight-control-group] > h3 {
+    grid-column: 1 / -1;
+    margin: 8px 2px 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-control-group]:first-child > h3 {
+    margin-top: 0;
+  }
+  .catchlight [data-catchlight-control-card] {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 4px 6px 6px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .catchlight [data-catchlight-control-card]:hover {
+    background: #ffffff05;
+  }
+  .catchlight [data-catchlight-control-card][data-live] {
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-control-card][data-warned] {
+    border-color: color-mix(in srgb, var(--cl-warn) 35%, transparent);
+  }
+  .catchlight [data-catchlight-control-head] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    min-height: 26px;
+  }
+  .catchlight [data-catchlight-control-name] {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 12px var(--cl-font-mono);
+  }
+  .catchlight [data-catchlight-control-card]:not([data-mapped]) [data-catchlight-control-name] {
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-control-head] select {
+    flex: 0 1 120px;
+    min-width: 0;
+    font-size: 11px;
+    min-height: 24px;
+  }
+  .catchlight [data-catchlight-control-value-row] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-control-slider]:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .catchlight [data-catchlight-control-value] {
+    flex: 0 0 34px;
+    text-align: right;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight [data-catchlight-control-value-row] > [data-catchlight-icon-button] {
+    width: 22px;
+    height: 22px;
+    min-height: 22px;
+    flex: 0 0 22px;
+    background: transparent;
+  }
+  .catchlight [data-catchlight-control-value-row] > [data-catchlight-icon-button] svg {
+    width: 12px;
+    height: 12px;
+  }
+  .catchlight [data-catchlight-control-stops] {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-control-stops] [data-catchlight-number] {
+    height: 24px;
+  }
+  .catchlight [data-catchlight-control-stops] [data-catchlight-number] > span {
+    margin-inline: 6px 0;
+  }
+  .catchlight [data-catchlight-control-stops] input[type="number"] {
+    font-size: 11px;
+    min-height: 22px;
+    padding: 2px 6px 2px 2px;
+  }
+  .catchlight [data-catchlight-expression-groups] {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 4px 18px;
+    padding: 0 10px;
+  }
+  .catchlight [data-catchlight-expression-group] {
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-expression-group] > header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+  }
+  .catchlight [data-catchlight-expression-group] > header > h3 {
+    flex: 1;
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-expression-group] > header > button {
+    font-size: 11px;
+    min-height: 24px;
+    padding: 2px 8px;
+  }
+  .catchlight [data-catchlight-expression-group] > [data-catchlight-hint] {
+    margin: 4px 2px 8px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-expression-row] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    min-height: 30px;
+    padding: 0 4px 0 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .catchlight [data-catchlight-expression-row]:hover {
+    background: #ffffff05;
+  }
+  .catchlight [data-catchlight-expression-row][data-live] {
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-expression-row][data-warned] {
+    border-color: color-mix(in srgb, var(--cl-warn) 35%, transparent);
+  }
+  .catchlight [data-catchlight-expression-name] {
+    flex: 0 1 96px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-expression-slider] {
+    flex: 1 1 80px;
+  }
+  .catchlight [data-catchlight-expression-weight] {
+    flex: 0 0 30px;
+    text-align: right;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight [data-catchlight-expression-count] {
+    flex: none;
+    width: 62px;
+    font-size: 11px;
+    color: var(--cl-text-dim);
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-expression-row] > [data-catchlight-icon-button] {
+    width: 24px;
+    height: 24px;
+    min-height: 24px;
+    flex: 0 0 24px;
+    background: transparent;
+  }
+  .catchlight [data-catchlight-expression-row] > [data-catchlight-icon-button] svg {
+    width: 13px;
+    height: 13px;
+  }
+  .catchlight [data-catchlight-name-choices] {
+    display: grid;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .catchlight [data-catchlight-name-choices] > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .catchlight [data-catchlight-name-choices] button {
+    min-height: 24px;
+    padding: 2px 9px;
+    font-size: 12px;
+    border-radius: 999px;
+    border: 1px solid var(--cl-border-strong);
+    background: transparent;
+  }
+  .catchlight [data-catchlight-name-choices] button[data-active] {
+    border-color: var(--cl-accent);
+    background: var(--cl-accent-soft);
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-expression-settings] {
+    display: grid;
+    gap: 6px;
+    max-height: 50vh;
+    overflow-y: auto;
+  }
+  .catchlight [data-catchlight-expression-setting] {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr) 84px auto;
+    align-items: center;
+    gap: 6px;
+  }
+  .catchlight [data-catchlight-expression-setting] select {
+    min-width: 0;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-viseme-report] {
+    margin: 0 2px 6px;
+  }
+  @media (max-width: 600px) {
+    .catchlight [data-catchlight-expression-count] {
+      display: none;
+    }
+    .catchlight [data-catchlight-expression-setting] {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    }
+    .catchlight [data-catchlight-expression-setting] > [data-catchlight-number] {
+      grid-column: 1 / 3;
+    }
+  }
+  .catchlight [data-catchlight-clips] {
+    display: grid;
+    gap: 1px;
+    margin: 0;
+    padding: 0 8px;
+    list-style: none;
+  }
+  .catchlight [data-catchlight-clip] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 32px;
+    padding: 0 10px 0 4px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .catchlight [data-catchlight-clip]:hover {
+    background: #ffffff05;
+  }
+  .catchlight [data-catchlight-clip][data-playing] {
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-clip][data-warned] {
+    border-color: color-mix(in srgb, var(--cl-warn) 35%, transparent);
+  }
+  .catchlight [data-catchlight-clip-play] {
+    flex: 0 0 26px;
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--cl-surface);
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-clip][data-playing] [data-catchlight-clip-play] {
+    background: var(--cl-accent);
+    color: var(--cl-on-accent);
+  }
+  .catchlight [data-catchlight-clip-name] {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-clip-lanes] {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-clip-duration],
+  .catchlight [data-catchlight-clip-playhead] {
+    flex: none;
+    font-size: 11px;
+    color: var(--cl-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight [data-catchlight-clip-playhead] {
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-clip-playhead] small {
+    margin-left: 8px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-dock-actions] > [data-catchlight-clip-stop] {
+    gap: 5px;
+    max-width: 180px;
+    font-size: 11px;
+    background: var(--cl-accent-soft);
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-clip-stop] > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @media (max-width: 600px) {
+    .catchlight [data-catchlight-clip-lanes] {
+      display: none;
+    }
+    .catchlight [data-catchlight-clip-name] {
+      flex: 1;
+    }
+    .catchlight [data-catchlight-clip-stop] > span {
+      display: none;
+    }
+    .catchlight [data-catchlight-dock-actions] > [data-catchlight-motion-toggle] > span {
+      display: none;
+    }
+  }
+  @media (max-width: 1150px) {
+    .catchlight [data-catchlight-save-state],
+    .catchlight [data-catchlight-command-trigger] span,
+    .catchlight [data-catchlight-command-trigger] kbd,
+    .catchlight [data-catchlight-save-label] {
+      display: none;
+    }
+    .catchlight [data-catchlight-command-trigger] {
+      width: var(--cl-control-height);
+      padding: 4px;
+      justify-content: center;
+    }
+    .catchlight [data-catchlight-review-status] small {
+      display: none;
+    }
+  }
+  @media (max-width: 1000px) {
+    .catchlight [data-catchlight-workspace] {
+      grid-template-columns: minmax(0, 1fr) var(--cl-properties-width);
+      grid-template-areas: "toolbar toolbar" "center right" "status status";
+    }
+    .catchlight [data-catchlight-panel="left"] {
+      display: none;
+    }
+    .catchlight [data-catchlight-panel-toggle="structure"],
+    .catchlight [data-catchlight-panel="left"] [data-catchlight-mobile-only] {
+      display: inline-flex;
+    }
+    .catchlight [data-mobile-panel="structure"] [data-catchlight-panel="left"] {
+      grid-area: auto;
+      display: flex;
+      visibility: visible;
+      position: absolute;
+      left: 0;
+      top: calc(var(--cl-toolbar-height) + var(--cl-model-tabs-height));
+      bottom: var(--cl-status-height);
+      width: min(280px, calc(100% - 32px));
+      z-index: 20;
+      border-radius: 0 var(--cl-radius-large) var(--cl-radius-large) 0;
+      box-shadow: 12px 0 40px #0007;
+    }
+    .catchlight [data-catchlight-panel-scrim] {
+      display: block;
+    }
+    .catchlight [data-catchlight-panel-scrim]:hover {
+      background: #0005;
+    }
+    .catchlight [data-catchlight-panel-tabs] > [data-catchlight-mobile-only] {
+      margin-left: auto;
+      align-self: center;
+    }
+    .catchlight [data-catchlight-resize="left"],
+    .catchlight [data-catchlight-resize="right"] {
+      display: none;
+    }
+  }
+  @media (max-width: 600px) {
+    .catchlight {
+      --cl-toolbar-height: 144px;
+      --cl-status-height: 32px;
+      --cl-row-height: 40px;
+      --cl-control-height: 40px;
+      --cl-gutter: 0px;
+    }
+    .catchlight [data-catchlight-workspace] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "toolbar" "center" "status";
+    }
+    .catchlight [data-catchlight-center] {
+      border-radius: 0;
+      border-inline: 0;
+    }
+    .catchlight [data-catchlight-toolbar] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-rows: 40px 40px 32px;
+      gap: 8px;
+      padding: 8px 12px;
+    }
+    .catchlight [data-catchlight-brand] {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .catchlight [data-catchlight-review-status] {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .catchlight [data-catchlight-review-status] [data-catchlight-review-send] {
+      display: none;
+    }
+    .catchlight [data-catchlight-save] {
+      grid-column: 3;
+      grid-row: 1;
+    }
+    .catchlight [data-catchlight-save-state] {
+      display: none;
+    }
+    .catchlight [data-catchlight-model-tabs] {
+      grid-column: 1 / 3;
+      grid-row: 3;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+    .catchlight [data-catchlight-session-close] {
+      opacity: 1;
+    }
+    .catchlight [data-catchlight-version-select] {
+      grid-column: 3;
+      grid-row: 3;
+      justify-self: end;
+    }
+    .catchlight [data-catchlight-version-trigger] {
+      max-width: 120px;
+      min-height: 32px;
+      height: 32px;
+    }
+    .catchlight [data-catchlight-version-popover] {
+      position: fixed;
+      left: 8px;
+      right: 8px;
+      top: calc(var(--cl-toolbar-height) + 4px);
+      width: auto;
+    }
+    .catchlight [data-catchlight-version-option] {
+      min-height: 44px;
+    }
+    .catchlight [data-catchlight-version-banner] {
+      top: 56px;
+      flex-wrap: wrap;
+      justify-content: center;
+      border-radius: var(--cl-radius-large);
+      white-space: normal;
+    }
+    .catchlight [data-catchlight-main-menus] {
+      grid-column: 1;
+      grid-row: 2;
+    }
+    .catchlight [data-catchlight-history-tools] {
+      grid-column: 2;
+      grid-row: 2;
+      border-left: 0;
+      padding-left: 0;
+    }
+    .catchlight [data-catchlight-command-trigger] {
+      grid-column: 3;
+      grid-row: 2;
+      width: 40px;
+      margin: 0;
+      justify-self: end;
+    }
+    .catchlight [data-catchlight-panel="right"] {
+      display: none;
+    }
+    .catchlight [data-catchlight-panel-toggle="properties"],
+    .catchlight [data-catchlight-panel="right"] [data-catchlight-mobile-only] {
+      display: inline-flex;
+    }
+    .catchlight [data-mobile-panel="properties"] [data-catchlight-panel="right"] {
+      grid-area: auto;
+      display: flex;
+      visibility: visible;
+      position: absolute;
+      right: 0;
+      top: calc(var(--cl-toolbar-height) + var(--cl-model-tabs-height));
+      bottom: var(--cl-status-height);
+      width: min(320px, calc(100% - 32px));
+      z-index: 20;
+      border-radius: var(--cl-radius-large) 0 0 var(--cl-radius-large);
+      box-shadow: -12px 0 40px #0007;
+    }
+    .catchlight [data-catchlight-param-card-head] > [data-catchlight-icon-button] {
+      width: 40px;
+      height: 40px;
+      position: static;
+      min-height: 40px;
+      flex-basis: 40px;
+      opacity: 1;
+      background: transparent;
+    }
+    .catchlight [data-catchlight-param-card] {
+      grid-template-columns: minmax(0, 1fr);
+      padding-block: 4px;
+    }
+    .catchlight [data-catchlight-param-range] {
+      grid-column: 1;
+    }
+    .catchlight [data-catchlight-param-card][data-driven] [data-catchlight-param-value-row],
+    .catchlight [data-catchlight-param-card][data-driven] [data-catchlight-param-range],
+    .catchlight [data-catchlight-param-driver] {
+      grid-column: 1;
+      grid-row: auto;
+      margin-top: 0;
+    }
+    .catchlight [data-catchlight-canvas-actions] > [data-catchlight-panel-toggle] {
+      flex: 1;
+      justify-content: start;
+    }
+    .catchlight [data-catchlight-tool-group] {
+      justify-content: end;
+    }
+    .catchlight [data-catchlight-panel-toggle] span {
+      display: inline;
+    }
+    .catchlight [data-catchlight-number] input,
+    .catchlight [data-catchlight-axis-input] input {
+      min-height: 38px;
+    }
+    .catchlight [data-catchlight-param-value-row] [data-catchlight-number] {
+      height: 40px;
+    }
+    .catchlight [data-mode]:not([data-mode="mesh"]) [data-catchlight-dock][data-open] {
+      height: min(var(--cl-dock-height, 280px), 34dvh);
+    }
+    .catchlight [data-mode="record"] [data-catchlight-dock][data-open]:has([data-paired]),
+    .catchlight [data-mode="record"] [data-catchlight-dock][data-open]:has([data-catchlight-key-gate]) {
+      height: min(340px, 43dvh);
+    }
+    .catchlight [data-catchlight-status-selection],
+    .catchlight [data-catchlight-environment] {
+      display: none;
+    }
+    .catchlight [data-catchlight-status] {
+      padding-inline: 12px;
+    }
+    .catchlight [data-catchlight-status] [data-catchlight-icon-button] {
+      min-height: 28px;
+      height: 28px;
+      width: 28px;
+      flex-basis: 28px;
+    }
+    .catchlight [data-catchlight-toast] {
+      bottom: auto;
+      top: calc(var(--cl-toolbar-height) + var(--cl-model-tabs-height) + 8px);
+      width: calc(100vw - 24px);
+      min-width: 0;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .catchlight [data-catchlight-welcome] h1 {
+      font-size: 32px;
+    }
+    .catchlight [data-catchlight-welcome-symbol],
+    .catchlight [data-catchlight-welcome] > small {
+      display: none;
+    }
+  }
+  @media (hover: none) {
+    .catchlight [data-catchlight-visibility],
+    .catchlight [data-catchlight-session-close],
+    .catchlight [data-catchlight-review-thread] > header > [data-catchlight-icon-button] {
+      opacity: 1;
+    }
+    .catchlight [data-catchlight-param-card-head] > [data-catchlight-icon-button] {
+      position: static;
+      opacity: 1;
+      background: transparent;
+    }
+  }
+}

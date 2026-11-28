@@ -1,0 +1,52 @@
+[package]
+name = "catchlight-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Core library for catchlight 2.5D character animation"
+
+[dependencies]
+glam.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+bytemuck.workspace = true
+smallvec.workspace = true
+ciborium.workspace = true
+serde_bytes.workspace = true
+# The content hash on an extension's byte marker. blake3 over sha2 because it
+# is already in the workspace tree (bevy_asset pulls it) and its licence chain
+# is already cleared; `default-features = false` drops std and rayon, which
+# this needs none of and which keep it wasm-safe.
+blake3 = { version = "1", default-features = false }
+ts-rs = { workspace = true, optional = true }
+
+schemars = { workspace = true, optional = true }
+
+[features]
+schema = ["dep:schemars"]
+# Emit TypeScript declarations for the types the editor protocol re-exports —
+# IDs and motion responses. Off by default: nothing in a normal build, a wasm build
+# or a consumer's dependency graph pulls it in. `cargo xtask generate` turns it on.
+ts = ["dep:ts-rs"]
+
+# The puppet-tick benchmark: std only, its own `main`, no harness. `test =
+# false` keeps `cargo test` out of it — a bench target is test-run by default,
+# and the whole matrix is not a test.
+[[bench]]
+name = "puppet_tick"
+harness = false
+test = false
+
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.12.0"

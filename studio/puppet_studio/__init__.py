@@ -1,0 +1,30 @@
+"""puppet-studio: Hybrid Monkey+Agent 2D/2.5D character studio on Catchlight core."""
+
+from pathlib import Path
+
+__version__ = "0.1.0"
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CORE_BIN = REPO_ROOT / "target/release/puppet-studio-core"
+
+PART_NAMES = [
+    "body_legs",
+    "head",
+    "upperarm_r",
+    "forearm_r",
+    "upperarm_l",
+    "forearm_l",
+]
+
+PART_NAME_TO_ID = {name: idx + 1 for idx, name in enumerate(PART_NAMES)}
+PART_ID_TO_NAME = {idx + 1: name for idx, name in enumerate(PART_NAMES)}
+
+# High-contrast overlay palette for the Part-Mask Brush UI (RGBA).
+PART_COLORS = {
+    "body_legs": [76, 175, 255, 130],
+    "head": [255, 210, 76, 145],
+    "upperarm_r": [255, 110, 110, 145],
+    "forearm_r": [255, 165, 64, 155],
+    "upperarm_l": [110, 235, 155, 145],
+    "forearm_l": [210, 125, 255, 155],
+}

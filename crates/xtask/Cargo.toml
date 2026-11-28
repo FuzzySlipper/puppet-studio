@@ -1,0 +1,28 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Workspace build + release automation. Run via `cargo xtask <cmd>`."
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+catchlight-core.workspace = true
+# The strand fixture fits its spine with the editor's geometry routine.
+catchlight-editor-core.workspace = true
+# Feature unification turns `ts` on in `cargo test --workspace` too; that is
+# deliberate, so the feature-gated derives are checked on every CI run.
+catchlight-editor-protocol = { workspace = true, features = ["ts"] }
+ts-rs.workspace = true
+image.workspace = true
+# The Python generator parses Rust source because `ts-rs` output loses the
+# `u32`/`f32` distinction.
+syn = { version = "2.0", features = ["full", "extra-traits"] }
+# Reads `cargo metadata` for the target directory.
+serde_json.workspace = true
+
+[lints]
+workspace = true

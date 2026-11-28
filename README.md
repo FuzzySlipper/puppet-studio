@@ -1,0 +1,70 @@
+# Puppet Studio
+
+**Puppet Studio** is a standalone 2D/2.5D character rigging, auditing, baking, and **Human ("Monkey") + Agent hybrid review studio** built on a fork of **Catchlight** (`hyperlogue/catchlight`) with declarative compiler, assertion gate, geometry audit, and sprite-sheet baking workflows adapted from **`rig-c`** (`rig-c/core`).
+
+It supports **both runtime `.clm` puppets** (for large, high-resolution, dynamic characters with `MeshGroup`, `Weld`, `Spine`, and `Addon` swaps) **and native transparent GPU sprite-sheet baking** (`sheet.png` + TexturePacker `sheet.json` + world `(0,0)` `anchor` + 2 px clamped-edge gutter extrusion for crisp small/pixelated overhead CRPG characters).
+
+---
+
+## Architecture & Provenance
+
+Dual-licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE.md`).
+
+1. **Rust Engine Core (`crates/puppet-studio-cli` → `puppet-studio-core`)**
+   - **`compile`**: Single-shot declarative `puppet-spec/1` JSON → `.clm` compiler (with embedded `catchlight.animations` clips) gated by structural assertions (`PS01_MODEL_VALID`, `PS02_MESH_UVS_UNIT`, `PS03_NO_NAN_ON_STEP`, `PS04_ZERO_TRIANGLE_FOLDS`, `PS05_VIEWPORT_BOUNDS`, `PS06_DETERMINISTIC_EMIT`).
+   - **`bake`**: Native transparent RGBA8 GPU clip baker via `catchlight-wgpu` → shelf-packed `sheet.png`, TexturePacker JSON-Hash `sheet.json` with world `(0,0)` `anchor`, 2 px clamped-edge extrusion, `sheet-manifest.json`, triangle-fold audit, and viewport-clip warnings.
+   - **`inspect`**: Static `<0.3s` headless diagnostic PNG rendering mesh wireframes, parent→child bone links, joint pivots, and world `(0,0)` crosshair.
+   - **`render-frame`**: Instant single-frame transparent RGBA8 GPU renderer.
+   - **`catchlight-editor-server` patch**: Allows iframe `frame-ancestors` when extra `allowed_origins` are explicitly configured.
+
+2. **Studio Orchestration & Hybrid Review UI (`studio/` + `bin/puppet-studio`)**
+   - **Pose-locked label-map segmentation** (`source.png` + `pose.json` → border chroma-key → editable `part_labels.png` + joint-underfilled `parts/`).
+   - **Orphan pixel-island detector & auto-healer** (catches disconnected segmentation slivers like knuckles accidentally assigned to `body_legs`).
+   - **High-Leverage Monkey+Agent Web UI (`puppet-studio serve <workspace>`)** — embeddable in iframes (e.g. Rusty Tales Workbench in `rusty-goldbox`):
+     - **Triage Wall**: Side-by-side looping animations at selectable target in-game scale (`144px` / `224px` / `360px`) with live audit pills.
+     - **Part-Mask Brush (Direct Fix)**: Swipe over misplaced pixels directly on `part_labels.png` (with dashed orphan-island highlights) → rebuilds `.clm` + animation in seconds, zero prose roundtrip.
+     - **Pivot & Grip Nudge (Direct Fix)**: Drag joint pins or tweak weapon grip offset/rotation/z-order directly into `character.json` → immediate rebuild.
+     - **Spatial Flag-for-Agent Pins**: Scrub to any bad frame, drag a bounding box around the problem pixels, pick a tag (`re-segment`, `grip-offset`, `seam-gap`, `inpaint-underfill`, `motion-arc`, `regen-art`), and save structured `review-flags.json` + auto-cropped zoomed PNG evidence for any harness agent.
+
+---
+
+## Quick Start
+
+```bash
+# 1. Build the Rust core binary (uses rust-toolchain.toml -> 1.99.0)
+cargo build --release -p puppet-studio-cli
+
+# 2. Initialize, build, audit, or bake a character folder
+./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json
+./bin/puppet-studio build my-workspace/hero --bake --frames
+./bin/puppet-studio heal my-workspace/hero
+./bin/puppet-studio bake my-workspace/hero --animation combat_reel --pot
+
+# 3. Launch the Monkey+Agent Triage Wall & Review Studio UI (embeddable)
+./bin/puppet-studio serve examples/poselock-trio --port 8975
+```
+
+## Directory Contract (Game-Engine & Harness-Agent Boundary)
+
+Each character folder is self-contained and decoupled from any host game engine:
+
+```text
+<character_id>/
+├── source.png                 # Original pose-locked character art
+├── source_rgba.png            # Border-flood-fill chroma-keyed RGBA art
+├── pose.json                  # Skeleton joint coordinates
+├── part_labels.png            # Editable uint8 pixel-to-part label map
+├── character.json             # Declarative archetype, weapon, head override, pivots, z-order, viewport
+├── review-flags.json          # Spatial human->agent flags with exact frame/bbox + crop paths
+├── flags/flag_XXX.png         # Auto-saved zoomed frame crops for agent handoff
+├── audit.json                 # Unified headless audit (assertions, orphan islands, folds, viewport clips)
+├── build/
+│   ├── puppet.clm             # Runtime Catchlight model (with embedded animations)
+│   ├── puppet.spec.json       # Compiled declarative puppet-spec/1 JSON
+│   ├── build-report.json      # Assertion gate verdicts
+│   └── inspect.png            # Static bone/mesh/pivot diagnostic overlay
+└── baked/<clip>/
+    ├── sheet.png              # Transparent RGBA8 sprite sheet (2px clamped-edge extrusion)
+    ├── sheet.json             # TexturePacker JSON-Hash with world (0,0) anchor
+    └── sheet-manifest.json    # Full viewport/anchor/folds/outside metadata
+```

@@ -1,0 +1,225 @@
+"""Embeddable Monkey+Agent Hybrid Studio HTTP server (zero external framework dependencies).
+
+Designed to run standalone (`puppet-studio serve <workspace>`) OR embedded inside
+an iframe tab in another tool such as Rusty Tales Workbench (`rusty-goldbox`).
+"""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from . import PART_COLORS, PART_NAMES
+from .pipeline import (
+    add_review_flag,
+    apply_mask_brush_edit,
+    auto_heal_character,
+    bake_character,
+    build_character,
+    list_workspace_characters,
+    set_flag_resolved,
+    update_character_controls,
+)
+
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+
+
+def _safe_child(base: Path, rel: str) -> Path | None:
+    try:
+        candidate = (base / rel).resolve()
+        candidate.relative_to(base.resolve())
+        return candidate
+    except Exception:
+        return None
+
+
+def make_handler(workspace_dir: Path):
+    ws = workspace_dir.resolve()
+
+    class StudioHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            # Keep terminal output quiet unless debugging.
+            pass
+
+        def _send_json(self, data: Any, status: int = 200) -> None:
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_file(self, path: Path) -> None:
+            if not path.is_file():
+                self._send_json({"error": "not found"}, 404)
+                return
+            mime, _ = mimetypes.guess_type(str(path))
+            data = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json(self) -> dict[str, Any]:
+            n = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(n) if n > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = unquote(parsed.path)
+
+            if path == "/api/health":
+                self._send_json({"ok": True, "workspace": str(ws)})
+                return
+
+            if path == "/api/workspace":
+                self._send_json(
+                    {
+                        "workspace": str(ws),
+                        "part_names": PART_NAMES,
+                        "part_colors": PART_COLORS,
+                        "characters": list_workspace_characters(ws),
+                    }
+                )
+                return
+
+            # Serve character media: /media/<char_id>/<rel_path>
+            if path.startswith("/media/"):
+                rest = path[len("/media/") :]
+                parts = rest.split("/", 1)
+                if len(parts) != 2:
+                    self._send_json({"error": "bad media path"}, 400)
+                    return
+                cdir = _safe_child(ws, parts[0])
+                if cdir is None:
+                    self._send_json({"error": "invalid character"}, 400)
+                    return
+                target = _safe_child(cdir, parts[1])
+                if target is None:
+                    self._send_json({"error": "invalid media file"}, 400)
+                    return
+                self._send_file(target)
+                return
+
+            # Serve Studio Web UI static files
+            rel = "index.html" if path in ("", "/") else path.lstrip("/")
+            static = _safe_child(WEB_DIR, rel)
+            if static is None or not static.is_file():
+                self._send_json({"error": "not found"}, 404)
+                return
+            self._send_file(static)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = unquote(parsed.path)
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json({"error": f"bad json: {exc}"}, 400)
+                return
+
+            # /api/characters/<id>/<action>
+            if not path.startswith("/api/characters/"):
+                self._send_json({"error": "unknown endpoint"}, 404)
+                return
+            segs = path[len("/api/characters/") :].split("/")
+            if len(segs) < 2:
+                self._send_json({"error": "missing action"}, 400)
+                return
+            cid, action = segs[0], segs[1]
+            cdir = _safe_child(ws, cid)
+            if cdir is None or not (cdir / "character.json").exists():
+                self._send_json({"error": f"unknown character '{cid}'"}, 404)
+                return
+
+            try:
+                if action == "mask-brush":
+                    audit = apply_mask_brush_edit(
+                        cdir,
+                        target_part=str(body["part"]),
+                        strokes=list(body.get("strokes", [])),
+                        rebake=bool(body.get("rebake", True)),
+                    )
+                    self._send_json({"ok": True, "audit": audit})
+                elif action == "auto-heal":
+                    audit = auto_heal_character(cdir, rebake=bool(body.get("rebake", True)))
+                    self._send_json({"ok": True, "audit": audit})
+                elif action == "controls":
+                    audit = update_character_controls(
+                        cdir,
+                        pivot_overrides=body.get("pivot_overrides"),
+                        weapon_patch=body.get("weapon"),
+                        z_order=body.get("z_order"),
+                        viewport=body.get("viewport"),
+                        rebake=bool(body.get("rebake", True)),
+                    )
+                    self._send_json({"ok": True, "audit": audit})
+                elif action == "flag":
+                    flag = add_review_flag(cdir, body)
+                    self._send_json({"ok": True, "flag": flag})
+                elif action == "flag-resolve":
+                    flag = set_flag_resolved(
+                        cdir,
+                        flag_id=str(body["id"]),
+                        resolved=bool(body.get("resolved", True)),
+                    )
+                    self._send_json({"ok": True, "flag": flag})
+                elif action == "rebuild":
+                    audit = build_character(
+                        cdir,
+                        bake=bool(body.get("bake", True)),
+                        save_frames=bool(body.get("frames", True)),
+                    )
+                    self._send_json({"ok": True, "audit": audit})
+                elif action == "bake":
+                    summary, dt = bake_character(
+                        cdir,
+                        animation=str(body.get("animation", "combat_reel")),
+                        scale=body.get("scale"),
+                        pot=bool(body.get("pot", False)),
+                        save_frames=bool(body.get("frames", True)),
+                    )
+                    summary["elapsed_s"] = round(dt, 3)
+                    self._send_json({"ok": True, "bake": summary})
+                else:
+                    self._send_json({"error": f"unknown action '{action}'"}, 404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, 500)
+
+    return StudioHandler
+
+
+def create_server(workspace_dir: Path, host: str = "127.0.0.1", port: int = 8975) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), make_handler(workspace_dir))
+
+
+def serve_studio(workspace_dir: Path, host: str = "127.0.0.1", port: int = 8975) -> None:
+    srv = create_server(workspace_dir, host=host, port=port)
+    actual_port = srv.server_address[1]
+    print(f"puppet-studio UI listening on http://{host}:{actual_port} (workspace: {workspace_dir.resolve()})", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()

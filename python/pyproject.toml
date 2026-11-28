@@ -1,0 +1,40 @@
+[project]
+name = "catchlight"
+version = "0.1.0"
+description = "The catchlight editor protocol, and the client that speaks it"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+# None, deliberately. The wire is newline-delimited JSON and every type here is
+# a dataclass, so an agent can drop this package next to whatever it already
+# has without dragging a dependency tree in behind it.
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8", "hatchling>=1.27"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["catchlight"]
+
+[tool.hatch.build.targets.sdist]
+include = ["catchlight", "hatch_build.py", "README.md", "pyproject.toml", "licenses"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  # Waits out the editor's 30 s socket timeout for real. Skip with
+  # `-m "not slow"` when a tight loop matters more than the proof.
+  "slow: takes tens of seconds",
+]
+
+[tool.uv]
+# Skip releases from the last 7 days so a compromised upload has time to be
+# caught and yanked before we resolve it.
+exclude-newer = "7 days"

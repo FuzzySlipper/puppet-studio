@@ -1,0 +1,28 @@
+{
+  "spec": "puppet-character/1",
+  "name": "Pose B: Goblin + Battleaxe",
+  "archetype": "melee",
+  "fps": 12,
+  "tint": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "viewport": [
+    -440.0,
+    -90.0,
+    1020.0,
+    1260.0
+  ],
+  "bake_scale": 0.376471,
+  "weapon": {
+    "file": "assets/weapon_axe.png",
+    "grip_x": 0.46,
+    "grip_y": 0.78,
+    "scale": 0.85,
+    "rest_rot": -0.52
+  },
+  "head_override": null,
+  "pivot_overrides": {},
+  "z_order": {}
+}

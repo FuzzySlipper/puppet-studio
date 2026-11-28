@@ -1,0 +1,556 @@
+"""Compile a character folder (`character.json`, `pose.json`, `parts/parts_meta.json`)
+into a declarative `puppet-spec/1` JSON consumed by `puppet-studio-core compile`.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from .segment import lerp
+
+
+def _smoothstep(a: float, b: float, x: float) -> float:
+    t = max(0.0, min(1.0, (x - a) / (b - a)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _ease_out(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def _grid_mesh(w: float, h: float, cols: int, rows: int, ox: float = 0.0, oy: float = 0.0) -> dict[str, Any]:
+    """Build a uniform Catchlight `ClmMesh` centered at (0, 0) in local Y-up space."""
+    verts: list[float] = []
+    uvs: list[float] = []
+    indices: list[int] = []
+    for r in range(rows):
+        v = r / (rows - 1)
+        y = h * (0.5 - v)  # v=0 top (+h/2), v=1 bottom (-h/2)
+        for c in range(cols):
+            u = c / (cols - 1)
+            x = w * (u - 0.5)
+            verts.extend([round(x, 4), round(y, 4)])
+            uvs.extend([round(u, 6), round(v, 6)])
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            a = r * cols + c
+            b = a + 1
+            d = (r + 1) * cols + c
+            e = d + 1
+            indices.extend([a, d, b, b, d, e])
+    return {
+        "verts": verts,
+        "uvs": uvs,
+        "indices": {"U16": indices},
+        "origin": [round(ox, 4), round(oy, 4)],
+    }
+
+
+def _grid_mesh_bounds(x0: float, y0: float, x1: float, y1: float, cols: int, rows: int) -> dict[str, Any]:
+    """Build a Catchlight `ClmMesh` spanning explicit world-aligned bounds [x0..x1] x [y0..y1]."""
+    verts: list[float] = []
+    uvs: list[float] = []
+    indices: list[int] = []
+    for r in range(rows):
+        v = r / (rows - 1)
+        y = y1 - v * (y1 - y0)  # top to bottom
+        for c in range(cols):
+            u = c / (cols - 1)
+            x = x0 + u * (x1 - x0)
+            verts.extend([round(x, 4), round(y, 4)])
+            uvs.extend([round(u, 6), round(v, 6)])
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            a = r * cols + c
+            b = a + 1
+            d = (r + 1) * cols + c
+            e = d + 1
+            indices.extend([a, d, b, b, d, e])
+    return {
+        "verts": verts,
+        "uvs": uvs,
+        "indices": {"U16": indices},
+        "origin": [0.0, 0.0],
+    }
+
+
+def _default_transform(tx: float = 0.0, ty: float = 0.0, rz: float = 0.0, sx: float = 1.0, sy: float = 1.0) -> dict[str, Any]:
+    return {
+        "translation": [round(tx, 4), round(ty, 4), 0.0],
+        "rotation": [0.0, 0.0, round(rz, 5)],
+        "scale": [round(sx, 5), round(sy, 5)],
+    }
+
+
+def _scalar_binding_1d(param: str, node: str, variant: str, values: list[float], keys: list[float] | None = None) -> dict[str, Any]:
+    if keys is None:
+        keys = [i / max(1, len(values) - 1) for i in range(len(values))]
+    return {
+        "params": [param],
+        "key_positions": [keys],
+        "node": node,
+        "interpolate_mode": "Linear",
+        "values": {
+            variant: {
+                "cells": [{"x": i, "y": 0, "value": round(v, 5)} for i, v in enumerate(values)]
+            }
+        },
+    }
+
+
+def _deform_binding_1d(param: str, node: str, cells_deltas: list[list[float]], keys: list[float] | None = None) -> dict[str, Any]:
+    if keys is None:
+        keys = [i / max(1, len(cells_deltas) - 1) for i in range(len(cells_deltas))]
+    return {
+        "params": [param],
+        "key_positions": [keys],
+        "node": node,
+        "interpolate_mode": "Linear",
+        "values": {
+            "Deform": {
+                "cells": [
+                    {"x": i, "y": 0, "value": [round(v, 4) for v in deltas]}
+                    for i, deltas in enumerate(cells_deltas)
+                ]
+            }
+        },
+    }
+
+
+def _combat_reel_curve(idx: int) -> dict[str, float]:
+    if idx < 18:
+        u = idx / 18.0
+        return {"breath": math.sin(2.0 * math.pi * u), "sway": 0.7 * math.sin(2.0 * math.pi * u)}
+    elif idx < 32:
+        u = (idx - 18) / 14.0
+        if u < 0.35:
+            t = _ease_out(u / 0.35)
+            return {"windup": t, "breath": 0.4 * t}
+        elif u < 0.58:
+            t = _ease_out((u - 0.35) / 0.23)
+            return {"windup": 1.0 - t, "attack": t}
+        elif u < 0.74:
+            return {"attack": 1.0}
+        else:
+            t = _smoothstep(0.74, 1.0, u)
+            return {"attack": 1.0 - t}
+    else:
+        u = (idx - 32) / 16.0
+        if u < 0.18:
+            t = _ease_out(u / 0.18)
+            return {"recoil": t}
+        elif u < 0.42:
+            return {"recoil": 1.0 - 0.15 * ((u - 0.18) / 0.24)}
+        else:
+            t = _smoothstep(0.42, 1.0, u)
+            return {"recoil": 0.85 * (1.0 - t)}
+
+
+def _build_clips(fps: int = 12) -> list[dict[str, Any]]:
+    """Build standard Catchlight `catchlight.animations` clips:
+    `combat_reel` (48f full showcase), `idle` (18f loop), `attack` (14f), `recoil` (16f).
+    """
+    params = ["breath", "sway", "windup", "attack", "recoil"]
+
+    def make_clip(name: str, frame_poses: list[dict[str, float]]) -> dict[str, Any]:
+        lanes = []
+        for p in params:
+            kfs = [
+                {"frame": i, "value": round(fp.get(p, 0.0), 5)}
+                for i, fp in enumerate(frame_poses)
+            ]
+            if any(abs(k["value"]) > 1e-5 for k in kfs):
+                lanes.append({"param": p, "interpolation": "Linear", "keyframes": kfs})
+        return {
+            "name": name,
+            "timestep": round(1.0 / fps, 6),
+            "length": len(frame_poses),
+            "lanes": lanes,
+        }
+
+    reel = [_combat_reel_curve(i) for i in range(48)]
+    return [
+        make_clip("combat_reel", reel),
+        make_clip("idle", reel[0:18]),
+        make_clip("attack", reel[18:32]),
+        make_clip("recoil", reel[32:48]),
+    ]
+
+
+def build_puppet_spec(
+    char_dir: Path,
+    char_cfg: dict[str, Any],
+    pose_json: dict[str, Any],
+    parts_meta: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble a complete declarative `puppet-spec/1` document from character config + pose + parts."""
+    W, H = pose_json["size"]
+    j = {k: list(v) for k, v in pose_json["joints"].items()}
+
+    # Apply any live human pivot nudges stored in character.json!
+    for k, pt in char_cfg.get("pivot_overrides", {}).items():
+        j[k] = [float(pt[0]), float(pt[1])]
+
+    def img_to_world(pt: list[float]) -> tuple[float, float]:
+        return (pt[0] - W / 2.0, H - pt[1])
+
+    def part_center_world(pm: dict[str, Any]) -> tuple[float, float]:
+        return img_to_world([pm["x"] + pm["w"] / 2.0, pm["y"] + pm["h"] / 2.0])
+
+    archetype = char_cfg.get("archetype", "melee")
+    tint = char_cfg.get("tint", [1.0, 1.0, 1.0])
+    z_ov = char_cfg.get("z_order", {})
+
+    def z_of(name: str, default: float) -> float:
+        return float(z_ov.get(name, default))
+
+    head_ov = char_cfg.get("head_override")
+    parts_dir = char_dir / "parts"
+    textures: list[dict[str, Any]] = []
+    for pname in ["body_legs", "head", "upperarm_r", "forearm_r", "upperarm_l", "forearm_l"]:
+        if pname == "head" and head_ov:
+            continue
+        textures.append({"id": f"tex_{pname}", "file": f"{pname}.png", "alpha": "Straight"})
+
+    # Head override (swappable head PNG copied/referenced in parts/)
+    head_w, head_h = float(parts_meta["head"]["w"]), float(parts_meta["head"]["h"])
+    head_tex_id = "tex_head"
+    if head_ov:
+        hpath = (char_dir / head_ov["file"]).resolve()
+        with Image.open(hpath) as him:
+            scale = float(head_ov.get("scale", 1.0))
+            head_w = him.size[0] * scale
+            head_h = him.size[1] * scale
+        head_tex_id = "tex_head_override"
+        textures.append({"id": head_tex_id, "file": str(hpath), "alpha": "Straight"})
+
+    # Weapon socket (optional)
+    weapon_cfg = char_cfg.get("weapon")
+    weapon_w = weapon_h = 0.0
+    if weapon_cfg:
+        wpath = (char_dir / weapon_cfg["file"]).resolve()
+        with Image.open(wpath) as wim:
+            wscale = float(weapon_cfg.get("scale", 1.0))
+            weapon_w = wim.size[0] * wscale
+            weapon_h = wim.size[1] * wscale
+        textures.append({"id": "tex_weapon_l", "file": str(wpath), "alpha": "Straight"})
+
+    # Compute joint pivots in Catchlight Y-up world coordinates
+    neck_w = img_to_world(j["neck"])
+    r_sho_w = img_to_world(lerp(j["r_shoulder"], j["r_elbow"], 0.14))
+    r_elb_w = img_to_world(j["r_elbow"])
+    l_sho_w = img_to_world(lerp(j["l_shoulder"], j["l_elbow"], 0.14))
+    l_elb_w = img_to_world(j["l_elbow"])
+    l_fist_pt = j.get("l_fist") or lerp(j["l_elbow"], j["l_wrist"], 1.18)
+    l_fist_w = img_to_world(l_fist_pt)
+
+    hip_y = img_to_world(lerp(j["r_hip"], j["l_hip"], 0.5))[1]
+    ankle_y = max(img_to_world(j["r_ankle"])[1], img_to_world(j["l_ankle"])[1])
+
+    # Build 5x9 MeshGroup cage spanning the full character height (pinned at ankles!).
+    cage_cols, cage_rows = 5, 9
+    cage_x0, cage_x1 = -W * 0.55, W * 0.55
+    cage_y0, cage_y1 = -40.0, float(H) + 60.0
+    cage_mesh = _grid_mesh_bounds(cage_x0, cage_y0, cage_x1, cage_y1, cage_cols, cage_rows)
+
+    def make_part_node(
+        nid: str,
+        parent: str,
+        tex_id: str,
+        w: float,
+        h: float,
+        tx: float,
+        ty: float,
+        z: float,
+        cols: int = 4,
+        rows: int = 4,
+        part_tint: list[float] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "id": nid,
+            "parent": parent,
+            "name": nid,
+            "enabled": True,
+            "z_order": z,
+            "transform": _default_transform(tx, ty),
+            "lock_to_root": False,
+            "kind": {
+                "Part": {
+                    "mesh": _grid_mesh(w, h, cols, rows),
+                    "albedo": tex_id,
+                    "opacity": 1.0,
+                    "blend_mode": "Normal",
+                    "tint": part_tint if part_tint is not None else [1.0, 1.0, 1.0],
+                    "screen_tint": [0.0, 0.0, 0.0],
+                    "masks": [],
+                    "mask_threshold": 0.5,
+                    "slots": [],
+                }
+            },
+        }
+
+    def make_group_node(nid: str, parent: str, tx: float, ty: float, rz: float = 0.0) -> dict[str, Any]:
+        return {
+            "id": nid,
+            "parent": parent,
+            "name": nid,
+            "enabled": True,
+            "z_order": 0.0,
+            "transform": _default_transform(tx, ty, rz),
+            "lock_to_root": False,
+            "kind": "Group",
+        }
+
+    body_c = part_center_world(parts_meta["body_legs"])
+    head_c = part_center_world(parts_meta["head"])
+    ua_r_c = part_center_world(parts_meta["upperarm_r"])
+    fa_r_c = part_center_world(parts_meta["forearm_r"])
+    ua_l_c = part_center_world(parts_meta["upperarm_l"])
+    fa_l_c = part_center_world(parts_meta["forearm_l"])
+
+    nodes: list[dict[str, Any]] = [
+        {
+            "id": "root",
+            "parent": None,
+            "name": "Root",
+            "enabled": True,
+            "z_order": 0.0,
+            "transform": _default_transform(),
+            "lock_to_root": False,
+            "kind": "Group",
+        },
+        {
+            "id": "body_cage",
+            "parent": "root",
+            "name": "body_cage",
+            "enabled": True,
+            "z_order": 0.0,
+            "transform": _default_transform(),
+            "lock_to_root": False,
+            "kind": {
+                "MeshGroup": {
+                    "mesh": cage_mesh,
+                    "translate_children": True,
+                }
+            },
+        },
+        make_part_node(
+            "body_legs",
+            "body_cage",
+            "tex_body_legs",
+            float(parts_meta["body_legs"]["w"]),
+            float(parts_meta["body_legs"]["h"]),
+            body_c[0],
+            body_c[1],
+            z_of("body_legs", 0.0),
+            cols=7,
+            rows=13,
+            part_tint=tint,
+        ),
+        make_group_node("head_pivot", "body_cage", neck_w[0], neck_w[1]),
+        make_part_node(
+            "head",
+            "head_pivot",
+            head_tex_id,
+            head_w,
+            head_h,
+            float(head_ov["ox"]) if head_ov else (head_c[0] - neck_w[0]),
+            float(head_ov["oy"]) if head_ov else (head_c[1] - neck_w[1]),
+            z_of("head", 4.0),
+            cols=4,
+            rows=4,
+            part_tint=[1.0, 1.0, 1.0],
+        ),
+        make_group_node("arm_r_pivot", "body_cage", r_sho_w[0], r_sho_w[1]),
+        make_part_node(
+            "upperarm_r",
+            "arm_r_pivot",
+            "tex_upperarm_r",
+            float(parts_meta["upperarm_r"]["w"]),
+            float(parts_meta["upperarm_r"]["h"]),
+            ua_r_c[0] - r_sho_w[0],
+            ua_r_c[1] - r_sho_w[1],
+            z_of("upperarm_r", -2.0),
+            part_tint=tint,
+        ),
+        make_group_node("forearm_r_pivot", "arm_r_pivot", r_elb_w[0] - r_sho_w[0], r_elb_w[1] - r_sho_w[1]),
+        make_part_node(
+            "forearm_r",
+            "forearm_r_pivot",
+            "tex_forearm_r",
+            float(parts_meta["forearm_r"]["w"]),
+            float(parts_meta["forearm_r"]["h"]),
+            fa_r_c[0] - r_elb_w[0],
+            fa_r_c[1] - r_elb_w[1],
+            z_of("forearm_r", -1.0),
+            part_tint=tint,
+        ),
+        make_group_node("arm_l_pivot", "body_cage", l_sho_w[0], l_sho_w[1]),
+        make_part_node(
+            "upperarm_l",
+            "arm_l_pivot",
+            "tex_upperarm_l",
+            float(parts_meta["upperarm_l"]["w"]),
+            float(parts_meta["upperarm_l"]["h"]),
+            ua_l_c[0] - l_sho_w[0],
+            ua_l_c[1] - l_sho_w[1],
+            z_of("upperarm_l", 2.0),
+            part_tint=tint,
+        ),
+        make_group_node("forearm_l_pivot", "arm_l_pivot", l_elb_w[0] - l_sho_w[0], l_elb_w[1] - l_sho_w[1]),
+        make_part_node(
+            "forearm_l",
+            "forearm_l_pivot",
+            "tex_forearm_l",
+            float(parts_meta["forearm_l"]["w"]),
+            float(parts_meta["forearm_l"]["h"]),
+            fa_l_c[0] - l_elb_w[0],
+            fa_l_c[1] - l_elb_w[1],
+            z_of("forearm_l", 3.5),  # wraps hilt in front of weapon_l!
+            part_tint=tint,
+        ),
+    ]
+
+    if weapon_cfg:
+        gx = float(weapon_cfg.get("grip_x", 0.5))
+        gy = float(weapon_cfg.get("grip_y", 0.78))
+        w_rest = float(weapon_cfg.get("rest_rot", -0.48))
+        grip_tx = weapon_w * (0.5 - gx) + float(weapon_cfg.get("offset_x", 0.0))
+        grip_ty = weapon_h * (gy - 0.5) + float(weapon_cfg.get("offset_y", 0.0))
+        nodes.append(
+            make_group_node(
+                "weapon_pivot",
+                "forearm_l_pivot",
+                l_fist_w[0] - l_elb_w[0],
+                l_fist_w[1] - l_elb_w[1],
+                rz=w_rest,
+            )
+        )
+        nodes.append(
+            make_part_node(
+                "weapon_l",
+                "weapon_pivot",
+                "tex_weapon_l",
+                weapon_w,
+                weapon_h,
+                grip_tx,
+                grip_ty,
+                z_of("weapon_l", 3.0),  # behind clenched forearm_l fist!
+                cols=3,
+                rows=4,
+                part_tint=[1.0, 1.0, 1.0],
+            )
+        )
+
+    params = [
+        {"id": "breath", "name": "breath", "min": -1.0, "max": 1.0, "default": 0.0},
+        {"id": "sway", "name": "sway", "min": -1.0, "max": 1.0, "default": 0.0},
+        {"id": "windup", "name": "windup", "min": 0.0, "max": 1.0, "default": 0.0},
+        {"id": "attack", "name": "attack", "min": 0.0, "max": 1.0, "default": 0.0},
+        {"id": "recoil", "name": "recoil", "min": 0.0, "max": 1.0, "default": 0.0},
+    ]
+
+    # Build MeshGroup cage deform cells (feet pinned below ankle_y!).
+    cage_verts = cage_mesh["verts"]
+    n_cage = len(cage_verts) // 2
+    scale_amp = max(80.0, neck_w[1] - hip_y) / 300.0
+
+    def cage_delta(fn) -> list[float]:
+        out: list[float] = []
+        for vi in range(n_cage):
+            vx, vy = cage_verts[vi * 2], cage_verts[vi * 2 + 1]
+            wb = _smoothstep(ankle_y + 20.0, hip_y + 20.0, vy)
+            wu = _smoothstep(hip_y - 30.0, neck_w[1], vy)
+            dx, dy = fn(vx, vy, wb, wu)
+            out.extend([dx, dy])
+        return out
+
+    zero_cage = [0.0] * (n_cage * 2)
+    br_lo = cage_delta(lambda vx, vy, wb, wu: (-vx * 0.014 * wu, -8.5 * wu * scale_amp))
+    br_hi = cage_delta(lambda vx, vy, wb, wu: (vx * 0.022 * wu, 11.0 * wu * scale_amp))
+    sw_lo = cage_delta(lambda vx, vy, wb, wu: (-16.0 * wb * scale_amp, 0.0))
+    sw_hi = cage_delta(lambda vx, vy, wb, wu: (16.0 * wb * scale_amp, 0.0))
+    wu_hi = cage_delta(
+        lambda vx, vy, wb, wu: ((-34.0 * wb - 10.0 * wu) * scale_amp, -16.0 * wb * scale_amp)
+    )
+    at_hi = cage_delta(
+        lambda vx, vy, wb, wu: (
+            (44.0 * wb + 14.0 * wu) * scale_amp,
+            (-10.0 * wb + 8.0 * wu) * scale_amp,
+        )
+    )
+    rc_hi = cage_delta(
+        lambda vx, vy, wb, wu: ((-44.0 * wb - 12.0 * wu) * scale_amp, -24.0 * wb * scale_amp)
+    )
+
+    bindings: list[dict[str, Any]] = [
+        _deform_binding_1d("breath", "body_cage", [br_lo, zero_cage, br_hi]),
+        _deform_binding_1d("sway", "body_cage", [sw_lo, zero_cage, sw_hi]),
+        _deform_binding_1d("windup", "body_cage", [zero_cage, wu_hi]),
+        _deform_binding_1d("attack", "body_cage", [zero_cage, at_hi]),
+        _deform_binding_1d("recoil", "body_cage", [zero_cage, rc_hi]),
+        # Head & arms rotation bindings (melee vs caster archetypes)
+        _scalar_binding_1d("breath", "head_pivot", "TransformRZ", [0.035, 0.0, -0.035]),
+        _scalar_binding_1d("sway", "head_pivot", "TransformRZ", [0.05, 0.0, -0.05]),
+        _scalar_binding_1d("windup", "head_pivot", "TransformRZ", [0.0, 0.10]),
+        _scalar_binding_1d(
+            "attack", "head_pivot", "TransformRZ", [0.0, 0.07 if archetype == "caster" else -0.12]
+        ),
+        _scalar_binding_1d("recoil", "head_pivot", "TransformRZ", [0.0, 0.24]),
+        _scalar_binding_1d("breath", "arm_l_pivot", "TransformRZ", [-0.04, 0.0, 0.05]),
+        _scalar_binding_1d("sway", "arm_l_pivot", "TransformRZ", [-0.05, 0.0, 0.05]),
+        _scalar_binding_1d("windup", "arm_l_pivot", "TransformRZ", [0.0, 0.55]),
+        _scalar_binding_1d(
+            "attack", "arm_l_pivot", "TransformRZ", [0.0, 0.42 if archetype == "caster" else -0.38]
+        ),
+        _scalar_binding_1d("recoil", "arm_l_pivot", "TransformRZ", [0.0, 0.25]),
+        _scalar_binding_1d("breath", "forearm_l_pivot", "TransformRZ", [0.03, 0.0, -0.03]),
+        _scalar_binding_1d("windup", "forearm_l_pivot", "TransformRZ", [0.0, 0.50]),
+        _scalar_binding_1d(
+            "attack", "forearm_l_pivot", "TransformRZ", [0.0, 0.28 if archetype == "caster" else -0.45]
+        ),
+        _scalar_binding_1d("recoil", "forearm_l_pivot", "TransformRZ", [0.0, 0.35]),
+        _scalar_binding_1d("breath", "arm_r_pivot", "TransformRZ", [0.04, 0.0, -0.05]),
+        _scalar_binding_1d("sway", "arm_r_pivot", "TransformRZ", [-0.06, 0.0, 0.06]),
+        _scalar_binding_1d("windup", "arm_r_pivot", "TransformRZ", [0.0, -0.32]),
+        _scalar_binding_1d(
+            "attack", "arm_r_pivot", "TransformRZ", [0.0, -0.52 if archetype == "caster" else -0.42]
+        ),
+        _scalar_binding_1d("recoil", "arm_r_pivot", "TransformRZ", [0.0, -0.30]),
+        _scalar_binding_1d("windup", "forearm_r_pivot", "TransformRZ", [0.0, 0.55]),
+        _scalar_binding_1d(
+            "attack", "forearm_r_pivot", "TransformRZ", [0.0, -0.95 if archetype == "caster" else -0.35]
+        ),
+        _scalar_binding_1d("recoil", "forearm_r_pivot", "TransformRZ", [0.0, -0.55]),
+    ]
+
+    if weapon_cfg:
+        bindings.extend(
+            [
+                _scalar_binding_1d("windup", "weapon_pivot", "TransformRZ", [0.0, 0.25]),
+                _scalar_binding_1d(
+                    "attack",
+                    "weapon_pivot",
+                    "TransformRZ",
+                    [0.0, -0.20 if archetype == "caster" else -0.55],
+                ),
+            ]
+        )
+
+    return {
+        "spec": "puppet-spec/1",
+        "name": char_cfg.get("name", char_dir.name),
+        "textures": textures,
+        "structure": {
+            "nodes": nodes,
+            "params": params,
+            "bindings": bindings,
+            "welds": [],
+        },
+        "animations": _build_clips(int(char_cfg.get("fps", 12))),
+    }

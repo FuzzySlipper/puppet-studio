@@ -1,0 +1,33 @@
+{
+  "spec": "puppet-character/1",
+  "name": "Pose A: Swapped Mage + Staff",
+  "archetype": "caster",
+  "fps": 12,
+  "tint": [
+    0.78,
+    0.82,
+    1.0
+  ],
+  "viewport": [
+    -440.0,
+    -90.0,
+    1020.0,
+    1260.0
+  ],
+  "bake_scale": 0.376471,
+  "weapon": {
+    "file": "assets/weapon_staff.png",
+    "grip_x": 0.52,
+    "grip_y": 0.62,
+    "scale": 0.98,
+    "rest_rot": -0.26
+  },
+  "head_override": {
+    "file": "assets/head_mage.png",
+    "scale": 1.02,
+    "ox": -10.0,
+    "oy": 68.0
+  },
+  "pivot_overrides": {},
+  "z_order": {}
+}

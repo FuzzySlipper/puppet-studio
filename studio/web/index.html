@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Puppet Studio — Monkey+Agent Character Workbench</title>
+  <link rel="stylesheet" href="/studio.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>Puppet Studio</strong>
+      <span id="ws-path" class="muted"></span>
+    </div>
+    <div class="topbar-actions">
+      <div class="seg" id="scale-group" title="Preview display height">
+        <button data-scale="144">144px</button>
+        <button data-scale="224" class="active">224px</button>
+        <button data-scale="360">360px</button>
+      </div>
+      <button id="btn-play-all" class="btn">Pause</button>
+      <button id="btn-reload" class="btn">Refresh</button>
+      <button id="btn-back-wall" class="btn primary hidden">← Triage Wall</button>
+    </div>
+  </header>
+
+  <main id="wall-view" class="wall-view">
+    <div class="wall-intro">
+      <div>
+        <h2>Triage Wall</h2>
+        <p class="muted">Glance across looping animations at target scale. Fix stray pixels or pivots directly in 3 seconds, or draw a box on any bad frame to flag it for an agent with exact coordinates &amp; crop.</p>
+      </div>
+      <div id="wall-summary" class="summary-pills"></div>
+    </div>
+    <div id="wall-grid" class="wall-grid"></div>
+  </main>
+
+  <main id="inspector-view" class="inspector-view hidden">
+    <section class="stage-col">
+      <div class="stage-bar">
+        <div class="stage-title">
+          <h2 id="insp-name">Character</h2>
+          <span id="insp-badges" class="badges"></span>
+        </div>
+        <div class="seg" id="stage-mode">
+          <button data-mode="anim" class="active">Live Anim / Flag Box</button>
+          <button data-mode="mask">Part-Mask Brush</button>
+          <button data-mode="pivots">Pivot Nudge</button>
+          <button data-mode="inspect">Mesh &amp; Bones</button>
+          <button data-mode="sheet">Baked Sheet</button>
+        </div>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="main-canvas" width="512" height="512"></canvas>
+        <div id="canvas-hint" class="canvas-hint"></div>
+      </div>
+
+      <div id="scrubber-bar" class="scrubber-bar">
+        <button id="btn-step-prev" class="btn small">◀</button>
+        <button id="btn-play-one" class="btn small">Pause</button>
+        <button id="btn-step-next" class="btn small">▶</button>
+        <input id="frame-slider" type="range" min="0" max="47" value="0" />
+        <span id="frame-label" class="mono">f00 / IDLE</span>
+      </div>
+    </section>
+
+    <aside class="tools-col">
+      <!-- Mask Brush Panel -->
+      <div id="panel-mask" class="tool-card">
+        <h3>Part-Mask Brush <span class="tag">Direct Fix</span></h3>
+        <p class="muted small">Swipe over misplaced pixels (like knuckles stuck to torso) to reassign them directly in <code>part_labels.png</code> and rebuild immediately.</p>
+        <div id="part-palette" class="part-palette"></div>
+        <label class="row">
+          <span>Brush Radius</span>
+          <input id="brush-radius" type="range" min="4" max="60" value="20" />
+          <span id="brush-radius-val" class="mono">20px</span>
+        </label>
+        <div class="btn-row">
+          <button id="btn-apply-brush" class="btn primary" disabled>Apply Brush &amp; Rebuild</button>
+          <button id="btn-clear-brush" class="btn">Clear</button>
+        </div>
+        <div class="btn-row">
+          <button id="btn-auto-heal" class="btn warn">Auto-Heal Orphan Islands</button>
+        </div>
+        <div id="orphan-list" class="mini-list"></div>
+      </div>
+
+      <!-- Pivot & Weapon Grip Panel -->
+      <div id="panel-pivots" class="tool-card">
+        <h3>Pivot &amp; Weapon Grip <span class="tag">Direct Fix</span></h3>
+        <p class="muted small">Drag orange joint pins in <em>Pivot Nudge</em> mode or tweak weapon grip/rotation live.</p>
+        <div id="weapon-controls">
+          <label class="row"><span>Grip Offset X</span><input id="w-ox" type="range" min="-80" max="80" step="1" value="0" /><span id="w-ox-v" class="mono">0</span></label>
+          <label class="row"><span>Grip Offset Y</span><input id="w-oy" type="range" min="-80" max="80" step="1" value="0" /><span id="w-oy-v" class="mono">0</span></label>
+          <label class="row"><span>Rest Rot (rad)</span><input id="w-rot" type="range" min="-1.5" max="1.5" step="0.02" value="-0.48" /><span id="w-rot-v" class="mono">-0.48</span></label>
+          <label class="row"><span>Weapon Scale</span><input id="w-scale" type="range" min="0.5" max="1.5" step="0.02" value="0.95" /><span id="w-scale-v" class="mono">0.95</span></label>
+          <label class="row"><span>Forearm Z (grip)</span><input id="z-forearm" type="number" step="0.5" value="3.5" class="num-in" /><span>Weapon Z</span><input id="z-weapon" type="number" step="0.5" value="3.0" class="num-in" /></label>
+        </div>
+        <div class="btn-row">
+          <button id="btn-apply-controls" class="btn primary">Save Pivots/Grip &amp; Rebuild</button>
+          <button id="btn-reset-pivots" class="btn">Reset Pivots</button>
+        </div>
+      </div>
+
+      <!-- Spatial Flag-for-Agent Panel -->
+      <div id="panel-flags" class="tool-card">
+        <h3>Flag for Agent <span class="tag agent">Spatial Pin</span></h3>
+        <p class="muted small">In <em>Live Anim</em> mode, scrub to a bad frame and drag a box around the problem area to save exact coords + crop to <code>review-flags.json</code>.</p>
+        <div id="flag-box-readout" class="mono small muted">No box drawn yet — drag on the animation frame.</div>
+        <div class="row">
+          <select id="flag-tag">
+            <option value="re-segment">re-segment</option>
+            <option value="grip-offset">grip-offset</option>
+            <option value="seam-gap">seam-gap</option>
+            <option value="inpaint-underfill">inpaint-underfill</option>
+            <option value="motion-arc">motion-arc</option>
+            <option value="regen-art">regen-art</option>
+          </select>
+          <select id="flag-part">
+            <option value="">(auto/any part)</option>
+            <option value="body_legs">body_legs</option>
+            <option value="head">head</option>
+            <option value="upperarm_r">upperarm_r</option>
+            <option value="forearm_r">forearm_r</option>
+            <option value="upperarm_l">upperarm_l</option>
+            <option value="forearm_l">forearm_l</option>
+            <option value="weapon_l">weapon_l</option>
+          </select>
+        </div>
+        <input id="flag-note" type="text" placeholder="Optional 3-word note (e.g. knuckles on hip)" />
+        <div class="btn-row">
+          <button id="btn-pin-flag" class="btn primary" disabled>Pin Spatial Flag</button>
+        </div>
+        <div id="flags-list" class="flags-list"></div>
+      </div>
+
+      <!-- Audit Summary -->
+      <div class="tool-card">
+        <h3>Headless Audit <span class="tag">rig-c gates</span></h3>
+        <div id="audit-details" class="mono small"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/studio.js"></script>
+</body>
+</html>
