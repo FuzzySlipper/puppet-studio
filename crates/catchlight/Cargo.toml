@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "2.5D character animation through mesh deformation, with optional wgpu and Bevy integration"
+description = "2.5D character animation through mesh deformation, with optional wgpu integration"
 readme = "README.md"
 keywords = ["animation", "2d", "mesh", "wgpu"]
 categories = ["graphics", "game-development"]
@@ -13,7 +13,6 @@ categories = ["graphics", "game-development"]
 [features]
 default = []
 wgpu = ["dep:catchlight-wgpu"]
-bevy = ["dep:catchlight-bevy", "wgpu"]
 
 [dependencies]
 catchlight-core.workspace = true
@@ -21,7 +20,6 @@ catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 catchlight-wgpu = { workspace = true, optional = true }
-catchlight-bevy = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -30,6 +30,3 @@ pub use catchlight_extension_humanoid as humanoid;
 /// GPU rendering backend. Requires the `wgpu` feature.
 #[cfg(feature = "wgpu")]
 pub use catchlight_wgpu as wgpu;
-
-#[cfg(feature = "bevy")]
-pub use catchlight_bevy as bevy;

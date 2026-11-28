@@ -1,42 +1,94 @@
 [package]
 name = "catchlight-bevy"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-keywords.workspace = true
-categories.workspace = true
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hyperlogue/catchlight"
+keywords = ["animation", "2d", "character", "rigging", "gamedev"]
+categories = ["graphics", "game-development"]
 description = "Bevy integration for catchlight: components, systems, and a render-graph node"
 
 [dependencies]
-catchlight-core.workspace = true
-catchlight-extension-animations.workspace = true
-catchlight-wgpu.workspace = true
-glam.workspace = true
-wgpu.workspace = true
-tracing.workspace = true
-thiserror.workspace = true
+catchlight-core = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "61b692f5ab96893b5773c255662bd716a7e932e8" }
+catchlight-extension-animations = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "61b692f5ab96893b5773c255662bd716a7e932e8" }
+catchlight-wgpu = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "61b692f5ab96893b5773c255662bd716a7e932e8" }
+glam = { version = "0.32", features = ["serde", "bytemuck"] }
+wgpu = "29"
+tracing = "0.1"
+thiserror = "2.0"
 
-bevy = { version = "0.20", default-features = false, features = [
+bevy = { version = "0.19", default-features = false, features = [
   "bevy_asset",
   "bevy_core_pipeline",
   "bevy_render",
 ] }
-bytemuck = { workspace = true, features = ["derive"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
 
 # The bevy_puppets example opens a window and uses bevy_log's diagnostics.
 # Listing the features here gives the example what it needs without growing
 # the library's runtime deps.
 [dev-dependencies]
-bevy = { version = "0.20", default-features = false, features = [
+bevy = { version = "0.19", default-features = false, features = [
   "bevy_log",
   "bevy_window",
   "bevy_winit",
   "x11",
 ] }
-catchlight-extension-humanoid.workspace = true
-wgpu-profiler.workspace = true
+catchlight-extension-humanoid = { git = "https://github.com/FuzzySlipper/puppet-studio", rev = "61b692f5ab96893b5773c255662bd716a7e932e8" }
+wgpu-profiler = "0.27"
 
 [lints]
 workspace = true
+
+# Its own workspace: bevy 0.19 renders with wgpu 29 and glam 0.32, and
+# catchlight-bevy hands bevy's render world a Device/Queue that
+# catchlight-wgpu builds, so it takes the Catchlight crates as they were on
+# wgpu 29 (puppet-studio 61b692f). The main workspace moved to wgpu 30 and
+# glam 0.33 for Rusty Engine; this follows when it moves to bevy 0.20.
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+redundant_lifetimes = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Every allowance says why it is there, and `#[expect]` is preferred so a
+# stale one is reported.
+allow_attributes_without_reason = "warn"
+use_self = "warn"
+redundant_clone = "warn"
+cast_lossless = "warn"
+semicolon_if_nothing_returned = "warn"
+redundant_closure_for_method_calls = "warn"
+map_unwrap_or = "warn"
+uninlined_format_args = "warn"
+explicit_iter_loop = "warn"
+checked_conversions = "warn"
+unnested_or_patterns = "warn"
+ignored_unit_patterns = "warn"
+derive_partial_eq_without_eq = "warn"
+manual_let_else = "warn"
+needless_continue = "warn"
+iter_on_single_items = "warn"
+assigning_clones = "warn"
+or_fun_call = "warn"
+doc_markdown = "warn"
+match_bool = "warn"
+if_not_else = "warn"
+enum_glob_use = "warn"
+must_use_candidate = "warn"
+missing_const_for_fn = "warn"
+# A private module already bounds what it holds, so `pub` says enough
+# there. Not paired with rustc's `unreachable_pub`, which asks the opposite.
+redundant_pub_crate = "warn"

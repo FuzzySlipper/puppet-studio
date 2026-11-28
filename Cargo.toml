@@ -1,5 +1,8 @@
 [workspace]
 resolver = "3"
+# catchlight-bevy is a workspace of its own on bevy 0.19's wgpu 29: see its
+# Cargo.toml.
+exclude = ["crates/catchlight-bevy"]
 members = [
     "crates/catchlight",
     "crates/catchlight-core",
@@ -17,14 +20,13 @@ members = [
     "crates/catchlight-wgpu",
     "crates/visual-tests",
     "crates/xtask",
-    "crates/catchlight-bevy",
     "crates/puppet-studio-cli",
 ]
 
 [workspace.package]
 version = "0.4.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hyperlogue/catchlight"
 keywords = ["animation", "2d", "character", "rigging", "gamedev"]
@@ -44,20 +46,14 @@ catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", versi
 catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.4.0" }
 catchlight-editor-cli = { path = "crates/catchlight-editor-cli", version = "0.4.0" }
 catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.4.0" }
-catchlight-bevy = { path = "crates/catchlight-bevy", version = "0.4.0" }
 
 # Data structures
 smallvec = { version = "1.15", features = ["union"] }
 bytemuck = "1.25.2"
 
-# Math. Pinned to bevy's glam, not the crates.io latest.
+# Math.
 glam = { version = "0.33", features = ["serde", "bytemuck"] }
 
-# Rendering. Held at bevy's wgpu: catchlight-bevy hands bevy's render world a
-# Device/Queue built by catchlight-wgpu, so the whole tree must resolve to a
-# single wgpu -- if it splits, the failure is a type mismatch between two
-# identically named `wgpu::Device`s at the plugin boundary. See
-# `crates/catchlight-bevy/src/lib.rs`.
 # Without wgpu's default backends: a host that brings its own device (the
 # Engine) chooses them. catchlight-wgpu's default `backends` feature turns
 # them on for this workspace's own windows and headless contexts.

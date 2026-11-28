@@ -4,9 +4,11 @@ set -euo pipefail
 # On retry only the versions still absent are published. Run `cargo xtask
 # bundle-ui` first; this flag turns a missing page into a failure.
 export CATCHLIGHT_EDITOR_REQUIRE_UI=1
+# catchlight-bevy is not published while it takes the wgpu 29 Catchlight
+# crates from git (crates/catchlight-bevy/Cargo.toml).
 crates=(
   catchlight
-  catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy catchlight-cli
+  catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-cli
   catchlight-editor-core catchlight-editor-protocol catchlight-editor-server catchlight-editor-cli
   catchlight-editor
 )
