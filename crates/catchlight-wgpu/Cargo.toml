@@ -21,6 +21,12 @@ futures-channel = "0.3.31"
 smallvec.workspace = true
 pollster.workspace = true
 
+[features]
+default = ["backends"]
+# wgpu's default backends, for GpuContext's own adapters. A host that hands
+# the renderer its device turns this off and keeps its own backend choice.
+backends = ["wgpu/default"]
+
 [dev-dependencies]
 catchlight-extension-animations.workspace = true
 image.workspace = true
@@ -29,9 +35,9 @@ serde.workspace = true
 serde_json.workspace = true
 ciborium.workspace = true
 serde_bytes.workspace = true
-egui = "0.34.3"
-egui-winit = "0.34.3"
-egui-wgpu = "0.34.3"
+egui = "0.37"
+egui-winit = "0.37"
+egui-wgpu = "0.37"
 
 [lints]
 workspace = true

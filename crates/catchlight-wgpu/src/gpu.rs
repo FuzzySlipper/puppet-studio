@@ -33,6 +33,7 @@ impl GpuContext {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await?;
         Self::from_adapter(instance, adapter).await
@@ -51,6 +52,7 @@ impl GpuContext {
                 power_preference: wgpu::PowerPreference::default(),
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await?;
         let gpu = Self::from_adapter(instance, adapter).await?;
@@ -132,6 +134,7 @@ impl GpuContext {
             alpha_mode,
             view_formats,
             desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&self.device, &config);
 
