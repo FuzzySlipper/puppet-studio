@@ -1,0 +1,55 @@
+{
+  "spec": "puppet-generation/1",
+  "name": "base_f",
+  "template": {
+    "id": "humanoid-armsclear",
+    "template_sha": "79803ad58ba77338",
+    "pose_sha": "0a6039ccc07c9658"
+  },
+  "style": {
+    "id": "retro-dark-fantasy",
+    "description": "1990s dark-fantasy CRPG pen-and-ink and gouache (the poselock-trio and Rusty Tales Wizardry Delve look). Krea 2 Turbo img2img over a template mannequin.",
+    "unet": "krea2_turbo_fp8_scaled.safetensors",
+    "clip": "qwen3vl_4b_fp8_scaled.safetensors",
+    "clip_type": "krea2",
+    "vae": "qwen_image_vae.safetensors",
+    "loras": [
+      [
+        "Retro_Dark_Fantasy_Illustration_krea2_3352765_epoch_8.safetensors",
+        0.75
+      ]
+    ],
+    "steps": 8,
+    "cfg": 1.0,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 0.8,
+    "weapon_denoise": 0.78,
+    "prefix": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands,",
+    "suffix": "crisp dark ink outlines, rich matte gouache shading"
+  },
+  "subject": "a plain human woman, a base figure to be dressed later: dark brown hair tied back in a tight bun, calm neutral face, average lean athletic build, wearing only a plain undyed sleeveless linen undershirt and short linen breeches to mid-thigh, bare arms, bare legs, barefoot",
+  "colours": {
+    "head": "#c08a6a",
+    "skin": "#c48c6c",
+    "upperarm": "#c48c6c",
+    "forearm": "#c48c6c",
+    "pauldron": "#c48c6c",
+    "thigh": "#c48c6c",
+    "shin": "#b88060",
+    "torso": "#b8ab90",
+    "belt": "#6b5a44",
+    "tabard": "#9c8f74"
+  },
+  "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, a plain human woman, a base figure to be dressed later: dark brown hair tied back in a tight bun, calm neutral face, average lean athletic build, wearing only a plain undyed sleeveless linen undershirt and short linen breeches to mid-thigh, bare arms, bare legs, barefoot full-body figure facing three-quarters right, standing with both arms held out away from the body and clear empty space between each arm and the torso and hips, legs apart, both hands open with long fingers or claws spread, empty hands holding nothing, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border crisp dark ink outlines, rich matte gouache shading",
+  "host": "192.168.1.20:8188",
+  "candidates": {
+    "1201": "candidates/seed-1201.png",
+    "1202": "candidates/seed-1202.png",
+    "1203": "candidates/seed-1203.png"
+  },
+  "picked": {
+    "seed": 1203,
+    "weapon_seed": null
+  }
+}

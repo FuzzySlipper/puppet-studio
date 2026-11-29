@@ -1,0 +1,20 @@
+{
+ "prompt": "Remove the person and keep only their clothing, armour and footwear exactly where they are, as if worn by an invisible person. Replace the head, hair, neck, bare arms, bare hands and any bare skin with the flat bright green background (#00FF00). Do not move, redraw or add any clothing.",
+ "negative": "",
+ "seed": 4200,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/robe_f_text.png",
+   "sha256": "ca2a407aad060050c5cdffd5983dffc650856a081f3f1844ea55167afae24347"
+  }
+ ],
+ "output_sha256": "0778859a4aa52a670fd7227a955f4c91089c056a1b951cf93c3c9acace4be778",
+ "prompt_id": "4761ea42-f912-4f3b-ab38-b3ea144624d7",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 8.2
+}

@@ -1,0 +1,28 @@
+{
+ "prompt": "Change only the head into a young woman with short cropped blonde hair. Same head size, position and angle, facing three-quarters right, same neck. Keep the body, pose, clothing, hands and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4400,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/source.png",
+   "sha256": "ca40471f22a6566c3b204b9a78113bd57e6af6e8beb1cdc5e719e79271938d9b"
+  }
+ ],
+ "output_sha256": "4720e93771eac24e51c93a8c012544cdcc6935f08df80e54998e7d809ea68ca2",
+ "prompt_id": "29dab35e-02fb-4902-83c7-d923f9e98398",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 8.8,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/mask_head.png",
+  "sha256": "db6186d3198c04d5e6db5fd2cd5cb920fbe0d470b2727728b9685608ef596f2b"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/heads/blonde_f.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/heads/blonde_f.png.mask.png"
+}

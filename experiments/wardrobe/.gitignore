@@ -1,0 +1,8 @@
+# Build output: rebuilt by `pick` (bases) and `build_wardrobe` (wardrobes).
+base_*/build/
+base_*/baked/
+base_*/parts/
+base_*/label_overlay.png
+wardrobe_*/build/
+wardrobe_*/baked/
+wardrobe_*/parts/

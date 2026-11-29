@@ -1,0 +1,28 @@
+{
+ "prompt": "Change only the head into a bald man with a long black braided beard. Same head size, position and angle, facing three-quarters right, same neck. Keep the body, pose, clothing, hands and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4400,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_m/source.png",
+   "sha256": "6a55e7befd8bec2ff5041cca1f8f6e423b71b28b072589e12f44d64509b5e798"
+  }
+ ],
+ "output_sha256": "3d230b3cf317bb2411df372779b1cfd0de085bd2327236a9329bab55e12eef22",
+ "prompt_id": "0675ce78-fa63-43eb-8b48-d3ab6e1f3d56",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 8.4,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_m/mask_head.png",
+  "sha256": "7bff040fb3efff188ba15cd43e0630b0d65a71763ab66cddbf6ac7af088c5398"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/heads/braided_m.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/heads/braided_m.png.mask.png"
+}

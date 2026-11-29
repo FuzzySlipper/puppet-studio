@@ -1,0 +1,20 @@
+{
+ "prompt": "Recolour every area of bare skin on the body (neck, arms, hands, fingers, legs, feet) to flat solid magenta (#FF00FF). Keep all clothing, armour, footwear, the head and the green background exactly unchanged in shape and colour.",
+ "negative": "",
+ "seed": 4300,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/robe_m.png",
+   "sha256": "797d073825abae4a151b76ff7f867a184b0a423cb70e08e3190992dfec23e2b0"
+  }
+ ],
+ "output_sha256": "26afe1f80d530df43c665334f9da5215bcd68d3e37cc2a53b2a9227185314a38",
+ "prompt_id": "88cedb52-cf56-4d4f-b3c6-c744c6c3cf18",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 8.2
+}

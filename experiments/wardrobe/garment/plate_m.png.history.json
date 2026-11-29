@@ -1,0 +1,180 @@
+{
+ "prompt": [
+  17,
+  "9b3adbc5-9cc5-4f82-b3d6-4319212739f3",
+  {
+   "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+     "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+     "weight_dtype": "default"
+    }
+   },
+   "2": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+     "model": [
+      "1",
+      0
+     ],
+     "device": "auto",
+     "dtype": "default"
+    }
+   },
+   "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+     "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+     "type": "qwen_image",
+     "device": "default"
+    }
+   },
+   "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+     "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+   },
+   "5": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+     "clip": [
+      "3",
+      0
+     ],
+     "vae": [
+      "4",
+      0
+     ],
+     "prompt": "Remove the person and keep only their clothing, armour and footwear exactly where they are, as if worn by an invisible person. Replace the head, hair, neck, bare arms, bare hands and any bare skin with the flat bright green background (#00FF00). Do not move, redraw or add any clothing.",
+     "negative_prompt": "",
+     "resolution": 1024,
+     "images.image_1": [
+      "101",
+      0
+     ]
+    }
+   },
+   "101": {
+    "class_type": "LoadImage",
+    "inputs": {
+     "image": "qe-60b8c8181ce3f515.png"
+    }
+   },
+   "7": {
+    "class_type": "KSampler",
+    "inputs": {
+     "model": [
+      "2",
+      0
+     ],
+     "positive": [
+      "5",
+      0
+     ],
+     "negative": [
+      "5",
+      1
+     ],
+     "latent_image": [
+      "5",
+      2
+     ],
+     "seed": 4200,
+     "steps": 25,
+     "cfg": 1.0,
+     "sampler_name": "euler",
+     "scheduler": "simple",
+     "denoise": 1.0
+    }
+   },
+   "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+     "samples": [
+      "7",
+      0
+     ],
+     "vae": [
+      "4",
+      0
+     ]
+    }
+   },
+   "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "8",
+      0
+     ],
+     "filename_prefix": "qwen-edit/plate_m"
+    }
+   }
+  },
+  {
+   "client_id": "qe-47be30d5",
+   "create_time": 1795943156504
+  },
+  [
+   "9"
+  ]
+ ],
+ "outputs": {
+  "9": {
+   "images": [
+    {
+     "filename": "plate_m_00002_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 896,
+      "height": 1184
+     }
+    }
+   ]
+  }
+ },
+ "status": {
+  "status_str": "success",
+  "completed": true,
+  "messages": [
+   [
+    "execution_start",
+    {
+     "prompt_id": "9b3adbc5-9cc5-4f82-b3d6-4319212739f3",
+     "timestamp": 1795943156505
+    }
+   ],
+   [
+    "execution_cached",
+    {
+     "nodes": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ],
+     "prompt_id": "9b3adbc5-9cc5-4f82-b3d6-4319212739f3",
+     "timestamp": 1795943156557
+    }
+   ],
+   [
+    "execution_success",
+    {
+     "prompt_id": "9b3adbc5-9cc5-4f82-b3d6-4319212739f3",
+     "timestamp": 1795943164166
+    }
+   ]
+  ]
+ },
+ "meta": {
+  "9": {
+   "node_id": "9",
+   "display_node": "9",
+   "parent_node": null,
+   "real_node_id": "9"
+  }
+ }
+}

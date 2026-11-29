@@ -1,0 +1,32 @@
+{
+ "prompt": "Dress the woman in image 1 in exactly the same outfit the man in image 2 wears: the same pieces, cut, colours, materials, trim and details, fitted to her body. Keep her head, face, hair, pose, body proportions, hands, framing and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4100,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/source.png",
+   "sha256": "ca40471f22a6566c3b204b9a78113bd57e6af6e8beb1cdc5e719e79271938d9b"
+  },
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/leather_m.png",
+   "sha256": "3cef970b1487562ffb4077afd51f9008b2b0fcb718577712639ad07980650928"
+  }
+ ],
+ "output_sha256": "bac70105aeb09e15eb130899dbf4be226c936f7a139e00b6565ab27ba7008df1",
+ "prompt_id": "90a97ecf-9608-4593-9d93-48c8df179de6",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 12.4,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/mask_keep_head.png",
+  "sha256": "c4e0e41e1b918cf95f5de6066011857deed69f3a785eb6390f3a2538070d91aa"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/leather_f_ref.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/leather_f_ref.png.mask.png"
+}

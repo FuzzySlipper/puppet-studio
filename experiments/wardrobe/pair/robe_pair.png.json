@@ -1,0 +1,28 @@
+{
+ "prompt": "Dress both people in the identical outfit: a long dark blue wool wizard robe reaching the ankles with close-fitting sleeves to the wrists, a rope belt, embroidered silver trim at the hem and cuffs, soft grey leather shoes. The same robe design, trim and colours on both, fitted to each body. Keep both heads, faces, hair, poses, body proportions, hands, framing and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4600,
+ "steps": 25,
+ "resolution": 1254,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/pair/bases.png",
+   "sha256": "5df3e31ee6b262d1af9475bc24da260adc18c5fdff03b1c03cda787a0c162cb4"
+  }
+ ],
+ "output_sha256": "63c1dd8112c8007243ef973044d8478b6378e9d5d0e148e594f330d68006723c",
+ "prompt_id": "a872bc9e-1d0c-47ab-9789-5f83dfdf584c",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 14.3,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/pair/mask_keep_heads.png",
+  "sha256": "a41bf173eb2ff3ee0c756324844dad503eb851671a98ba928d92865be94d5267"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/pair/robe_pair.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/pair/robe_pair.png.mask.png"
+}

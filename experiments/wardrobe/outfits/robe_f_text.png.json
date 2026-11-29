@@ -1,0 +1,28 @@
+{
+ "prompt": "Dress the woman in a long dark blue wool wizard's robe reaching the ankles with close-fitting sleeves to the wrists, a rope belt, embroidered silver trim at the hem and cuffs, soft grey leather shoes. Keep the head, face, hair, pose, body proportions, hands, framing and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4100,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/source.png",
+   "sha256": "ca40471f22a6566c3b204b9a78113bd57e6af6e8beb1cdc5e719e79271938d9b"
+  }
+ ],
+ "output_sha256": "ca2a407aad060050c5cdffd5983dffc650856a081f3f1844ea55167afae24347",
+ "prompt_id": "84bdfa81-e08b-46a6-aa22-276125ff1659",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 8.4,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/mask_keep_head.png",
+  "sha256": "c4e0e41e1b918cf95f5de6066011857deed69f3a785eb6390f3a2538070d91aa"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/robe_f_text.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/robe_f_text.png.mask.png"
+}

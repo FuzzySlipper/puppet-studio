@@ -1,0 +1,22 @@
+{
+  "base": "../base_f",
+  "outfits": {
+    "leather": {
+      "layer": "../layers/leather_f.png",
+      "cut": "../layers/cut_leather_f.png"
+    },
+    "plate": {
+      "layer": "../layers/plate_f.png",
+      "cut": "../layers/cut_plate_f.png"
+    },
+    "robe": {
+      "layer": "../layers/robe_f.png",
+      "cut": "../layers/cut_robe_f.png"
+    }
+  },
+  "heads": {
+    "elder": "../layers/head_elder_f.png",
+    "blonde": "../layers/head_blonde_f.png",
+    "raven": "../layers/head_raven_f.png"
+  }
+}

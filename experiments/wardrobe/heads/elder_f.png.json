@@ -1,0 +1,28 @@
+{
+ "prompt": "Change only the head into an older woman with grey hair in a long braid. Same head size, position and angle, facing three-quarters right, same neck. Keep the body, pose, clothing, hands and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4400,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/source.png",
+   "sha256": "ca40471f22a6566c3b204b9a78113bd57e6af6e8beb1cdc5e719e79271938d9b"
+  }
+ ],
+ "output_sha256": "17a93a9114c9c4172fb9916efbf0781088119a0478c8f59c2d0c04674837700d",
+ "prompt_id": "469c4451-bf0e-4bf0-81d7-4a6af2ad435d",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 10.3,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/mask_head.png",
+  "sha256": "db6186d3198c04d5e6db5fd2cd5cb920fbe0d470b2727728b9685608ef596f2b"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/heads/elder_f.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/heads/elder_f.png.mask.png"
+}

@@ -1,0 +1,315 @@
+{
+ "prompt": [
+  37,
+  "37e4eaf1-a91c-4d8e-9ed6-a2a863b2f13f",
+  {
+   "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+     "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+     "weight_dtype": "default"
+    }
+   },
+   "2": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+     "model": [
+      "1",
+      0
+     ],
+     "device": "auto",
+     "dtype": "default"
+    }
+   },
+   "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+     "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+     "type": "qwen_image",
+     "device": "default"
+    }
+   },
+   "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+     "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+   },
+   "5": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+     "clip": [
+      "3",
+      0
+     ],
+     "vae": [
+      "4",
+      0
+     ],
+     "prompt": "Dress both people in the identical outfit: a suit of dark blued steel plate armour with breastplate, rounded pauldrons on both shoulders, steel vambraces on the forearms, a mail skirt over the thighs, steel greaves and sabatons. The same armour design, trim and colours on both, fitted to each body. Keep both heads, faces, hair, poses, body proportions, hands, framing and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+     "negative_prompt": "",
+     "resolution": 1254,
+     "images.image_1": [
+      "101",
+      0
+     ]
+    }
+   },
+   "101": {
+    "class_type": "LoadImage",
+    "inputs": {
+     "image": "qe-5df3e31ee6b262d1.png"
+    }
+   },
+   "7": {
+    "class_type": "KSampler",
+    "inputs": {
+     "model": [
+      "2",
+      0
+     ],
+     "positive": [
+      "5",
+      0
+     ],
+     "negative": [
+      "5",
+      1
+     ],
+     "latent_image": [
+      "5",
+      2
+     ],
+     "seed": 4600,
+     "steps": 25,
+     "cfg": 1.0,
+     "sampler_name": "euler",
+     "scheduler": "simple",
+     "denoise": 1.0
+    }
+   },
+   "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+     "samples": [
+      "7",
+      0
+     ],
+     "vae": [
+      "4",
+      0
+     ]
+    }
+   },
+   "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "33",
+      0
+     ],
+     "filename_prefix": "qwen-edit/plate_pair"
+    }
+   },
+   "30": {
+    "class_type": "GetImageSize",
+    "inputs": {
+     "image": [
+      "101",
+      0
+     ]
+    }
+   },
+   "31": {
+    "class_type": "ImageScale",
+    "inputs": {
+     "image": [
+      "8",
+      0
+     ],
+     "upscale_method": "lanczos",
+     "width": [
+      "30",
+      0
+     ],
+     "height": [
+      "30",
+      1
+     ],
+     "crop": "disabled"
+    }
+   },
+   "40": {
+    "class_type": "LoadImage",
+    "inputs": {
+     "image": "qe-a41bf173eb2ff3ee.png"
+    }
+   },
+   "41": {
+    "class_type": "ImageToMask",
+    "inputs": {
+     "image": [
+      "40",
+      0
+     ],
+     "channel": "red"
+    }
+   },
+   "43": {
+    "class_type": "MaskToImage",
+    "inputs": {
+     "mask": [
+      "41",
+      0
+     ]
+    }
+   },
+   "91": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "43",
+      0
+     ],
+     "filename_prefix": "qwen-edit/plate_pair-mask"
+    }
+   },
+   "33": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+     "destination": [
+      "101",
+      0
+     ],
+     "source": [
+      "31",
+      0
+     ],
+     "x": 0,
+     "y": 0,
+     "resize_source": false,
+     "mask": [
+      "41",
+      0
+     ]
+    }
+   },
+   "90": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "31",
+      0
+     ],
+     "filename_prefix": "qwen-edit/plate_pair-edit"
+    }
+   }
+  },
+  {
+   "client_id": "qe-6ea69fc9",
+   "create_time": 1795944050421
+  },
+  [
+   "90",
+   "91",
+   "9"
+  ]
+ ],
+ "outputs": {
+  "90": {
+   "images": [
+    {
+     "filename": "plate_pair-edit_00001_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 1536,
+      "height": 1024
+     }
+    }
+   ]
+  },
+  "91": {
+   "images": [
+    {
+     "filename": "plate_pair-mask_00001_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 1536,
+      "height": 1024
+     }
+    }
+   ]
+  },
+  "9": {
+   "images": [
+    {
+     "filename": "plate_pair_00001_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 1536,
+      "height": 1024
+     }
+    }
+   ]
+  }
+ },
+ "status": {
+  "status_str": "success",
+  "completed": true,
+  "messages": [
+   [
+    "execution_start",
+    {
+     "prompt_id": "37e4eaf1-a91c-4d8e-9ed6-a2a863b2f13f",
+     "timestamp": 1795944050422
+    }
+   ],
+   [
+    "execution_cached",
+    {
+     "nodes": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ],
+     "prompt_id": "37e4eaf1-a91c-4d8e-9ed6-a2a863b2f13f",
+     "timestamp": 1795944050523
+    }
+   ],
+   [
+    "execution_success",
+    {
+     "prompt_id": "37e4eaf1-a91c-4d8e-9ed6-a2a863b2f13f",
+     "timestamp": 1795944062778
+    }
+   ]
+  ]
+ },
+ "meta": {
+  "90": {
+   "node_id": "90",
+   "display_node": "90",
+   "parent_node": null,
+   "real_node_id": "90"
+  },
+  "91": {
+   "node_id": "91",
+   "display_node": "91",
+   "parent_node": null,
+   "real_node_id": "91"
+  },
+  "9": {
+   "node_id": "9",
+   "display_node": "9",
+   "parent_node": null,
+   "real_node_id": "9"
+  }
+ }
+}

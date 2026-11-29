@@ -68,6 +68,13 @@ Do not edit `pose.json`, `rest_rot` or grip numbers by hand: `measure` and
 - `generate <char-dir> --from-record --comfy HOST:PORT` repaints every recorded
   seed with the recorded template, style, subject and colours.
 
+## Wardrobes: one rig, swappable outfits and heads (experimental)
+
+`studio/puppet_studio/wardrobe.py` builds one `.clm` from a base body and
+outfit/head layers painted over it, switched by `outfit` and `head` params
+(`puppet-studio-core bake --set outfit=N --set head=M`). How the layers are
+painted and cut, what was measured and what failed: `experiments/wardrobe/README.md`.
+
 ## Change the pipeline itself
 
 - A template is `templates/<id>/template.json` + `pose.json`: prompt pose words,

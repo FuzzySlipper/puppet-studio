@@ -1,0 +1,28 @@
+{
+ "prompt": "Dress the woman in a suit of dark blued steel plate armour: breastplate, rounded pauldrons on both shoulders, steel vambraces on the forearms, a mail skirt over the thighs, steel greaves and sabatons on the feet, bare head. Keep the head, face, hair, pose, body proportions, hands, framing and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+ "negative": "",
+ "seed": 4100,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/source.png",
+   "sha256": "ca40471f22a6566c3b204b9a78113bd57e6af6e8beb1cdc5e719e79271938d9b"
+  }
+ ],
+ "output_sha256": "54eb9e2fc302abe59ad34c34ccf7b46b521b3d34c9ad6bc065df72f4144405af",
+ "prompt_id": "a6f0479a-f478-4b87-bd22-bc1e324bf821",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 8.3,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/mask_keep_head.png",
+  "sha256": "c4e0e41e1b918cf95f5de6066011857deed69f3a785eb6390f3a2538070d91aa"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/plate_f_text.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/plate_f_text.png.mask.png"
+}

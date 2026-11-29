@@ -1,0 +1,32 @@
+{
+ "prompt": "Repaint the figure in image 1 cleanly in the painting style of image 2: smooth matte gouache shading, crisp dark ink outlines, no noise, grain or speckle. Keep every garment shape, piece, colour and design detail of image 1, the pose and the flat bright green background exactly.",
+ "negative": "",
+ "seed": 4500,
+ "steps": 25,
+ "resolution": 1024,
+ "inputs": [
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/plate_f_ref.png",
+   "sha256": "5b4690ac41b0f093abb154e553cc92b46fedfcc0e897a8b64193979114c55158"
+  },
+  {
+   "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/plate_f_text.png",
+   "sha256": "54eb9e2fc302abe59ad34c34ccf7b46b521b3d34c9ad6bc065df72f4144405af"
+  }
+ ],
+ "output_sha256": "d497bcb98c4c51364564960925ddc727a70e29868e3051147ffb0e53916d7446",
+ "prompt_id": "16e1618f-37e0-45f8-b317-7a807b3d8d1f",
+ "comfy": "http://192.168.1.20:8188",
+ "model": "qwen_image_2.1_int8_convrot",
+ "text_encoder": "qwen3vl_8b_int8_convrot",
+ "host": "http://192.168.1.20:8188",
+ "wall_seconds": 12.4,
+ "crop": null,
+ "requested_crop": null,
+ "mask": {
+  "path": "/home/agent/dev/puppet-studio/experiments/wardrobe/base_f/mask_keep_head.png",
+  "sha256": "c4e0e41e1b918cf95f5de6066011857deed69f3a785eb6390f3a2538070d91aa"
+ },
+ "edit_patch": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/plate_f_refclean.png.edit.png",
+ "mask_preview": "/home/agent/dev/puppet-studio/experiments/wardrobe/outfits/plate_f_refclean.png.mask.png"
+}

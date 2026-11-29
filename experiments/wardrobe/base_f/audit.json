@@ -1,0 +1,84 @@
+{
+  "spec": "puppet-audit/1",
+  "character": "base_f",
+  "id": "base_f",
+  "status": "ok",
+  "measurement": {
+    "max_drift_px": 50.0,
+    "kept_template": [],
+    "grip": "no weapon"
+  },
+  "checks": {
+    "contact": {
+      "upperarm_r": {
+        "px": 80,
+        "ratio": 0.59
+      },
+      "upperarm_l": {
+        "px": 103,
+        "ratio": 0.84
+      },
+      "forearm_r": {
+        "px": 0,
+        "ratio": 0.0
+      },
+      "forearm_l": {
+        "px": 0,
+        "ratio": 0.0
+      }
+    },
+    "bleed": {
+      "upperarm_r": {
+        "px": 72,
+        "share": 0.007
+      },
+      "upperarm_l": {
+        "px": 0,
+        "share": 0.0
+      },
+      "forearm_r": {
+        "px": 72,
+        "share": 0.006
+      },
+      "forearm_l": {
+        "px": 0,
+        "share": 0.0
+      }
+    },
+    "drift": {
+      "max_px": 50.0,
+      "kept_template": []
+    }
+  },
+  "assertions": {
+    "passed": [
+      "PS01_MODEL_VALID",
+      "PS02_MESH_UVS_UNIT",
+      "PS03_NO_NAN_ON_STEP",
+      "PS04_ZERO_TRIANGLE_FOLDS",
+      "PS05_VIEWPORT_BOUNDS",
+      "PS06_DETERMINISTIC_EMIT"
+    ],
+    "failed": [],
+    "warnings": []
+  },
+  "orphan_islands": [],
+  "folds": [],
+  "viewport_outside": [],
+  "open_flags": 0,
+  "total_flags": 0,
+  "clips": [
+    "combat_reel",
+    "idle",
+    "attack",
+    "recoil"
+  ],
+  "clm_sha256": "5b34a6701f4f65d450b7aeb5970be71ee7d420a828289d9ba4ad22e397377918",
+  "bake": {
+    "folds": 0,
+    "frames": 48,
+    "out_dir": "baked/combat_reel",
+    "outside": [],
+    "pages": 2
+  }
+}

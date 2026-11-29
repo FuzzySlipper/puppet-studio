@@ -1,0 +1,330 @@
+{
+ "prompt": [
+  15,
+  "09b43587-588f-4dad-b440-066322d41e41",
+  {
+   "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+     "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+     "weight_dtype": "default"
+    }
+   },
+   "2": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+     "model": [
+      "1",
+      0
+     ],
+     "device": "auto",
+     "dtype": "default"
+    }
+   },
+   "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+     "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+     "type": "qwen_image",
+     "device": "default"
+    }
+   },
+   "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+     "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+   },
+   "5": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+     "clip": [
+      "3",
+      0
+     ],
+     "vae": [
+      "4",
+      0
+     ],
+     "prompt": "Dress the woman in image 1 in exactly the same outfit the man in image 2 wears: the same pieces, cut, colours, materials, trim and details, fitted to her body. Keep her head, face, hair, pose, body proportions, hands, framing and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+     "negative_prompt": "",
+     "resolution": 1024,
+     "images.image_1": [
+      "101",
+      0
+     ],
+     "images.image_2": [
+      "102",
+      0
+     ]
+    }
+   },
+   "101": {
+    "class_type": "LoadImage",
+    "inputs": {
+     "image": "qe-ca40471f22a6566c.png"
+    }
+   },
+   "102": {
+    "class_type": "LoadImage",
+    "inputs": {
+     "image": "qe-797d073825abae4a.png"
+    }
+   },
+   "7": {
+    "class_type": "KSampler",
+    "inputs": {
+     "model": [
+      "2",
+      0
+     ],
+     "positive": [
+      "5",
+      0
+     ],
+     "negative": [
+      "5",
+      1
+     ],
+     "latent_image": [
+      "5",
+      2
+     ],
+     "seed": 4100,
+     "steps": 25,
+     "cfg": 1.0,
+     "sampler_name": "euler",
+     "scheduler": "simple",
+     "denoise": 1.0
+    }
+   },
+   "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+     "samples": [
+      "7",
+      0
+     ],
+     "vae": [
+      "4",
+      0
+     ]
+    }
+   },
+   "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "33",
+      0
+     ],
+     "filename_prefix": "qwen-edit/robe_f_ref"
+    }
+   },
+   "30": {
+    "class_type": "GetImageSize",
+    "inputs": {
+     "image": [
+      "101",
+      0
+     ]
+    }
+   },
+   "31": {
+    "class_type": "ImageScale",
+    "inputs": {
+     "image": [
+      "8",
+      0
+     ],
+     "upscale_method": "lanczos",
+     "width": [
+      "30",
+      0
+     ],
+     "height": [
+      "30",
+      1
+     ],
+     "crop": "disabled"
+    }
+   },
+   "40": {
+    "class_type": "LoadImage",
+    "inputs": {
+     "image": "qe-c4e0e41e1b918cf9.png"
+    }
+   },
+   "41": {
+    "class_type": "ImageToMask",
+    "inputs": {
+     "image": [
+      "40",
+      0
+     ],
+     "channel": "red"
+    }
+   },
+   "43": {
+    "class_type": "MaskToImage",
+    "inputs": {
+     "mask": [
+      "41",
+      0
+     ]
+    }
+   },
+   "91": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "43",
+      0
+     ],
+     "filename_prefix": "qwen-edit/robe_f_ref-mask"
+    }
+   },
+   "33": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+     "destination": [
+      "101",
+      0
+     ],
+     "source": [
+      "31",
+      0
+     ],
+     "x": 0,
+     "y": 0,
+     "resize_source": false,
+     "mask": [
+      "41",
+      0
+     ]
+    }
+   },
+   "90": {
+    "class_type": "SaveImage",
+    "inputs": {
+     "images": [
+      "31",
+      0
+     ],
+     "filename_prefix": "qwen-edit/robe_f_ref-edit"
+    }
+   }
+  },
+  {
+   "client_id": "qe-1a98654d",
+   "create_time": 1795943030696
+  },
+  [
+   "90",
+   "91",
+   "9"
+  ]
+ ],
+ "outputs": {
+  "91": {
+   "images": [
+    {
+     "filename": "robe_f_ref-mask_00001_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 768,
+      "height": 1024
+     }
+    }
+   ]
+  },
+  "90": {
+   "images": [
+    {
+     "filename": "robe_f_ref-edit_00001_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 768,
+      "height": 1024
+     }
+    }
+   ]
+  },
+  "9": {
+   "images": [
+    {
+     "filename": "robe_f_ref_00001_.png",
+     "subfolder": "qwen-edit",
+     "type": "output",
+     "metadata": {
+      "kind": "image",
+      "width": 768,
+      "height": 1024
+     }
+    }
+   ]
+  }
+ },
+ "status": {
+  "status_str": "success",
+  "completed": true,
+  "messages": [
+   [
+    "execution_start",
+    {
+     "prompt_id": "09b43587-588f-4dad-b440-066322d41e41",
+     "timestamp": 1795943030697
+    }
+   ],
+   [
+    "execution_cached",
+    {
+     "nodes": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "101",
+      "30",
+      "40",
+      "41",
+      "43"
+     ],
+     "prompt_id": "09b43587-588f-4dad-b440-066322d41e41",
+     "timestamp": 1795943030837
+    }
+   ],
+   [
+    "execution_success",
+    {
+     "prompt_id": "09b43587-588f-4dad-b440-066322d41e41",
+     "timestamp": 1795943041537
+    }
+   ]
+  ]
+ },
+ "meta": {
+  "91": {
+   "node_id": "91",
+   "display_node": "91",
+   "parent_node": null,
+   "real_node_id": "91"
+  },
+  "90": {
+   "node_id": "90",
+   "display_node": "90",
+   "parent_node": null,
+   "real_node_id": "90"
+  },
+  "9": {
+   "node_id": "9",
+   "display_node": "9",
+   "parent_node": null,
+   "real_node_id": "9"
+  }
+ }
+}

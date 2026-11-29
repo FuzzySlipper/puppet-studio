@@ -1,0 +1,203 @@
+{
+ "1": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "2": {
+  "class_type": "QwenImage21Cache",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "device": "auto",
+   "dtype": "default"
+  }
+ },
+ "3": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+   "type": "qwen_image",
+   "device": "default"
+  }
+ },
+ "4": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+  }
+ },
+ "5": {
+  "class_type": "TextEncodeQwenImage21",
+  "inputs": {
+   "clip": [
+    "3",
+    0
+   ],
+   "vae": [
+    "4",
+    0
+   ],
+   "prompt": "Change only the head into a young woman with short cropped blonde hair. Same head size, position and angle, facing three-quarters right, same neck. Keep the body, pose, clothing, hands and the flat bright green background exactly the same. Same painted illustration style, crisp dark ink outlines.",
+   "negative_prompt": "",
+   "resolution": 1024,
+   "images.image_1": [
+    "101",
+    0
+   ]
+  }
+ },
+ "101": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "qe-ca40471f22a6566c.png"
+  }
+ },
+ "7": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "2",
+    0
+   ],
+   "positive": [
+    "5",
+    0
+   ],
+   "negative": [
+    "5",
+    1
+   ],
+   "latent_image": [
+    "5",
+    2
+   ],
+   "seed": 4400,
+   "steps": 25,
+   "cfg": 1,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "denoise": 1
+  }
+ },
+ "8": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "7",
+    0
+   ],
+   "vae": [
+    "4",
+    0
+   ]
+  }
+ },
+ "9": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "33",
+    0
+   ],
+   "filename_prefix": "qwen-edit/blonde_f"
+  }
+ },
+ "30": {
+  "class_type": "GetImageSize",
+  "inputs": {
+   "image": [
+    "101",
+    0
+   ]
+  }
+ },
+ "31": {
+  "class_type": "ImageScale",
+  "inputs": {
+   "image": [
+    "8",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "width": [
+    "30",
+    0
+   ],
+   "height": [
+    "30",
+    1
+   ],
+   "crop": "disabled"
+  }
+ },
+ "40": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "qe-db6186d3198c04d5.png"
+  }
+ },
+ "41": {
+  "class_type": "ImageToMask",
+  "inputs": {
+   "image": [
+    "40",
+    0
+   ],
+   "channel": "red"
+  }
+ },
+ "43": {
+  "class_type": "MaskToImage",
+  "inputs": {
+   "mask": [
+    "41",
+    0
+   ]
+  }
+ },
+ "91": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "43",
+    0
+   ],
+   "filename_prefix": "qwen-edit/blonde_f-mask"
+  }
+ },
+ "33": {
+  "class_type": "ImageCompositeMasked",
+  "inputs": {
+   "destination": [
+    "101",
+    0
+   ],
+   "source": [
+    "31",
+    0
+   ],
+   "x": 0,
+   "y": 0,
+   "resize_source": false,
+   "mask": [
+    "41",
+    0
+   ]
+  }
+ },
+ "90": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "31",
+    0
+   ],
+   "filename_prefix": "qwen-edit/blonde_f-edit"
+  }
+ }
+}

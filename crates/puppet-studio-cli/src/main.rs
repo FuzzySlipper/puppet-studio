@@ -90,6 +90,10 @@ enum Cmd {
         /// Optional namespace prefix for TexturePacker frame keys.
         #[arg(long)]
         namespace: Option<String>,
+        /// `param=value` held for every frame, for params the clip doesn't animate
+        /// (a wardrobe's outfit or head choice).
+        #[arg(long = "set")]
+        sets: Vec<String>,
     },
     /// Render a static diagnostic overlay (mesh edges, node pivots, bone links, world origin).
     Inspect {
@@ -835,8 +839,10 @@ fn cmd_bake(
     pot: bool,
     save_frames: bool,
     namespace: Option<&str>,
+    sets: &[String],
 ) -> Result<()> {
     let (model, model_sha) = load_clm(model_path)?;
+    let held = parse_sets(sets)?;
     let rect = WorldRect::parse(rect_str)?;
     let (pw, ph) = rect.pixel_size(scale)?;
 
@@ -891,6 +897,9 @@ fn cmd_bake(
                 puppet.set_param_value(param, lane.value_at(0.0));
             }
         }
+        for (param, value) in &held {
+            puppet.set_param_value(param, *value);
+        }
         let mut player = AnimationPlayer::default();
         player.set_clips(vec![clip.clone()]);
         if !player.play(&clip.name) {
@@ -940,6 +949,9 @@ fn cmd_bake(
         }
     } else {
         let mut puppet = Puppet::new(&model);
+        for (param, value) in &held {
+            puppet.set_param_value(param, *value);
+        }
         puppet.tick(&model, 0.0);
         audit_frame(
             &model,
@@ -1287,6 +1299,22 @@ fn cmd_inspect(
     Ok(())
 }
 
+/// `param=value` pairs from `--set`.
+fn parse_sets(sets: &[String]) -> Result<Vec<(ParamId, f32)>> {
+    sets.iter()
+        .map(|kv| {
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| anyhow::anyhow!("invalid --set '{kv}': expected param=value"))?;
+            let pid = ParamId::new(k).map_err(|e| anyhow::anyhow!("bad param id '{k}': {e}"))?;
+            let val: f32 = v
+                .parse()
+                .with_context(|| format!("bad float value in --set '{kv}'"))?;
+            Ok((pid, val))
+        })
+        .collect()
+}
+
 fn cmd_render_frame(
     model_path: &Path,
     animation: Option<&str>,
@@ -1375,6 +1403,7 @@ fn main() -> Result<()> {
             pot,
             frames,
             namespace,
+            sets,
         } => cmd_bake(
             &model,
             animation.as_deref(),
@@ -1386,6 +1415,7 @@ fn main() -> Result<()> {
             pot,
             frames,
             namespace.as_deref(),
+            &sets,
         ),
         Cmd::Inspect {
             model,

@@ -1,0 +1,402 @@
+diff --git a/modules/wizardry-art/puppets.json b/modules/wizardry-art/puppets.json
+index 3d34b61..19f0682 100644
+--- a/modules/wizardry-art/puppets.json
++++ b/modules/wizardry-art/puppets.json
+@@ -438,5 +438,281 @@
+         "clip": "recoil"
+       }
+     }
++  },
++  {
++    "type": "asset",
++    "id": "trial_plate_braided",
++    "media": "sheet",
++    "sampling": "linear",
++    "file": "sprites/ghoul.png",
++    "puppet": "puppets/trial_wardrobe_m.clm",
++    "frame_size": [
++      179,
++      192
++    ],
++    "frame_count": 48,
++    "faces": "right",
++    "anchor": [
++      100,
++      191
++    ],
++    "height": 0.95,
++    "animations": {
++      "idle": {
++        "frames": [
++          0,
++          1,
++          2,
++          3,
++          4,
++          5,
++          6,
++          7,
++          8,
++          9,
++          10,
++          11,
++          12,
++          13,
++          14,
++          15,
++          16,
++          17
++        ],
++        "fps": 12,
++        "loop": true
++      },
++      "attack": {
++        "frames": [
++          18,
++          19,
++          20,
++          21,
++          22,
++          23,
++          24,
++          25,
++          26,
++          27,
++          28,
++          29,
++          30,
++          31
++        ],
++        "fps": 12,
++        "loop": false
++      },
++      "hit": {
++        "frames": [
++          32,
++          33,
++          34,
++          35,
++          36,
++          37,
++          38,
++          39,
++          40,
++          41,
++          42,
++          43,
++          44,
++          45,
++          46,
++          47
++        ],
++        "fps": 12,
++        "loop": false,
++        "clip": "recoil"
++      }
++    },
++    "puppet_params": {
++      "outfit": 2,
++      "head": 3
++    }
++  },
++  {
++    "type": "asset",
++    "id": "trial_robe_raven",
++    "media": "sheet",
++    "sampling": "linear",
++    "file": "sprites/ghoul.png",
++    "puppet": "puppets/trial_wardrobe_f.clm",
++    "frame_size": [
++      179,
++      192
++    ],
++    "frame_count": 48,
++    "faces": "right",
++    "anchor": [
++      100,
++      191
++    ],
++    "height": 0.95,
++    "animations": {
++      "idle": {
++        "frames": [
++          0,
++          1,
++          2,
++          3,
++          4,
++          5,
++          6,
++          7,
++          8,
++          9,
++          10,
++          11,
++          12,
++          13,
++          14,
++          15,
++          16,
++          17
++        ],
++        "fps": 12,
++        "loop": true
++      },
++      "attack": {
++        "frames": [
++          18,
++          19,
++          20,
++          21,
++          22,
++          23,
++          24,
++          25,
++          26,
++          27,
++          28,
++          29,
++          30,
++          31
++        ],
++        "fps": 12,
++        "loop": false
++      },
++      "hit": {
++        "frames": [
++          32,
++          33,
++          34,
++          35,
++          36,
++          37,
++          38,
++          39,
++          40,
++          41,
++          42,
++          43,
++          44,
++          45,
++          46,
++          47
++        ],
++        "fps": 12,
++        "loop": false,
++        "clip": "recoil"
++      }
++    },
++    "puppet_params": {
++      "outfit": 3,
++      "head": 3
++    }
++  },
++  {
++    "type": "asset",
++    "id": "trial_leather_redhair",
++    "media": "sheet",
++    "sampling": "linear",
++    "file": "sprites/ghoul.png",
++    "puppet": "puppets/trial_wardrobe_m.clm",
++    "frame_size": [
++      179,
++      192
++    ],
++    "frame_count": 48,
++    "faces": "right",
++    "anchor": [
++      100,
++      191
++    ],
++    "height": 0.95,
++    "animations": {
++      "idle": {
++        "frames": [
++          0,
++          1,
++          2,
++          3,
++          4,
++          5,
++          6,
++          7,
++          8,
++          9,
++          10,
++          11,
++          12,
++          13,
++          14,
++          15,
++          16,
++          17
++        ],
++        "fps": 12,
++        "loop": true
++      },
++      "attack": {
++        "frames": [
++          18,
++          19,
++          20,
++          21,
++          22,
++          23,
++          24,
++          25,
++          26,
++          27,
++          28,
++          29,
++          30,
++          31
++        ],
++        "fps": 12,
++        "loop": false
++      },
++      "hit": {
++        "frames": [
++          32,
++          33,
++          34,
++          35,
++          36,
++          37,
++          38,
++          39,
++          40,
++          41,
++          42,
++          43,
++          44,
++          45,
++          46,
++          47
++        ],
++        "fps": 12,
++        "loop": false,
++        "clip": "recoil"
++      }
++    },
++    "puppet_params": {
++      "outfit": 1,
++      "head": 2
++    }
+   }
+-]
++]
+\ No newline at end of file
+diff --git a/modules/wizardry-delve/campaign.json b/modules/wizardry-delve/campaign.json
+index a1b213a..0934f21 100644
+--- a/modules/wizardry-delve/campaign.json
++++ b/modules/wizardry-delve/campaign.json
+@@ -13,11 +13,11 @@
+   { "type": "variable", "id": "spoke_warden", "value_type": "boolean", "initial": "false" },
+   { "type": "variable", "id": "shrine_blessed", "value_type": "boolean", "initial": "false" },
+   { "type": "variable", "id": "dread_slain", "value_type": "boolean", "initial": "false" },
+-  { "type": "figure", "id": "bone_guard_fig", "monster": "wizardry-rules:bone_guard", "sprite": "wizardry-art:bone_guard", "icon": "wizardry-art:skull_icon" },
++  { "type": "figure", "id": "bone_guard_fig", "monster": "wizardry-rules:bone_guard", "sprite": "wizardry-art:trial_plate_braided", "icon": "wizardry-art:skull_icon" },
+   { "type": "figure", "id": "gargoyle_fig", "monster": "wizardry-rules:crypt_gargoyle", "sprite": "wizardry-art:gargoyle", "icon": "wizardry-art:skull_icon" },
+-  { "type": "figure", "id": "cultist_fig", "monster": "wizardry-rules:shadow_cultist", "sprite": "wizardry-art:cultist", "icon": "wizardry-art:skull_icon" },
++  { "type": "figure", "id": "cultist_fig", "monster": "wizardry-rules:shadow_cultist", "sprite": "wizardry-art:trial_robe_raven", "icon": "wizardry-art:skull_icon" },
+   { "type": "figure", "id": "ghoul_fig", "monster": "wizardry-rules:ghoul", "sprite": "wizardry-art:ghoul", "icon": "wizardry-art:skull_icon" },
+-  { "type": "figure", "id": "dread_knight_fig", "monster": "wizardry-rules:dread_knight", "sprite": "wizardry-art:dread_knight", "icon": "wizardry-art:skull_icon" },
++  { "type": "figure", "id": "dread_knight_fig", "monster": "wizardry-rules:dread_knight", "sprite": "wizardry-art:trial_leather_redhair", "icon": "wizardry-art:skull_icon" },
+   {
+     "type": "encounter",
+     "id": "catacomb_patrol",
+diff --git a/src/RustyTales.Core/Definitions/DefinitionTypes.Campaign.cs b/src/RustyTales.Core/Definitions/DefinitionTypes.Campaign.cs
+index 762abd6..14fad91 100644
+--- a/src/RustyTales.Core/Definitions/DefinitionTypes.Campaign.cs
++++ b/src/RustyTales.Core/Definitions/DefinitionTypes.Campaign.cs
+@@ -64,6 +64,8 @@ public static partial class DefinitionTypes
+                 "sheet only: path of a Catchlight .clm puppet inside this module (from puppet-studio) that animates this figure in the game's combat view. "
+                 + "Each animation plays the puppet clip of the same name (or its \"clip\"); everything the clips draw stands \"height\" cells tall on its lowest point at puppet x = 0; "
+                 + "the sheet's frames stay the picture, the icon and the fallback where puppets aren't drawn. Bake the sheet from the same puppet with `tales puppet export-sheet`."),
++            new("puppet_params", new MapKind(new TextKind(), new NumberKind()), false,
++                "sheet only, with a \"puppet\": puppet params held on every figure drawn with this sheet, for example a wardrobe puppet's { \"outfit\": 2, \"head\": 1 }. Several sheets can share one puppet file and differ only here."),
+             new("tags", new ListKind(new TextKind()), false, "Words that say what the art is meant for, so pickers can offer it: \"portrait\" puts it in the portrait chooser. They don't limit where it can be used."),
+         ],
+         """
+diff --git a/src/RustyTales.Core/Definitions/Media.cs b/src/RustyTales.Core/Definitions/Media.cs
+index a277fec..cbeae76 100644
+--- a/src/RustyTales.Core/Definitions/Media.cs
++++ b/src/RustyTales.Core/Definitions/Media.cs
+@@ -25,7 +25,7 @@ public static class Media
+     public static IReadOnlyList<string> AudioFormats { get; } = ["Ogg (Vorbis or Opus)", "WAV", "FLAC"];
+ 
+     /// <summary>The fields only a sheet has.</summary>
+-    public static IReadOnlyList<string> SheetFields { get; } = ["frame_size", "frame_count", "animations", "faces", "anchor", "height", "puppet"];
++    public static IReadOnlyList<string> SheetFields { get; } = ["frame_size", "frame_count", "animations", "faces", "anchor", "height", "puppet", "puppet_params"];
+ 
+     /// <summary>The regions a wall set draws an area with; the first two are required.</summary>
+     public static IReadOnlyList<string> WallRegions { get; } = ["wall", "door", "floor", "ceiling"];
+diff --git a/src/RustyTales.Game/Presentation/CombatScene.cs b/src/RustyTales.Game/Presentation/CombatScene.cs
+index 25bd21f..896e974 100644
+--- a/src/RustyTales.Game/Presentation/CombatScene.cs
++++ b/src/RustyTales.Game/Presentation/CombatScene.cs
+@@ -639,7 +639,7 @@ internal sealed class CombatScene : IDisposable
+         Definition? kind = kindFor(member.Id);
+         SpriteArt? art = kind is null ? null : spriteFor(kind);
+         Appearance? look = art?.Puppet is PuppetArt puppet
+-            ? puppet.CreateFigure(art.Height, BillboardMode.Spherical)
++            ? puppet.CreateFigure(art.Height, BillboardMode.Spherical, art.PuppetParams)
+             : art?.CreateFigure(BillboardMode.Spherical);
+         _figures[member.Id] = art is null
+             ? Figure.Block(_graphics, spot, SideColours[Math.Min(member.Side, 1)])
+diff --git a/src/RustyTales.Game/Presentation/PuppetArt.cs b/src/RustyTales.Game/Presentation/PuppetArt.cs
+index 10ede86..193ac53 100644
+--- a/src/RustyTales.Game/Presentation/PuppetArt.cs
++++ b/src/RustyTales.Game/Presentation/PuppetArt.cs
+@@ -41,7 +41,7 @@ internal sealed class PuppetArt : IDisposable
+     /// the baked sheet's anchor lands; puppet-studio's y = 0 is the bottom of
+     /// the source canvas, below the feet).
+     /// </summary>
+-    public Appearance CreateFigure(float height, BillboardMode billboard)
++    public Appearance CreateFigure(float height, BillboardMode billboard, IReadOnlyDictionary<string, float> heldParams)
+     {
+         float width = _bounds.Z;
+         float tall = _bounds.W;
+@@ -49,9 +49,15 @@ internal sealed class PuppetArt : IDisposable
+         (uint textureWidth, uint textureHeight) = width >= tall
+             ? (TextureSide, Math.Max(1, (uint)MathF.Round(TextureSide * tall / width)))
+             : (Math.Max(1, (uint)MathF.Round(TextureSide * width / tall)), TextureSide);
+-        return _puppets.CreatePuppetAppearance(new PuppetAppearanceRequest(
++        Appearance figure = _puppets.CreatePuppetAppearance(new PuppetAppearanceRequest(
+             _resource, new Vector2(0, _bounds.Y), new Vector2(perUnit, perUnit), billboard, SpriteSizeMode.World,
+             SpriteDepthPolicy.Default, new Color(1, 1, 1, 1), textureWidth, textureHeight));
++        foreach ((string name, float value) in heldParams)
++        {
++            _puppets.SetPuppetParameter(new PuppetParameterRequest(figure, name, value));
++        }
++
++        return figure;
+     }
+ 
+     /// <summary>
+diff --git a/src/RustyTales.Game/Presentation/SpriteArt.cs b/src/RustyTales.Game/Presentation/SpriteArt.cs
+index 2ed6f92..0861688 100644
+--- a/src/RustyTales.Game/Presentation/SpriteArt.cs
++++ b/src/RustyTales.Game/Presentation/SpriteArt.cs
+@@ -40,6 +40,9 @@ internal sealed class SpriteArt : IDisposable
+     /// <summary>The sheet's Catchlight puppet, when it names one; combat figures are drawn with it instead of the frames.</summary>
+     public PuppetArt? Puppet { get; set; }
+ 
++    /// <summary>The sheet's <c>puppet_params</c>: params held on every puppet figure drawn with it.</summary>
++    public IReadOnlyDictionary<string, float> PuppetParams { get; private set; } = new Dictionary<string, float>();
++
+     public IReadOnlyCollection<string> Animations => _animations.Keys;
+ 
+     /// <summary>Admits a checked figure sheet's frames from its <paramref name="texture"/>.</summary>
+@@ -80,6 +83,11 @@ internal sealed class SpriteArt : IDisposable
+             }
+         }
+ 
++        if (json.TryGetProperty("puppet_params", out JsonElement puppetParams))
++        {
++            art.PuppetParams = puppetParams.EnumerateObject().ToDictionary(param => param.Name, param => (float)param.Value.GetDouble());
++        }
++
+         return art;
+     }
+ 
