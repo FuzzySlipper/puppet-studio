@@ -1,0 +1,17 @@
+{
+  "id": "retro-dark-fantasy",
+  "description": "1990s dark-fantasy CRPG pen-and-ink and gouache (the poselock-trio and Rusty Tales Wizardry Delve look). Krea 2 Turbo img2img over a template mannequin.",
+  "unet": "krea2_turbo_fp8_scaled.safetensors",
+  "clip": "qwen3vl_4b_fp8_scaled.safetensors",
+  "clip_type": "krea2",
+  "vae": "qwen_image_vae.safetensors",
+  "loras": [["Retro_Dark_Fantasy_Illustration_krea2_3352765_epoch_8.safetensors", 0.75]],
+  "steps": 8,
+  "cfg": 1.0,
+  "sampler": "euler",
+  "scheduler": "simple",
+  "denoise": 0.8,
+  "weapon_denoise": 0.78,
+  "prefix": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands,",
+  "suffix": "crisp dark ink outlines, rich matte gouache shading"
+}

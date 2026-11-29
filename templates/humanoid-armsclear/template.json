@@ -1,0 +1,47 @@
+{
+  "id": "humanoid-armsclear",
+  "description": "Standing biped, three-quarters right, both arms held out from the body with clear gaps to the torso and hips, legs apart, fists clenched; the weapon goes in the figure's left fist (screen right). Upper arms, forearms and fists never overlap the torso, so moving them reveals no unpainted body.",
+  "size": [
+    768,
+    1024
+  ],
+  "prompt": "full-body figure facing three-quarters right, standing with both arms held out away from the body and clear empty space between each arm and the torso and hips, legs apart, both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border, empty hands holding nothing",
+  "colours": {
+    "head": "#b88668",
+    "skin": "#c48c6c",
+    "torso": "#80482c",
+    "belt": "#4e301e",
+    "tabard": "#30385c",
+    "thigh": "#4c443a",
+    "shin": "#583422",
+    "upperarm": "#3a425c",
+    "forearm": "#6e7682",
+    "pauldron": "#76808e"
+  },
+  "widths": {
+    "head": [
+      58,
+      70
+    ],
+    "neck": 20,
+    "chest": 34,
+    "waist": 22,
+    "tabard": 170,
+    "upperarm": 28,
+    "forearm": 24,
+    "fist": 26,
+    "pauldron": 46,
+    "thigh": 38,
+    "shin": 32,
+    "foot": 44
+  },
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "viewport": [
+    -700.0,
+    -90.0,
+    1460.0,
+    1640.0
+  ],
+  "bake_scale": 0.376471
+}

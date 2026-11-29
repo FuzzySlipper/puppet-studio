@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -34,6 +35,34 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--measure", action="store_true", help="Measure joints and weapon grip on the painting (RTMW) before cutting parts")
 
     sub.add_parser("setup-measure", help="Create the pinned CPU venv `measure` runs RTMW in")
+
+    sub.add_parser("templates", help="List character templates (templates/<id>/) and styles (styles/)")
+
+    p_gen = sub.add_parser(
+        "generate",
+        help="Paint candidates for a character from a template mannequin through ComfyUI; records generation.json",
+    )
+    p_gen.add_argument("char_dir", type=Path)
+    p_gen.add_argument("--template", required=True, help="Template id (see `puppet-studio templates`)")
+    p_gen.add_argument("--style", required=True, help="Style id in styles/ or a style JSON path")
+    p_gen.add_argument("--subject", required=True, help="What the character is: body, face, clothing, armour")
+    p_gen.add_argument("--seeds", required=True, help="Comma-separated seeds, one candidate each")
+    p_gen.add_argument("--colour", action="append", default=[], metavar="REGION=#RRGGBB", help="Mannequin region colour hint (repeatable)")
+    p_gen.add_argument("--name", default=None)
+    p_gen.add_argument("--weapon-kind", default=None, help="sword, greatsword, staff or axe (templates/weapons.json)")
+    p_gen.add_argument("--weapon-subject", default=None)
+    p_gen.add_argument("--weapon-colour", action="append", default=[], metavar="PART=#RRGGBB")
+    p_gen.add_argument("--weapon-seeds", default=None, help="Seeds for the weapon (default: --seeds)")
+    p_gen.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port (or PUPPET_STUDIO_COMFY)")
+
+    p_pick = sub.add_parser("pick", help="Build the rig from a generated candidate: init with the template pose, measure, build, audit")
+    p_pick.add_argument("char_dir", type=Path)
+    p_pick.add_argument("--seed", type=int, default=None)
+    p_pick.add_argument("--weapon-seed", type=int, default=None)
+    p_pick.add_argument("--pivot", action="append", default=[], metavar="JOINT=X,Y",
+                        help="Place a joint by hand (pose pixels), e.g. when PS11 says RTMW was unsure; kept in generation.json fixes")
+    p_pick.add_argument("--prune", action="store_true", help="After picking, delete the candidates not picked (seeds stay in generation.json)")
+    p_pick.add_argument("--score", action="store_true", help="Instead of picking, build and audit every candidate and rank them (candidates/score.json)")
 
     p_measure = sub.add_parser(
         "measure",
@@ -82,6 +111,58 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(rep, indent=2))
         return 0
+    if args.cmd == "templates":
+        from .generate import STYLES_DIR
+        from .templates import list_templates, load_template
+
+        print(json.dumps({
+            "templates": {t: load_template(t)["description"] for t in list_templates()},
+            "styles": sorted(p.stem for p in STYLES_DIR.glob("*.json")),
+        }, indent=2))
+        return 0
+    if args.cmd == "generate":
+        from .generate import generate_character
+
+        if not args.comfy:
+            parser.error("generate needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+
+        def pairs(items: list[str]) -> dict[str, str]:
+            return dict(item.split("=", 1) for item in items)
+
+        seeds = [int(s) for s in args.seeds.split(",")]
+        weapon = None
+        if args.weapon_kind:
+            weapon = {
+                "kind": args.weapon_kind,
+                "subject": args.weapon_subject or args.weapon_kind,
+                "colours": pairs(args.weapon_colour),
+                "seeds": [int(s) for s in args.weapon_seeds.split(",")] if args.weapon_seeds else seeds,
+            }
+        record = generate_character(
+            args.char_dir, args.template, args.style, args.subject, seeds, args.comfy,
+            colours=pairs(args.colour), name=args.name, weapon=weapon,
+        )
+        print(json.dumps({"candidates": record["candidates"], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
+        return 0
+    if args.cmd == "pick":
+        from .generate import pick_character, score_candidates
+
+        if args.score:
+            print(json.dumps(score_candidates(args.char_dir, args.weapon_seed), indent=2))
+            return 0
+        if args.seed is None:
+            parser.error("pick needs --seed (or --score to rank the candidates first)")
+        pivots = {}
+        for item in args.pivot:
+            joint, xy = item.split("=", 1)
+            pivots[joint] = [float(v) for v in xy.split(",")]
+        rep = pick_character(args.char_dir, args.seed, args.weapon_seed, pivots=pivots or None)
+        if args.prune:
+            from .generate import prune_candidates
+
+            rep["pruned"] = prune_candidates(args.char_dir)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["status"] != "error" else 1
     if args.cmd == "setup-measure":
         from .measure import setup_measure
 

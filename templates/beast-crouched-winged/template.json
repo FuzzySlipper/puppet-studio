@@ -1,0 +1,177 @@
+{
+  "id": "beast-crouched-winged",
+  "description": "Crouched beast, three-quarters right, arms held out wide from the body with clear gaps, wings raised up behind the shoulders and head (never over an arm), fists clenched; the weapon hand is the figure's left (screen right). Wings belong to the body part.",
+  "size": [
+    768,
+    1024
+  ],
+  "prompt": "full-body crouched figure facing three-quarters right, both arms held out wide away from the body with clear empty space between each arm and the torso, two wings raised high behind the shoulders and head spreading upward and not overlapping the arms, both hands clenched into tight fists, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border, empty hands holding nothing",
+  "colours": {
+    "head": "#808288",
+    "skin": "#8a8c92",
+    "torso": "#6e7076",
+    "belt": "#46484e",
+    "tabard": "#505258",
+    "thigh": "#626468",
+    "shin": "#585a60",
+    "upperarm": "#76787e",
+    "forearm": "#6a6c72",
+    "pauldron": "#7c7e84",
+    "wing": "#3c3e46"
+  },
+  "widths": {
+    "head": [
+      66,
+      62
+    ],
+    "neck": 26,
+    "chest": 46,
+    "waist": 30,
+    "tabard": 120,
+    "upperarm": 32,
+    "forearm": 28,
+    "fist": 30,
+    "pauldron": 40,
+    "thigh": 44,
+    "shin": 32,
+    "foot": 44
+  },
+  "wings": [
+    [
+      [
+        300,
+        460
+      ],
+      [
+        250,
+        330
+      ],
+      [
+        150,
+        250
+      ],
+      [
+        70,
+        215
+      ],
+      [
+        110,
+        300
+      ],
+      [
+        170,
+        380
+      ],
+      [
+        250,
+        450
+      ]
+    ],
+    [
+      [
+        452,
+        468
+      ],
+      [
+        490,
+        330
+      ],
+      [
+        560,
+        250
+      ],
+      [
+        640,
+        210
+      ],
+      [
+        610,
+        300
+      ],
+      [
+        560,
+        390
+      ],
+      [
+        480,
+        460
+      ]
+    ]
+  ],
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "viewport": [
+    -700.0,
+    -90.0,
+    1460.0,
+    1640.0
+  ],
+  "bake_scale": 0.376471,
+  "body_zones": [
+    [
+      [
+        330,
+        470
+      ],
+      [
+        290,
+        330
+      ],
+      [
+        160,
+        200
+      ],
+      [
+        0,
+        150
+      ],
+      [
+        0,
+        330
+      ],
+      [
+        120,
+        420
+      ],
+      [
+        250,
+        480
+      ]
+    ],
+    [
+      [
+        440,
+        470
+      ],
+      [
+        470,
+        320
+      ],
+      [
+        560,
+        200
+      ],
+      [
+        768,
+        150
+      ],
+      [
+        768,
+        320
+      ],
+      [
+        640,
+        420
+      ],
+      [
+        520,
+        480
+      ]
+    ]
+  ],
+  "body_zones_note": "Where the wings are painted: head or limb labels inside these polygons (except the head itself and arms below the shoulders) become body_legs, so wings never move with the head or an arm.",
+  "audit": {
+    "bleed_reach": 0.85,
+    "note": "Beasts have limbs far bulkier than their bones' length suggests; 0.85 bone lengths keeps fists and shoulders while still catching a wing or cape labelled as limb."
+  }
+}

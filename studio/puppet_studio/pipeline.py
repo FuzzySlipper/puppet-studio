@@ -19,7 +19,9 @@ from .segment import (
     apply_brush_strokes,
     audit_label_map,
     auto_heal_orphans,
+    apply_body_zones,
     border_chroma_key,
+    key_green_pockets,
     crop_parts_from_labels,
     render_label_overlay,
     segment_from_pose,
@@ -96,6 +98,8 @@ def init_character(
     bake_scale: float = 384.0 / 840.0,
     auto_heal: bool = False,
     measure: bool = False,
+    template: str | None = None,
+    pivot_overrides: dict[str, list[float]] | None = None,
 ) -> dict[str, Any]:
     """Initialize a new character directory from a pose-locked art PNG + pose JSON.
 
@@ -107,15 +111,19 @@ def init_character(
     shutil.copy2(pose_json_path, char_dir / "pose.json")
 
     pose = load_pose(char_dir)
-    rgba = border_chroma_key(Image.open(char_dir / "source.png"))
+    rgba = key_green_pockets(border_chroma_key(Image.open(char_dir / "source.png")))
     rgba.save(char_dir / "source_rgba.png")
 
+    if template or pivot_overrides:
+        # Recorded first: measure reads the template's zones and the pivot overrides.
+        early = {"template": template, "pivot_overrides": pivot_overrides or {}}
+        (char_dir / "character.json").write_text(json.dumps(early) + "\n")
     if measure:
         from .measure import measure_character
 
         measure_character(char_dir, resegment=False)
         pose = load_pose(char_dir)
-    labels = segment_from_pose(rgba, pose)
+    labels = segment_character(rgba, pose, template)
     if auto_heal:
         labels, _ = auto_heal_orphans(labels)
     save_labels(char_dir, labels)
@@ -153,12 +161,26 @@ def init_character(
         "bake_scale": round(bake_scale, 6),
         "weapon": weapon_local,
         "head_override": head_local,
-        "pivot_overrides": {},
+        "pivot_overrides": pivot_overrides or {},
         "z_order": {},
     }
+    if template:
+        cfg["template"] = template
     save_character_config(char_dir, cfg)
     save_flags(char_dir, [])
     return build_character(char_dir, bake=True, save_frames=True)
+
+
+def segment_character(rgba: Image.Image, pose: dict[str, Any], template: str | None) -> np.ndarray:
+    """Part labels cut from the pose, with the template's body zones (wings, capes) given to the body."""
+    labels = segment_from_pose(rgba, pose)
+    if template:
+        from .templates import load_template
+
+        zones = load_template(template).get("body_zones")
+        if zones:
+            labels = apply_body_zones(labels, pose, zones)
+    return labels
 
 
 def _rect_str(cfg: dict[str, Any]) -> str:

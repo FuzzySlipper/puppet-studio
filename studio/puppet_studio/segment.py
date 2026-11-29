@@ -20,6 +20,59 @@ def lerp(a: list[float], b: list[float], t: float) -> list[float]:
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 
 
+def apply_body_zones(labels: np.ndarray, pose_json: dict[str, Any], zones: list[list[list[float]]]) -> np.ndarray:
+    """Give template body zones (wings, a cape's span) to body_legs: head or limb labels inside a
+    zone polygon move to the body, except the head itself and limb pixels below the shoulders."""
+    from PIL import ImageDraw
+
+    h, w = labels.shape
+    mask_img = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(mask_img)
+    for zone in zones:
+        draw.polygon([tuple(p) for p in zone], fill=255)
+    zone = np.array(mask_img) > 0
+    j = pose_json["joints"]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    head_centre = [j["nose"][0] - 8, j["nose"][1] - 14]
+    head_reach = 0.75 * abs(j["neck"][1] - j["nose"][1]) + 40
+    own_head = np.hypot(xx - head_centre[0], yy - head_centre[1]) <= head_reach
+    shoulder_y = min(j["r_shoulder"][1], j["l_shoulder"][1]) - 10
+    out = labels.copy()
+    body = PART_NAME_TO_ID["body_legs"]
+    head = PART_NAME_TO_ID["head"]
+    limbs = np.isin(labels, [PART_NAME_TO_ID[n] for n in PART_NAMES if n.startswith(("upperarm", "forearm"))])
+    move = zone & (((labels == head) & ~own_head) | (limbs & (yy < shoulder_y)))
+    out[move] = body
+    return out
+
+
+def key_green_pockets(img_rgba: Image.Image, edge_px: int = 2) -> Image.Image:
+    """Clear pure chroma-green pockets the border flood fill can't reach (between ribs,
+    under a raised arm) and pull green spill out of pixels next to transparency.
+
+    Only strict chroma green counts (G at least 120 and 60 above R and B), so olive or
+    moss-green skin is kept; spill is pulled only within `edge_px` of a transparent
+    pixel, so a green-skinned figure's interior keeps its colour.
+    """
+    arr = np.array(img_rgba.convert("RGBA")).astype(np.int16)
+    r, g, b, a = arr[..., 0], arr[..., 1], arr[..., 2], arr[..., 3]
+    pocket = (a > 0) & (g >= 120) & (g - np.maximum(r, b) > 60)
+    a = np.where(pocket, 0, a)
+    clear = a == 0
+    near = clear.copy()
+    for _ in range(edge_px):
+        grown = near.copy()
+        grown[1:, :] |= near[:-1, :]
+        grown[:-1, :] |= near[1:, :]
+        grown[:, 1:] |= near[:, :-1]
+        grown[:, :-1] |= near[:, 1:]
+        near = grown
+    cap = np.maximum(r, b) + 12
+    g = np.where(near & ~clear & (g > cap), cap, g)
+    out = np.stack([r, g, b, a], axis=-1).clip(0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
+
+
 def border_chroma_key(img_rgba: Image.Image) -> Image.Image:
     """Remove solid background strictly via border flood-fill so interior
     skin/armor tones (e.g. olive-green goblins) are never eroded.

@@ -38,7 +38,18 @@ cargo build --release -p puppet-studio-cli
 # 2. Once per machine: the pinned CPU venv `measure` runs RTMW whole-body in
 ./bin/puppet-studio setup-measure
 
-# 3. Initialize, build, audit, or bake a character folder. --measure replaces the
+# 3. Generate a character from a template (needs a ComfyUI host), rank the candidates by the
+#    rig audits, then pick one into a measured, built, audited rig.
+./bin/puppet-studio templates                         # templates/<id>/ and styles/
+./bin/puppet-studio generate my-workspace/ghoul --template humanoid-armsclear --style retro-dark-fantasy \
+    --subject "a gaunt grey ghoul in rags" --colour torso=#4a4a40 --seeds 1,2,3 \
+    --weapon-kind sword --weapon-subject "a chipped iron sword" --comfy HOST:PORT
+./bin/puppet-studio pick my-workspace/ghoul --score --weapon-seed 1        # candidates/score.json, best first
+./bin/puppet-studio pick my-workspace/ghoul --seed 2 --weapon-seed 1 --prune
+#    If an audit says RTMW was unsure of a joint (PS11), check the sheet and record the joint:
+./bin/puppet-studio pick my-workspace/ghoul --seed 2 --weapon-seed 1 --pivot r_shoulder=316,469
+
+# 4. Or initialize, build, audit, or bake from your own pose-locked art. --measure replaces the
 #    template pose with joints and a weapon grip measured on the painting.
 ./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json --measure
 ./bin/puppet-studio measure my-workspace/hero        # re-measure an existing rig
@@ -46,9 +57,22 @@ cargo build --release -p puppet-studio-cli
 ./bin/puppet-studio heal my-workspace/hero
 ./bin/puppet-studio bake my-workspace/hero --animation combat_reel --pot
 
-# 4. Launch the Monkey+Agent Triage Wall & Review Studio UI (embeddable)
+# 5. Launch the Monkey+Agent Triage Wall & Review Studio UI (embeddable)
 ./bin/puppet-studio serve examples/poselock-trio --port 8975
 ```
+
+## Templates and styles
+
+- `templates/<id>/` holds a `template.json` (prompt pose words, mannequin region colours and widths,
+  wing or cape `body_zones` that segment to the body, audit overrides, bake viewport) and the
+  `pose.json` the mannequin is drawn from, so the painting and the rig's joints agree.
+  `humanoid-armsclear` holds both arms clear of the body (no unpainted body behind a moving arm);
+  `beast-crouched-winged` raises wings behind the shoulders. `templates/weapons.json` holds weapon
+  silhouettes and where the fist closes on each, so a cut-out weapon's `grip_x`/`grip_y` are known.
+- `styles/<id>.json` is the look: diffusion model, LoRAs, sampler, denoise and prompt words.
+- A coloured grip-marker rod in the fist was tried and dropped (the model paints it as a second
+  weapon); grips come from RTMW hand keypoints (`measure`). The Krea 2 OpenPose LoRA is not used:
+  it blots images on every host tried.
 
 ## Directory Contract (Game-Engine & Harness-Agent Boundary)
 
@@ -56,7 +80,10 @@ Each character folder is self-contained and decoupled from any host game engine:
 
 ```text
 <character_id>/
-├── source.png                 # Original pose-locked character art
+├── generation.json            # `generate`/`pick` record: template, style, prompts, seeds, picks, fixes, pruned seeds
+├── mannequin.png              # The template mannequin in this character's colours (the img2img start)
+├── candidates/                # Generated paintings and weapons (score.json ranks them by the rig audits)
+├── source.png                 # Original pose-locked character art (the picked candidate)
 ├── source_rgba.png            # Border-flood-fill chroma-keyed RGBA art
 ├── pose.json                  # Skeleton joints (measured by `measure`) and the weapon grip
 ├── pose.template.json         # The template pose `measure` started from

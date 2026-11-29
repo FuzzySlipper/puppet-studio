@@ -96,6 +96,14 @@ def run_audits(char_dir: Path) -> dict[str, Any]:
     body = (labels == PART_NAME_TO_ID["body_legs"]) | (labels == PART_NAME_TO_ID["head"])
     body_edge = _dilate3(body)
 
+    # A template may widen a threshold for the bodies it makes (see templates/<id>/template.json "audit").
+    overrides: dict[str, Any] = {}
+    if cfg.get("template"):
+        from .templates import load_template
+
+        overrides = load_template(cfg["template"]).get("audit", {})
+    bleed_reach = float(overrides.get("bleed_reach", BLEED_REACH))
+
     checks: dict[str, Any] = {"contact": {}, "bleed": {}}
     warnings: list[str] = []
     highlights: dict[str, np.ndarray] = {}
@@ -124,14 +132,14 @@ def run_audits(char_dir: Path) -> dict[str, Any]:
 
         # Reach is measured against the drawn bone: a forearm runs on past the wrist to the fist.
         bone = math.dist(a, b)
-        far_px = mask & (_segment_distance(xx, yy, a, b) > BLEED_REACH * bone)
+        far_px = mask & (_segment_distance(xx, yy, a, b) > bleed_reach * bone)
         share = float(far_px.sum()) / float(mask.sum())
         checks["bleed"][part] = {"px": int(far_px.sum()), "share": round(share, 3)}
         if share > BLEED_SHARE:
             highlights[f"bleed:{part}"] = far_px
             warnings.append(
                 f"PS09_LIMB_BLEED: {share:.0%} of {part} ({int(far_px.sum())} px at {_box(far_px)}) is more than "
-                f"{BLEED_REACH} bone lengths from its bone and will swing with it (limit {BLEED_SHARE:.0%}): a wing, cape "
+                f"{bleed_reach} bone lengths from its bone and will swing with it (limit {BLEED_SHARE:.0%}): a wing, cape "
                 f"or sleeve labelled as limb, or a misplaced joint. Fix: brush those pixels to body_legs in "
                 f"`puppet-studio serve`, or correct the joint (`pivot_overrides` in character.json, then "
                 f"`puppet-studio measure <char>`)."
@@ -175,13 +183,16 @@ def run_audits(char_dir: Path) -> dict[str, Any]:
     measured = pose.get("measured")
     if measured and (char_dir / "measurement.json").exists():
         report = json.loads((char_dir / "measurement.json").read_text())["report"]
-        unsure = [j for j in report.get("kept_template", []) if j in STRUCTURAL_JOINTS]
+        # A joint set in pivot_overrides has been checked and placed by hand.
+        overridden = set(report.get("overridden", []))
+        unsure = [j for j in report.get("kept_template", []) if j in STRUCTURAL_JOINTS and j not in overridden]
         checks["drift"] = {"max_px": report["max_drift_px"], "kept_template": report.get("kept_template", [])}
         if unsure:
             warnings.append(
                 f"PS11_JOINT_UNMEASURED: RTMW was unsure of {', '.join(unsure)} (score < {measured.get('floor')}); "
-                f"the template's position is used. Check build/audit/sheet.png; if one is wrong set it in "
-                f"character.json `pivot_overrides` and run `puppet-studio measure <char>`."
+                f"the template's position is used. Check build/audit/sheet.png, then place it with "
+                f"`puppet-studio pick <char> --seed N --pivot JOINT=X,Y` (or character.json `pivot_overrides` and "
+                f"`puppet-studio measure <char>`), even where the template's position is right, to record the check."
             )
     return {"checks": checks, "warnings": warnings, "highlights": highlights}
 

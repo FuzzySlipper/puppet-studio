@@ -1,0 +1,11 @@
+{
+  "canvas": [512, 1024],
+  "prompt": "a single {subject}, standing perfectly vertical and upright with the point at the top and the handle at the bottom, centred, the whole weapon in frame, isolated on a plain flat solid pure bright green background (#00FF00), no hand, no text, no border, no shadow",
+  "kinds": {
+    "sword": {"blade": [34, 40, 690], "guard": [130, 36], "handle": [20, 726, 940], "pommel": 36, "grip": 0.5, "height": 450},
+    "greatsword": {"blade": [48, 40, 700], "guard": [130, 36], "handle": [20, 736, 940], "pommel": 36, "grip": 0.42, "height": 600},
+    "staff": {"head": [80, 60, 250], "shaft": [14, 230, 980], "grip": 0.55, "height": 520},
+    "axe": {"head": [150, 70, 300], "shaft": [16, 120, 960], "grip": 0.78, "height": 440}
+  },
+  "notes": "Silhouette units are canvas pixels: blade [half width, tip y, guard y]; guard [half width, thickness]; handle [half width, top y, bottom y]; staff/axe head [half width, top y, bottom y]; shaft [half width, top y, bottom y]. grip is where along the handle (sword, greatsword: guard to pommel) or shaft (staff, axe: top to bottom) the fist closes; height is the cut-out's height in source pixels next to a 768x1024 template figure."
+}
