@@ -36,6 +36,12 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
 - For dependency or lint changes, the policy and rationale live in
   `Cargo.toml`, `clippy.toml`, and `deny.toml`.
 
+- For making, fixing or rebuilding a puppet character (templates, generate,
+  pick, measure, rig audits PS07-PS11), use
+  [.claude/skills/puppet-pipeline/SKILL.md](.claude/skills/puppet-pipeline/SKILL.md).
+  Record judgements in generation.json (`pick --pivot`) or a template, never by
+  hand-editing measured pose or grip numbers.
+
 - For release preparation or publication, use
   [.claude/skills/release/SKILL.md](.claude/skills/release/SKILL.md). Public Rust
   and npm packages share the workspace version and a single `v<version>` tag.

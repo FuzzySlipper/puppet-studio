@@ -231,6 +231,39 @@ def pick_character(
     return audit
 
 
+def rebuild_character(char_dir: Path) -> dict[str, Any]:
+    """Rebuild the rig from generation.json alone: its picked seeds and recorded fixes. Byte-reproducible."""
+    record = json.loads((char_dir / "generation.json").read_text())
+    picked = record.get("picked")
+    if not picked:
+        raise ValueError(f"{char_dir / 'generation.json'} has no pick yet; run `puppet-studio pick {char_dir} --seed N`.")
+    return pick_character(char_dir, int(picked["seed"]),
+                          int(picked["weapon_seed"]) if picked.get("weapon_seed") is not None else None)
+
+
+def regenerate_from_record(char_dir: Path, host: str) -> dict[str, Any]:
+    """Paint every recorded seed again (kept and pruned) from generation.json's template, style, subject and colours."""
+    record = json.loads((char_dir / "generation.json").read_text())
+    pruned = record.get("pruned", {})
+    seeds = sorted({int(s) for s in record.get("candidates", {})} | set(pruned.get("figure", [])))
+    weapon = None
+    if record.get("weapon"):
+        block = record["weapon"]
+        weapon_seeds = sorted({int(s) for s in block.get("candidates", {})} | set(pruned.get("weapon", [])))
+        weapon = {"kind": block["kind"], "subject": block["subject"], "colours": block.get("colours", {}), "seeds": weapon_seeds}
+    style = record["style"]
+    style_path = char_dir / ".style.json"
+    style_path.write_text(json.dumps(style))  # the recorded style, even if styles/ has moved on
+    try:
+        result = generate_character(char_dir, record["template"]["id"], str(style_path), record["subject"], seeds, host,
+                                    colours=record.get("colours"), name=record.get("name"), weapon=weapon)
+    finally:
+        style_path.unlink(missing_ok=True)
+    result.pop("pruned", None)  # every seed is a candidate again
+    (char_dir / "generation.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 def prune_candidates(char_dir: Path) -> list[str]:
     """Delete candidates that weren't picked; generation.json keeps their seeds under "pruned"."""
     record_path = char_dir / "generation.json"

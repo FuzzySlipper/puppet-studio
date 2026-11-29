@@ -43,10 +43,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Paint candidates for a character from a template mannequin through ComfyUI; records generation.json",
     )
     p_gen.add_argument("char_dir", type=Path)
-    p_gen.add_argument("--template", required=True, help="Template id (see `puppet-studio templates`)")
-    p_gen.add_argument("--style", required=True, help="Style id in styles/ or a style JSON path")
-    p_gen.add_argument("--subject", required=True, help="What the character is: body, face, clothing, armour")
-    p_gen.add_argument("--seeds", required=True, help="Comma-separated seeds, one candidate each")
+    p_gen.add_argument("--from-record", action="store_true", help="Paint every seed in generation.json again with its recorded template, style, subject and colours")
+    p_gen.add_argument("--template", help="Template id (see `puppet-studio templates`)")
+    p_gen.add_argument("--style", help="Style id in styles/ or a style JSON path")
+    p_gen.add_argument("--subject", help="What the character is: body, face, clothing, armour")
+    p_gen.add_argument("--seeds", help="Comma-separated seeds, one candidate each")
     p_gen.add_argument("--colour", action="append", default=[], metavar="REGION=#RRGGBB", help="Mannequin region colour hint (repeatable)")
     p_gen.add_argument("--name", default=None)
     p_gen.add_argument("--weapon-kind", default=None, help="sword, greatsword, staff or axe (templates/weapons.json)")
@@ -54,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--weapon-colour", action="append", default=[], metavar="PART=#RRGGBB")
     p_gen.add_argument("--weapon-seeds", default=None, help="Seeds for the weapon (default: --seeds)")
     p_gen.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port (or PUPPET_STUDIO_COMFY)")
+
+    p_rebuild = sub.add_parser("rebuild", help="Rebuild a picked character from generation.json alone (picked seeds and fixes); byte-reproducible")
+    p_rebuild.add_argument("char_dir", type=Path)
 
     p_pick = sub.add_parser("pick", help="Build the rig from a generated candidate: init with the template pose, measure, build, audit")
     p_pick.add_argument("char_dir", type=Path)
@@ -125,6 +129,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.comfy:
             parser.error("generate needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+        if args.from_record:
+            from .generate import regenerate_from_record
+
+            record = regenerate_from_record(args.char_dir, args.comfy)
+            print(json.dumps({"candidates": record["candidates"], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
+            return 0
+        missing = [f"--{n}" for n in ("template", "style", "subject", "seeds") if not getattr(args, n)]
+        if missing:
+            parser.error(f"generate needs {', '.join(missing)} (or --from-record)")
 
         def pairs(items: list[str]) -> dict[str, str]:
             return dict(item.split("=", 1) for item in items)
@@ -144,6 +157,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps({"candidates": record["candidates"], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
         return 0
+    if args.cmd == "rebuild":
+        from .generate import rebuild_character
+
+        rep = rebuild_character(args.char_dir)
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["status"] != "error" else 1
     if args.cmd == "pick":
         from .generate import pick_character, score_candidates
 

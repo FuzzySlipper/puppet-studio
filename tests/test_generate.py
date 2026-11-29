@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 import sys
@@ -14,6 +15,8 @@ from PIL import Image
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "studio"))
 
+from puppet_studio import comfy
+from puppet_studio import generate as gen
 from puppet_studio.generate import cut_out_weapon, load_style, weapon_silhouette
 from puppet_studio.templates import compose_prompt, list_templates, load_template, render_mannequin
 
@@ -64,6 +67,55 @@ class TestWeaponCutOut(unittest.TestCase):
             # The grip lands on the handle: opaque, between the guard and the pommel.
             self.assertGreater(np.array(cut)[y, x, 3], 200)
             self.assertAlmostEqual(result["grip_x"], 0.5, delta=0.02)
+
+
+class TestRecord(unittest.TestCase):
+    def setUp(self):
+        # Stand-in for a ComfyUI host: each "painting" is the uploaded start image.
+        self._upload, self._run = comfy.upload, comfy.run
+        self.uploaded = {}
+
+        def upload(host, path):
+            self.uploaded[path.name] = Path(path).read_bytes()
+            return path.name
+
+        def run(host, graph, out):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(self.uploaded[graph["init"]["inputs"]["image"]])
+
+        comfy.upload, comfy.run = upload, run
+
+    def tearDown(self):
+        comfy.upload, comfy.run = self._upload, self._run
+
+    def test_generate_records_everything_and_from_record_repaints_pruned_seeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            char = Path(tmp) / "ghoul"
+            gen.generate_character(char, "humanoid-armsclear", "retro-dark-fantasy", "a grey ghoul", [1, 2, 3], "host:1",
+                                   colours={"torso": "#404040"}, weapon={"kind": "sword", "subject": "a sword", "seeds": [7, 8]})
+            record = json.loads((char / "generation.json").read_text())
+            self.assertEqual(record["template"]["id"], "humanoid-armsclear")
+            self.assertIn("a grey ghoul", record["prompt"])
+            self.assertEqual(sorted(record["candidates"]), ["1", "2", "3"])
+            self.assertEqual(sorted(record["weapon"]["candidates"]), ["7", "8"])
+
+            record["picked"] = {"seed": 2, "weapon_seed": 7}
+            (char / "generation.json").write_text(json.dumps(record))
+            gen.prune_candidates(char)
+            self.assertFalse((char / "candidates" / "seed-1.png").exists())
+
+            again = gen.regenerate_from_record(char, "host:1")
+            self.assertEqual(sorted(again["candidates"]), ["1", "2", "3"])
+            self.assertEqual(sorted(again["weapon"]["candidates"]), ["7", "8"])
+            self.assertNotIn("pruned", again)
+            self.assertEqual(again["picked"], {"seed": 2, "weapon_seed": 7}, "the pick survives a repaint")
+
+    def test_rebuild_needs_a_pick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            char = Path(tmp) / "ghoul"
+            gen.generate_character(char, "humanoid-armsclear", "retro-dark-fantasy", "a ghoul", [1], "host:1")
+            with self.assertRaises(ValueError):
+                gen.rebuild_character(char)
 
 
 if __name__ == "__main__":
