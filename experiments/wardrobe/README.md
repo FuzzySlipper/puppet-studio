@@ -86,6 +86,13 @@ clear path but two unknowns.
 
 ## Reproduce
 
+The productised commands are `puppet-studio wardrobe new|outfit|head|build|bake`
+(`studio/puppet_studio/wardrobe.py`; first used for Rusty Tales' Wizardry party,
+`modules/wizardry-art/source/puppets/adventurer_*`). Their layer cutting is this
+experiment's, and rebuilding `wardrobe_m` from these paintings with them gives a
+byte-identical `.clm`. This folder keeps the experiment as it ran, with its
+scripts and its older `wardrobe.json` shape (layer paths instead of paintings):
+
 ```bash
 bin/puppet-studio generate experiments/wardrobe/base_m --template humanoid-armsclear --style retro-dark-fantasy --seeds 1101,1102,1103 ...   # see base_m/generation.json
 bin/puppet-studio pick experiments/wardrobe/base_m --seed 1103

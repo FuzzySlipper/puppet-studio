@@ -68,12 +68,26 @@ Do not edit `pose.json`, `rest_rot` or grip numbers by hand: `measure` and
 - `generate <char-dir> --from-record --comfy HOST:PORT` repaints every recorded
   seed with the recorded template, style, subject and colours.
 
-## Wardrobes: one rig, swappable outfits and heads (experimental)
+## Wardrobes: one rig, swappable outfits and heads
 
-`studio/puppet_studio/wardrobe.py` builds one `.clm` from a base body and
-outfit/head layers painted over it, switched by `outfit` and `head` params
-(`puppet-studio-core bake --set outfit=N --set head=M`). How the layers are
-painted and cut, what was measured and what failed: `experiments/wardrobe/README.md`.
+A wardrobe dresses one picked base body (plain clothes, bare-handed) in
+outfit and head layers on its own rig, switched by `outfit` and `head` params:
+
+```bash
+bin/puppet-studio wardrobe new W_M --base BODY_M --body man          # and W_F over BODY_F, --body woman
+bin/puppet-studio wardrobe outfit W_M W_F --id plate --describe "..." --comfy HOST:PORT   # one side-by-side edit: one design on both
+bin/puppet-studio wardrobe head W_M --id braided --describe "..." --comfy HOST:PORT
+bin/puppet-studio wardrobe build W_M                                  # cut layers, compile build/wardrobe.clm (no GPU)
+bin/puppet-studio wardrobe bake W_M --animation idle --wear outfit=plate --wear head=braided --frames
+```
+
+`outfit` and `head` paint with Qwen-Image-2.1 through asset-pipeline's
+`tools/texture-edit/qwen_edit.py` (`ASSET_PIPELINE`, default a sibling
+checkout); each also paints a skin matte the layer cutter uses. Look at every
+dressed painting before building: a drifted body means a new `--seed`. Bodies
+of different builds have different joints, so each body type gets its own
+wardrobe; pieces don't cross between them. How this was found, what failed and
+what was measured: `experiments/wardrobe/README.md`.
 
 ## Change the pipeline itself
 

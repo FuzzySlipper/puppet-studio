@@ -1,47 +1,321 @@
 """Wardrobes: one base body rig dressed in swappable outfit and head layers.
 
-A wardrobe folder holds `wardrobe.json`:
+A wardrobe folder holds `wardrobe.json` (spec `puppet-wardrobe/1`):
 
     {
-      "base": "../base_m",                       # a built character (pose.json, part_labels.png)
-      "outfits": {"leather": {"layer": "layers/leather_m.png", "cut": "layers/cut_leather_m.png"}, ...},
-      "heads": {"elder": "heads/elder_m.png", ...}
+      "spec": "puppet-wardrobe/1",
+      "base": "../adventurer_m",            # a picked character (pose.json, part_labels.png)
+      "body": "man",                        # how prompts name the body
+      "outfits": {"plate": {"description": "...", "seed": 4600, "paired": ["../adventurer_f"]}, ...},
+      "heads": {"braided": {"description": "...", "seed": 4400}, ...}
     }
 
-Every layer is an RGBA image on the base painting's canvas, painted over the
-base and cut from it (see experiments/wardrobe/README.md). Outfit layers are
-cut along the base's own part labels, so a sleeve rides the arm it was painted
-on, and pixels past the base's silhouette (a robe's hem) join the nearest part.
-A head layer is drawn on the head pivot and replaces the base head.
+and, for every entry, the paintings it was cut from: `outfits/<id>.png` (the
+base painting dressed by a Qwen-Image edit, head kept by mask),
+`skin/<id>.png` (that painting with bare skin recoloured magenta) and
+`heads/<id>.png` (the base painting with a new head). Each painting has the
+edit's `.json` record beside it (prompt, seed, inputs). `wardrobe outfit` and
+`wardrobe head` paint them through ComfyUI; everything after is local and
+reproducible from the paintings.
 
-An outfit's optional `cut` image marks base pixels the outfit removed (a fitted
-sleeve narrower than the bare arm, a shoe smaller than the foot). Its parts are
-never drawn: they mask the base parts (Catchlight `DodgeMask`), and their scale
-is bound to the outfit param so the mask only bites while that outfit is worn.
+`build_wardrobe` cuts the layers (into `build/layers/`) and compiles one `.clm`
+holding the base and every layer, with params `outfit` (0 = none, then 1, 2,
+... in `wardrobe.json` order) and `head` (0 = the base's own head):
 
-`build_wardrobe` compiles one `.clm` holding the base and every layer, with two
-params: `outfit` (0 = none, then 1, 2, ... in `wardrobe.json` order) and `head`
-(0 = the base's own head). Each layer part's opacity is bound to its param, so
-a host picks a combination per appearance with a parameter call, and the clips
-the base rig plays animate every layer.
+- An outfit layer is the dressed painting minus its bare skin and the head, cut
+  along the base's own part labels, so a sleeve rides the arm it was painted
+  on; pixels past the base's silhouette (a robe's hem) join the nearest part.
+- An outfit's cut-away marks base pixels the outfit removed (a fitted sleeve
+  narrower than the bare arm, a shoe smaller than the foot). Its parts are
+  never drawn: they mask the base parts (Catchlight `DodgeMask`), and their
+  scale is bound to the outfit param so the mask only bites while it is worn.
+- A head layer is the new head plus changed pixels touching it (hair over the
+  shoulders), drawn on the head pivot; the base head hides while it is worn.
+
+Each layer part's opacity is bound to its param, so a host picks a combination
+per appearance with a parameter call, and the clips the base rig plays animate
+every layer. See experiments/wardrobe/README.md for how this was found.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+from collections import deque
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from . import PART_NAME_TO_ID, PART_NAMES
 from .pipeline import _rect_str, _run_core, load_character_config, load_labels, load_pose
-from .segment import crop_parts_from_labels
+from .segment import border_chroma_key, crop_parts_from_labels, key_green_pockets
 from .spec_builder import _scalar_binding_1d, build_puppet_spec
 
 HEAD = PART_NAME_TO_ID["head"]
 LAYER_Z = {"outfit": 0.2, "head": 0.1}
+SPEC = "puppet-wardrobe/1"
+WARDROBE_FILE = "wardrobe.json"
+KINDS = ("outfit", "head")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+KEEP = ("Keep the head, face, hair, pose, body proportions, hands, framing and the flat bright green background exactly the same. "
+        "Same painted illustration style, crisp dark ink outlines.")
+KEEP_ALL = ("Keep every head, face, hair, pose, body proportions, hands, framing and the flat bright green background exactly the same. "
+            "Same painted illustration style, crisp dark ink outlines.")
+SKIN = ("Recolour every area of bare skin on the body (neck, arms, hands, fingers, legs, feet) to flat solid magenta (#FF00FF). "
+        "Keep all clothing, armour, footwear, the head and the green background exactly unchanged in shape and colour.")
+SKIN_SEED = 4300
+NEW_HEAD = ("Change only the head into {description}. Same head size, position and angle, facing three-quarters right, same neck. "
+            "Keep the body, pose, clothing, hands and the flat bright green background exactly the same. "
+            "Same painted illustration style, crisp dark ink outlines.")
+
+
+# --- Masks and layer cutting (pure: images in, images out) -------------------------------------
+
+def _grow(mask: np.ndarray, size: int) -> np.ndarray:
+    return np.array(Image.fromarray(mask.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(size))) > 0
+
+
+def _smooth(mask: np.ndarray, size: int) -> np.ndarray:
+    return np.array(Image.fromarray(mask.astype(np.uint8) * 255).filter(ImageFilter.MedianFilter(size))) > 0
+
+
+def head_masks(labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(keep_head, head_region) edit masks, white = may change: everything but the head, and the head with a margin."""
+    head = _grow(labels == HEAD, 9)
+    return ~head, _grow(head, 41)
+
+
+def _keyed(painting: Image.Image) -> np.ndarray:
+    return np.array(key_green_pockets(border_chroma_key(painting.convert("RGBA"))))
+
+
+def cut_outfit_layer(labels: np.ndarray, dressed: Image.Image, skin: Image.Image) -> Image.Image:
+    """The dressed figure minus its bare skin (magenta in `skin`) and the base's head."""
+    rgba = _keyed(dressed)
+    s = np.array(skin.convert("RGB").resize(rgba.shape[1::-1])).astype(np.int32)
+    r, g, b = s[..., 0], s[..., 1], s[..., 2]
+    bare = _grow((r > 150) & (b > 150) & (g < 0.6 * np.minimum(r, b)), 5)
+    keep = _smooth((rgba[..., 3] > 0) & ~bare & ~_grow(labels == HEAD, 3), 5)
+    rgba[..., 3] = np.where(keep, rgba[..., 3], 0)
+    return Image.fromarray(rgba, "RGBA")
+
+
+def cut_away(labels: np.ndarray, base_rgba: Image.Image, dressed: Image.Image) -> Image.Image:
+    """Base body pixels (not the head) where the dressed painting is background."""
+    rgba = _keyed(dressed)
+    base = np.array(base_rgba.convert("RGBA"))
+    cut = _grow(_smooth((base[..., 3] > 0) & (rgba[..., 3] == 0) & (labels != HEAD), 3), 5)
+    out = np.zeros_like(base)
+    out[..., :3] = 255
+    out[..., 3] = np.where(cut, 255, 0)
+    return Image.fromarray(out, "RGBA")
+
+
+def cut_head_layer(labels: np.ndarray, base_rgba: Image.Image, painted: Image.Image) -> Image.Image:
+    """The painted head plus changed pixels connected to it inside the head region (hair over the shoulders)."""
+    rgba = _keyed(painted)
+    base = np.array(base_rgba.convert("RGBA"))
+    _, region = head_masks(labels)
+
+    def blur(a: np.ndarray) -> np.ndarray:
+        return np.array(Image.fromarray(a).filter(ImageFilter.GaussianBlur(2))).astype(np.float32)
+
+    changed = np.sqrt(((blur(rgba[..., :3]) - blur(base[..., :3])) ** 2).sum(axis=2)) > 45
+    head = _grow(labels == HEAD, 7)
+    cand = _smooth(region & (rgba[..., 3] > 0) & (head | changed), 5)
+    keep = cand & head
+    queue = deque(zip(*np.nonzero(keep)))
+    h, w = keep.shape
+    while queue:
+        y, x = queue.popleft()
+        for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+            if 0 <= ny < h and 0 <= nx < w and cand[ny, nx] and not keep[ny, nx]:
+                keep[ny, nx] = True
+                queue.append((ny, nx))
+    rgba[..., 3] = np.where(keep, rgba[..., 3], 0)
+    return Image.fromarray(rgba, "RGBA")
+
+
+# --- The record ---------------------------------------------------------------------------------
+
+def load_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
+    path = wardrobe_dir / WARDROBE_FILE
+    if not path.exists():
+        raise ValueError(f"{wardrobe_dir} is not a wardrobe (no {WARDROBE_FILE}); start one with `puppet-studio wardrobe new`.")
+    cfg = json.loads(path.read_text())
+    if cfg.get("spec") != SPEC:
+        raise ValueError(f"{path}: spec is {cfg.get('spec')!r}, not {SPEC!r}.")
+    return cfg
+
+
+def _save(wardrobe_dir: Path, cfg: dict[str, Any]) -> None:
+    (wardrobe_dir / WARDROBE_FILE).write_text(json.dumps(cfg, indent=2) + "\n")
+
+
+def _base_dir(wardrobe_dir: Path, cfg: dict[str, Any]) -> Path:
+    return (wardrobe_dir / cfg["base"]).resolve()
+
+
+def new_wardrobe(wardrobe_dir: Path, base_dir: Path, body: str) -> dict[str, Any]:
+    """Start a wardrobe over a picked character (its painting, pose and part labels)."""
+    base_dir = base_dir.resolve()
+    for need in ("source.png", "source_rgba.png", "pose.json", "part_labels.png"):
+        if not (base_dir / need).exists():
+            raise ValueError(f"{base_dir} has no {need}: a wardrobe's base is a picked character (`puppet-studio pick`).")
+    wardrobe_dir.mkdir(parents=True, exist_ok=True)
+    if (wardrobe_dir / WARDROBE_FILE).exists():
+        raise ValueError(f"{wardrobe_dir / WARDROBE_FILE} already exists.")
+    cfg = {"spec": SPEC, "base": os.path.relpath(base_dir, wardrobe_dir.resolve()), "body": body, "outfits": {}, "heads": {}}
+    _save(wardrobe_dir, cfg)
+    return cfg
+
+
+def choices(cfg: dict[str, Any]) -> dict[str, list[str]]:
+    """Each param's choices by value: outfit 0 is none, head 0 is the base's own."""
+    return {"outfit": ["none", *cfg.get("outfits", {})], "head": ["base", *cfg.get("heads", {})]}
+
+
+def resolve_wear(cfg: dict[str, Any], wear: dict[str, str]) -> dict[str, int]:
+    """Param values for named choices, e.g. {"outfit": "plate"} -> {"outfit": 2}."""
+    known = choices(cfg)
+    values = {}
+    for kind, name in wear.items():
+        if kind not in known:
+            raise ValueError(f"'{kind}' is not a wardrobe param; params are {', '.join(KINDS)}.")
+        if name not in known[kind]:
+            raise ValueError(f"'{name}' is not one of this wardrobe's {kind}s: {', '.join(known[kind])}.")
+        values[kind] = known[kind].index(name)
+    return values
+
+
+# --- Painting (Qwen-Image edits through ComfyUI) ----------------------------------------------
+
+def _qwen_tool() -> Path:
+    root = Path(os.environ.get("ASSET_PIPELINE", REPO_ROOT.parent / "asset-pipeline"))
+    tool = root / "tools/texture-edit/qwen_edit.py"
+    if not tool.exists():
+        raise ValueError(f"Qwen edit tool not found at {tool}; set ASSET_PIPELINE to the asset-pipeline checkout.")
+    return tool
+
+
+def _qwen_edit(image: Path, mask: Path | None, prompt: str, seed: int, out: Path, host: str, resolution: int) -> None:
+    """One Qwen-Image edit; keeps the result and its `.json` record (prompt, seed, inputs), drops the tool's previews."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = [sys.executable, str(_qwen_tool()), "--image", str(image), "--seed", str(seed), "--prompt", prompt,
+            "--out", str(out), "--resolution", str(resolution)]
+    if mask is not None:
+        args += ["--mask", str(mask)]
+    env = {**os.environ, "COMFY_URL": host if host.startswith("http") else f"http://{host}"}
+    done = subprocess.run(args, env=env, capture_output=True, text=True)
+    if done.returncode != 0 or not out.exists():
+        raise RuntimeError(f"Qwen edit for {out.name} failed: {done.stderr.strip()[-800:] or done.stdout.strip()[-800:]}")
+    for suffix in (".edit.png", ".mask.png", ".history.json", ".prompt.json", ".guide.png"):
+        Path(str(out) + suffix).unlink(missing_ok=True)
+
+
+def _mask_file(labels: np.ndarray, which: int, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(head_masks(labels)[which].astype(np.uint8) * 255).save(path)
+    return path
+
+
+def paint_outfit(wardrobe_dirs: list[Path], outfit_id: str, description: str, seed: int, host: str) -> dict[str, Any]:
+    """Dress each wardrobe's base in `description`; with several wardrobes, in one side-by-side edit so they wear one design."""
+    cfgs = [load_wardrobe(d) for d in wardrobe_dirs]
+    bases = [_base_dir(d, c) for d, c in zip(wardrobe_dirs, cfgs)]
+    paintings = [Image.open(b / "source.png").convert("RGB") for b in bases]
+    if len({p.size for p in paintings}) != 1:
+        raise ValueError("Paired outfits need bases on the same canvas size (the same template).")
+    work = wardrobe_dirs[0] / "build" / "paint"
+    w, h = paintings[0].size
+    if len(paintings) == 1:
+        image, mask = bases[0] / "source.png", _mask_file(load_labels(bases[0]), 0, work / "keep_head.png")
+        prompt = f"Dress the {cfgs[0]['body']} in {description}. {KEEP}"
+        resolution = 1024
+    else:
+        strip = Image.new("RGB", (w * len(paintings), h))
+        mask_strip = np.zeros((h, w * len(paintings)), dtype=bool)
+        for i, (p, b) in enumerate(zip(paintings, bases)):
+            strip.paste(p, (i * w, 0))
+            mask_strip[:, i * w:(i + 1) * w] = head_masks(load_labels(b))[0]
+        image, mask = work / f"{outfit_id}.bases.png", work / f"{outfit_id}.keep_heads.png"
+        work.mkdir(parents=True, exist_ok=True)
+        strip.save(image)
+        Image.fromarray(mask_strip.astype(np.uint8) * 255).save(mask)
+        people = "both people" if len(paintings) == 2 else f"all {len(paintings)} people"
+        prompt = (f"Dress {people} in the identical outfit: {description}. The same design, trim and colours on each, "
+                  f"fitted to each body. {KEEP_ALL}")
+        resolution = max(1024, round((w * len(paintings) * h) ** 0.5))
+    painted = work / f"{outfit_id}.png"
+    _qwen_edit(image, mask, prompt, seed, painted, host, resolution)
+    record = json.loads(Path(str(painted) + ".json").read_text())
+    result = Image.open(painted).convert("RGB").resize((w * len(paintings), h))
+    out = {}
+    for i, (d, c) in enumerate(zip(wardrobe_dirs, cfgs)):
+        dressed = d / "outfits" / f"{outfit_id}.png"
+        dressed.parent.mkdir(parents=True, exist_ok=True)
+        result.crop((i * w, 0, (i + 1) * w, h)).save(dressed)
+        Path(str(dressed) + ".json").write_text(json.dumps({**record, "split": {"index": i, "of": len(paintings), "width": w}}, indent=1) + "\n")
+        skin = d / "skin" / f"{outfit_id}.png"
+        _qwen_edit(dressed, None, SKIN, SKIN_SEED, skin, host, 1024)
+        entry = {"description": description, "seed": seed}
+        others = [os.path.relpath(o.resolve(), d.resolve()) for o in wardrobe_dirs if o != d]
+        if others:
+            entry["paired"] = others
+        c.setdefault("outfits", {})[outfit_id] = entry
+        _save(d, c)
+        out[str(d)] = {"outfit": str(dressed), "skin": str(skin)}
+    return {"outfit": outfit_id, "painted": out, "prompt": prompt, "seed": seed}
+
+
+def paint_head(wardrobe_dir: Path, head_id: str, description: str, seed: int, host: str) -> dict[str, Any]:
+    """Paint a new head on the wardrobe's base, changing only the head region."""
+    cfg = load_wardrobe(wardrobe_dir)
+    base = _base_dir(wardrobe_dir, cfg)
+    mask = _mask_file(load_labels(base), 1, wardrobe_dir / "build" / "paint" / "head_region.png")
+    painted = wardrobe_dir / "heads" / f"{head_id}.png"
+    _qwen_edit(base / "source.png", mask, NEW_HEAD.format(description=description), seed, painted, host, 1024)
+    cfg.setdefault("heads", {})[head_id] = {"description": description, "seed": seed}
+    _save(wardrobe_dir, cfg)
+    return {"head": head_id, "painted": str(painted)}
+
+
+# --- Building and baking ------------------------------------------------------------------------
+
+def _cut_layers(wardrobe_dir: Path, cfg: dict[str, Any], labels: np.ndarray, base_rgba: Image.Image) -> dict[str, list[tuple[str, Image.Image, Image.Image | None]]]:
+    """Every outfit and head layer (with an outfit's cut-away), cut from its paintings; also saved in build/layers/."""
+    out_dir = wardrobe_dir / "build" / "layers"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    layers: dict[str, list[tuple[str, Image.Image, Image.Image | None]]] = {"outfit": [], "head": []}
+    for outfit_id in cfg.get("outfits", {}):
+        dressed = _open(wardrobe_dir / "outfits" / f"{outfit_id}.png", base_rgba.size)
+        skin = _open(wardrobe_dir / "skin" / f"{outfit_id}.png", None)  # at the edit's own size; the cut scales it
+        layer, cut = cut_outfit_layer(labels, dressed, skin), cut_away(labels, base_rgba, dressed)
+        layer.save(out_dir / f"outfit_{outfit_id}.png")
+        cut.save(out_dir / f"cut_{outfit_id}.png")
+        layers["outfit"].append((outfit_id, layer, cut))
+    for head_id in cfg.get("heads", {}):
+        layer = cut_head_layer(labels, base_rgba, _open(wardrobe_dir / "heads" / f"{head_id}.png", base_rgba.size))
+        layer.save(out_dir / f"head_{head_id}.png")
+        layers["head"].append((head_id, layer, None))
+    return layers
+
+
+def _open(path: Path, size: tuple[int, int] | None) -> Image.Image:
+    if not path.exists():
+        raise ValueError(f"{path} is missing: paint it with `puppet-studio wardrobe outfit` or `wardrobe head`.")
+    image = Image.open(path).convert("RGBA")
+    if size is not None and image.size != size:
+        raise ValueError(f"{path} is {image.size}, not the base canvas {size}.")
+    return image
+
+
 
 
 def _labels_for_outfit(labels: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -112,41 +386,35 @@ def _resize_mesh(mesh: dict[str, Any], w: float, h: float, base_w: float, base_h
     sx, sy = w / base_w, h / base_h
     out["verts"] = [round(v[i] * (sx if i % 2 == 0 else sy), 4) for i in range(len(v))]
     return out
-
-
 def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
     """Cut every layer, write `build/wardrobe.spec.json` and compile `build/wardrobe.clm`."""
-    cfg = json.loads((wardrobe_dir / "wardrobe.json").read_text())
-    base_dir = (wardrobe_dir / cfg["base"]).resolve()
+    cfg = load_wardrobe(wardrobe_dir)
+    base_dir = _base_dir(wardrobe_dir, cfg)
     char_cfg = load_character_config(base_dir)
     pose = load_pose(base_dir)
     labels = load_labels(base_dir)
     rgba = Image.open(base_dir / "source_rgba.png").convert("RGBA")
+    layers = _cut_layers(wardrobe_dir, cfg, labels, rgba)
 
-    parts_dir = wardrobe_dir / "parts"
+    build_dir = wardrobe_dir / "build"
+    parts_dir = build_dir / "parts"
+    if parts_dir.exists():
+        shutil.rmtree(parts_dir)
     base_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir)
     spec = build_puppet_spec(base_dir, char_cfg, pose, base_meta)
     spec["name"] = wardrobe_dir.name
-
-    outfits = list(cfg.get("outfits", {}).items())
-    heads = list(cfg.get("heads", {}).items())
     bindings = spec["structure"]["bindings"]
-    choices: dict[str, list[str]] = {"outfit": ["none"], "head": ["base"]}
 
-    for kind, layers in (("outfit", outfits), ("head", heads)):
-        for index, (layer_id, entry) in enumerate(layers, start=1):
-            path = entry["layer"] if isinstance(entry, dict) else entry
-            layer = Image.open(wardrobe_dir / path).convert("RGBA")
-            if layer.size != rgba.size:
-                raise ValueError(f"{kind} '{layer_id}' is {layer.size}, not the base canvas {rgba.size}")
+    for kind in KINDS:
+        entries = layers[kind]
+        for index, (layer_id, layer, cut) in enumerate(entries, start=1):
             mask = np.array(layer)[..., 3] > 0
             lab = _labels_for_outfit(labels, mask) if kind == "outfit" else np.where(mask, HEAD, 0).astype(labels.dtype)
             prefix = f"{kind}_{layer_id}"
             meta = crop_parts_from_labels(layer, lab, pose, parts_dir / prefix)
-            for node_id in _add_layer_parts(spec, base_meta, meta, prefix, LAYER_Z[kind] * index / len(layers)):
-                bindings.append(_opacity_steps(kind, node_id, index, len(layers)))
-            if isinstance(entry, dict) and entry.get("cut"):
-                cut = Image.open(wardrobe_dir / entry["cut"]).convert("RGBA")
+            for node_id in _add_layer_parts(spec, base_meta, meta, prefix, LAYER_Z[kind] * index / len(entries)):
+                bindings.append(_opacity_steps(kind, node_id, index, len(entries)))
+            if cut is not None:
                 cut_lab = np.where(np.array(cut)[..., 3] > 0, labels, 0)
                 cut_meta = crop_parts_from_labels(cut, cut_lab, pose, parts_dir / f"cut_{layer_id}")
                 for node_id in _add_layer_parts(spec, base_meta, cut_meta, f"cut_{layer_id}", 0.0):
@@ -154,35 +422,47 @@ def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
                     by_id[node_id]["enabled"] = False  # a mask only, never drawn
                     base_part = node_id.split("__", 1)[1]
                     by_id[base_part]["kind"]["Part"]["masks"].append({"source": node_id, "mode": "DodgeMask"})
-                    bindings.extend(_scale_steps(kind, node_id, index, len(layers)))
-            choices[kind].append(layer_id)
+                    bindings.extend(_scale_steps(kind, node_id, index, len(entries)))
 
-    if heads:
-        bindings.append(_opacity_steps("head", "head", 0, len(heads)))
+    if layers["head"]:
+        bindings.append(_opacity_steps("head", "head", 0, len(layers["head"])))
     params = spec["structure"]["params"]
-    for kind in ("outfit", "head"):
-        count = len(choices[kind]) - 1
+    named = choices(cfg)
+    for kind in KINDS:
+        count = len(named[kind]) - 1
         if count:
             params.append({"id": kind, "name": kind, "min": 0.0, "max": float(count), "default": 0.0})
 
-    build_dir = wardrobe_dir / "build"
-    build_dir.mkdir(exist_ok=True)
     spec_path = build_dir / "wardrobe.spec.json"
     spec_path.write_text(json.dumps(spec, indent=2) + "\n")
     clm_path = build_dir / "wardrobe.clm"
     out, _ = _run_core(["compile", "--spec", str(spec_path), "--images", str(parts_dir), "--out", str(clm_path),
                         "--report", str(build_dir / "build-report.json"), "--rect", _rect_str(char_cfg), "--allow-folds"])
-    result = {"clm": str(clm_path), "choices": choices, "compile": json.loads(out)}
-    (build_dir / "choices.json").write_text(json.dumps(choices, indent=2) + "\n")
-    return result
+    wardrobe = {kind: names[1:] for kind, names in named.items() if len(names) > 1}
+    (build_dir / "choices.json").write_text(json.dumps(wardrobe, indent=2) + "\n")
+    return {"status": "ok", "clm": str(clm_path), "wardrobe": wardrobe, "compile": json.loads(out)}
 
 
-def bake_combination(wardrobe_dir: Path, outfit: int, head: int, animation: str, out_dir: Path, scale: float | None = None) -> dict[str, Any]:
-    """Bake one clip of one outfit/head combination from the compiled wardrobe."""
-    cfg = json.loads((wardrobe_dir / "wardrobe.json").read_text())
-    char_cfg = load_character_config((wardrobe_dir / cfg["base"]).resolve())
+def bake_wardrobe(wardrobe_dir: Path, wear: dict[str, str], animation: str, scale: float | None = None,
+                  save_frames: bool = True) -> dict[str, Any]:
+    """Bake one clip of one combination into `baked/<animation>/`, the layout `bake` gives a character."""
+    cfg = load_wardrobe(wardrobe_dir)
+    values = resolve_wear(cfg, wear)
+    clm_path = wardrobe_dir / "build" / "wardrobe.clm"
+    if not clm_path.exists():
+        build_wardrobe(wardrobe_dir)
+    char_cfg = load_character_config(_base_dir(wardrobe_dir, cfg))
+    out_dir = wardrobe_dir / "baked" / animation
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
     use_scale = float(scale if scale is not None else char_cfg.get("bake_scale", 384.0 / 840.0))
-    out, _ = _run_core(["bake", str(wardrobe_dir / "build" / "wardrobe.clm"), "--animation", animation,
-                        "--rect", _rect_str(char_cfg), "--scale", str(use_scale), "--out-dir", str(out_dir),
-                        "--padding", "2", "--frames", "--set", f"outfit={outfit}", "--set", f"head={head}"])
-    return json.loads(out)
+    args = ["bake", str(clm_path), "--animation", animation, "--rect", _rect_str(char_cfg), "--scale", str(use_scale),
+            "--out-dir", str(out_dir), "--padding", "2", "--namespace", f"{wardrobe_dir.name}/{animation}"]
+    if save_frames:
+        args.append("--frames")
+    for kind, value in values.items():
+        args += ["--set", f"{kind}={value}"]
+    out, _ = _run_core(args)
+    summary = json.loads(out)
+    summary["wear"] = wear
+    return summary

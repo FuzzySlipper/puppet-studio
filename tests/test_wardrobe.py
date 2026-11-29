@@ -11,7 +11,8 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "studio"))
 
-from puppet_studio.wardrobe import _labels_for_outfit, _opacity_steps, _scale_steps  # noqa: E402
+from puppet_studio.wardrobe import _labels_for_outfit, _opacity_steps, _scale_steps, cut_outfit_layer, resolve_wear  # noqa: E402
+from PIL import Image  # noqa: E402
 
 
 class TestWardrobe(unittest.TestCase):
@@ -37,6 +38,27 @@ class TestWardrobe(unittest.TestCase):
         self.assertEqual({sx["node"], sy["node"]}, {"cut_robe__forearm_l"})
         self.assertEqual([c["value"] for c in sx["values"]["TransformSX"]["cells"]], [0.0, 1.0, 0.0])
         self.assertIn("TransformSY", sy["values"])
+
+    def test_choices_are_named_in_record_order_after_none_and_the_base_head(self):
+        cfg = {"outfits": {"leather": {}, "plate": {}}, "heads": {"elder": {}}}
+        self.assertEqual(resolve_wear(cfg, {"outfit": "plate", "head": "elder"}), {"outfit": 2, "head": 1})
+        self.assertEqual(resolve_wear(cfg, {"outfit": "none", "head": "base"}), {"outfit": 0, "head": 0})
+        with self.assertRaisesRegex(ValueError, "leather, plate"):
+            resolve_wear(cfg, {"outfit": "chain"})
+
+    def test_an_outfit_layer_drops_bare_skin_and_the_head(self):
+        labels = np.zeros((40, 40), dtype=np.uint8)
+        labels[5:15, 15:25] = 2   # head
+        labels[15:38, 10:30] = 1  # body
+        dressed = np.zeros((40, 40, 3), dtype=np.uint8)
+        dressed[:] = (0, 255, 0)  # the flat green background
+        dressed[5:38, 10:30] = (120, 80, 40)
+        skin = dressed.copy()
+        skin[30:38, 10:30] = (255, 0, 255)  # bare legs
+        layer = np.array(cut_outfit_layer(labels, Image.fromarray(dressed), Image.fromarray(skin)))[..., 3] > 0
+        self.assertTrue(layer[20, 20], "the tunic stays")
+        self.assertFalse(layer[10, 20], "the head goes")
+        self.assertFalse(layer[35, 20], "bare skin goes")
 
 
 if __name__ == "__main__":

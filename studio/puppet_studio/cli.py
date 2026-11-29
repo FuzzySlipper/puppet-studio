@@ -96,6 +96,33 @@ def main(argv: list[str] | None = None) -> int:
     p_audit = sub.add_parser("audit", help="Print audit summary for one character or an entire workspace")
     p_audit.add_argument("target", type=Path)
 
+    p_ward = sub.add_parser("wardrobe", help="Swappable outfits and heads on one base rig (see `wardrobe -h`)")
+    wsub = p_ward.add_subparsers(dest="wardrobe_cmd", required=True)
+    w_new = wsub.add_parser("new", help="Start a wardrobe over a picked character")
+    w_new.add_argument("wardrobe_dir", type=Path)
+    w_new.add_argument("--base", type=Path, required=True, help="The picked character the wardrobe dresses")
+    w_new.add_argument("--body", required=True, help="How prompts name the body, e.g. man, woman, dwarf")
+    w_out = wsub.add_parser("outfit", help="Paint an outfit on each wardrobe's base (several: one side-by-side edit, one design)")
+    w_out.add_argument("wardrobe_dirs", type=Path, nargs="+")
+    w_out.add_argument("--id", required=True)
+    w_out.add_argument("--describe", required=True, help="The outfit, e.g. 'a fitted brown leather jerkin, dark trousers and knee boots'")
+    w_out.add_argument("--seed", type=int, default=4600)
+    w_out.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Qwen-Image-2.1 (or PUPPET_STUDIO_COMFY)")
+    w_head = wsub.add_parser("head", help="Paint a new head on a wardrobe's base")
+    w_head.add_argument("wardrobe_dir", type=Path)
+    w_head.add_argument("--id", required=True)
+    w_head.add_argument("--describe", required=True, help="The head, e.g. 'a weathered old man with a long white beard'")
+    w_head.add_argument("--seed", type=int, default=4400)
+    w_head.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"))
+    w_build = wsub.add_parser("build", help="Cut every layer from its paintings and compile build/wardrobe.clm (no GPU)")
+    w_build.add_argument("wardrobe_dir", type=Path)
+    w_bake = wsub.add_parser("bake", help="Bake one clip of one combination into baked/<animation>/")
+    w_bake.add_argument("wardrobe_dir", type=Path)
+    w_bake.add_argument("--animation", default="idle")
+    w_bake.add_argument("--wear", action="append", default=[], metavar="PARAM=CHOICE", help="e.g. outfit=plate, head=braided (repeatable)")
+    w_bake.add_argument("--scale", type=float, default=None)
+    w_bake.add_argument("--frames", action="store_true")
+
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -228,6 +255,29 @@ def main(argv: list[str] | None = None) -> int:
         else:
             chars = list_workspace_characters(args.target)
             print(json.dumps([c["audit"] for c in chars], indent=2))
+        return 0
+    if args.cmd == "wardrobe":
+        from . import wardrobe
+
+        try:
+            if args.wardrobe_cmd == "new":
+                rep = wardrobe.new_wardrobe(args.wardrobe_dir, args.base, args.body)
+            elif args.wardrobe_cmd in ("outfit", "head"):
+                if not args.comfy:
+                    parser.error(f"wardrobe {args.wardrobe_cmd} needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+                if args.wardrobe_cmd == "outfit":
+                    rep = wardrobe.paint_outfit(args.wardrobe_dirs, args.id, args.describe, args.seed, args.comfy)
+                else:
+                    rep = wardrobe.paint_head(args.wardrobe_dir, args.id, args.describe, args.seed, args.comfy)
+            elif args.wardrobe_cmd == "build":
+                rep = wardrobe.build_wardrobe(args.wardrobe_dir)
+            else:
+                wear = dict(item.split("=", 1) for item in args.wear)
+                rep = wardrobe.bake_wardrobe(args.wardrobe_dir, wear, args.animation, scale=args.scale, save_frames=args.frames)
+        except (ValueError, RuntimeError) as err:
+            print(json.dumps({"status": "error", "error": str(err)}, indent=2))
+            return 1
+        print(json.dumps(rep, indent=2))
         return 0
     if args.cmd == "serve":
         serve_studio(args.workspace, host=args.host, port=args.port)
