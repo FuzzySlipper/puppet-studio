@@ -12,6 +12,7 @@ Dual-licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`, 
 
 1. **Rust Engine Core (`crates/puppet-studio-cli` → `puppet-studio-core`)**
    - **`compile`**: Single-shot declarative `puppet-spec/1` JSON → `.clm` compiler (with embedded `catchlight.animations` clips) gated by structural assertions (`PS01_MODEL_VALID`, `PS02_MESH_UVS_UNIT`, `PS03_NO_NAN_ON_STEP`, `PS04_ZERO_TRIANGLE_FOLDS`, `PS05_VIEWPORT_BOUNDS`, `PS06_DETERMINISTIC_EMIT`).
+   - **Rig audits** (`studio/puppet_studio/audits.py`, run on every build and `audit`): the failures that show when a puppet moves, each warning naming its fix, with `build/audit/sheet.png` marking them beside baked frames. `PS07_GRIP_UNMEASURED` (weapon pivot at a guess; run `measure`), `PS08_LIMB_CONTACT` (a limb lying along the body hides unpainted body: tear risk), `PS09_LIMB_BLEED` (limb pixels far from their bone, such as a wing or sleeve, swing with it), `PS10_GRIP` (pivot off the painted fist, or weapon hollow at `grip_x`/`grip_y`), `PS11_JOINT_UNMEASURED` (RTMW unsure of a structural joint; fix with `pivot_overrides` then `measure`).
    - **`bake`**: Native transparent RGBA8 GPU clip baker via `catchlight-wgpu` → shelf-packed `sheet.png`, TexturePacker JSON-Hash `sheet.json` with world `(0,0)` `anchor`, 2 px clamped-edge extrusion, `sheet-manifest.json`, triangle-fold audit, and viewport-clip warnings.
    - **`inspect`**: Static `<0.3s` headless diagnostic PNG rendering mesh wireframes, parent→child bone links, joint pivots, and world `(0,0)` crosshair.
    - **`render-frame`**: Instant single-frame transparent RGBA8 GPU renderer.
@@ -64,11 +65,12 @@ Each character folder is self-contained and decoupled from any host game engine:
 ├── character.json             # Declarative archetype, weapon, head override, pivots, z-order, viewport
 ├── review-flags.json          # Spatial human->agent flags with exact frame/bbox + crop paths
 ├── flags/flag_XXX.png         # Auto-saved zoomed frame crops for agent handoff
-├── audit.json                 # Unified headless audit (assertions, orphan islands, folds, viewport clips)
+├── audit.json                 # Unified headless audit (assertions, rig checks, orphan islands, folds, viewport clips); byte-stable
 ├── build/
 │   ├── puppet.clm             # Runtime Catchlight model (with embedded animations)
 │   ├── puppet.spec.json       # Compiled declarative puppet-spec/1 JSON
 │   ├── build-report.json      # Assertion gate verdicts
+│   ├── audit/sheet.png        # Rig audit sheet: failing regions marked beside baked frames
 │   └── inspect.png            # Static bone/mesh/pivot diagnostic overlay
 └── baked/<clip>/
     ├── sheet.png              # Transparent RGBA8 sprite sheet (2px clamped-edge extrusion)

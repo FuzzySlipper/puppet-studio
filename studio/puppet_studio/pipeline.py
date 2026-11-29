@@ -271,6 +271,16 @@ def build_character(
         if status == "ok":
             status = "warn"
 
+    from .audits import run_audits, write_sheet
+
+    checked = run_audits(char_dir)
+    warnings.extend(checked["warnings"])
+    if checked["warnings"] and status == "ok":
+        status = "warn"
+    frames_dir = char_dir / "baked" / animation / "frames"
+    frame_paths = [frames_dir / f"f_{i:04d}.png" for i in (0, 24, 36)] if frames_dir.exists() else []
+    write_sheet(char_dir, checked, [p for p in frame_paths if p.exists()])
+
     # Timings vary run to run, so they are reported but not written: audit.json
     # is tracked beside the sources and should only change when the rig does.
     audit = {
@@ -279,6 +289,7 @@ def build_character(
         "id": char_dir.name,
         "status": status,
         "measurement": measurement,
+        "checks": checked["checks"],
         "assertions": {
             "passed": compile_rep.get("passed", []),
             "failed": compile_rep.get("failed", []),

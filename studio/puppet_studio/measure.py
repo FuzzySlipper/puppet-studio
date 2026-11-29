@@ -146,6 +146,12 @@ def measure_character(char_dir: Path, floor: float = DEFAULT_FLOOR, resegment: b
         raise RuntimeError(f"RTMW found no figure in {char_dir / 'source_rgba.png'}; the template pose stays.")
 
     pose, report = measured_pose(template, rtmw, floor)
+    # Hand corrections in character.json win over the measurement (PS09/PS11 point here).
+    config = json.loads((char_dir / "character.json").read_text()) if (char_dir / "character.json").exists() else {}
+    overrides = config.get("pivot_overrides", {})
+    for name, point in overrides.items():
+        pose["joints"][name] = [float(point[0]), float(point[1])]
+    report["overridden"] = sorted(overrides)
     (char_dir / "pose.json").write_text(json.dumps(pose, indent=2) + "\n")
     (char_dir / "measurement.json").write_text(json.dumps({"report": report, "rtmw": rtmw}, indent=2) + "\n")
 
