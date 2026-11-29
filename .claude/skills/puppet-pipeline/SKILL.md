@@ -26,8 +26,9 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
 2. `generate <char-dir> --template T --style S --subject "what it is: body,
    face, clothing" --colour REGION=#RRGGBB ... --seeds a,b,c [--weapon-kind
    sword|greatsword|staff|axe --weapon-subject "..." --weapon-seeds d,e]`.
-   The subject says what it is; the template already says the pose, the green
-   ground and the empty fists. Ask for close-fitting sleeves on robed figures.
+   The subject says what it is; the template already says the pose and the
+   green ground, and closed fists when a weapon is asked for (open hands or
+   claws without one). Ask for close-fitting sleeves on robed figures.
    Look at every candidate yourself.
 3. `pick <char-dir> --score [--weapon-seed N]` builds and audits every candidate
    in scratch and ranks them (`candidates/score.json`). Prefer the top row unless
@@ -40,8 +41,10 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
    the character lives with the reason.
 6. Show it: post the sheet and an in-game clip to the Workbench feed
    (`send_media`). In Rusty Tales: `tales puppet export-sheet <char-dir> --module
-   <module> --defs puppets.json --puppet --world-height <cells>`, then
-   `scripts/playtest-clip.sh`.
+   <module> --defs puppets.json --puppet --height <px> --world-height <cells>`,
+   with `--height` and `--world-height` matched to the module's other figures
+   (their `tales-export.json`: same frame height; world height in cells for how
+   tall the body should stand beside them), then `scripts/playtest-clip.sh`.
 
 ## Fix by recorded decision, never by hand-tuning
 

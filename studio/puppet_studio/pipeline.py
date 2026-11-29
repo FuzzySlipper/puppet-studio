@@ -282,7 +282,7 @@ def build_character(
         measurement = {
             "max_drift_px": report["max_drift_px"],
             "kept_template": report["kept_template"],
-            "grip": "measured" if report["grip"] else "unmeasured",
+            "grip": ("measured" if report["grip"] else "unmeasured") if cfg.get("weapon") else "no weapon",
         }
     warnings = list(compile_rep.get("warnings", []))
     if cfg.get("weapon") and not pose.get("grip", {}).get("l") and "l_fist" not in pose["joints"]:

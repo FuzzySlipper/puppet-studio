@@ -92,7 +92,7 @@ def generate_character(
     char_dir.mkdir(parents=True, exist_ok=True)
     template = load_template(template_id)
     style = load_style(style_name)
-    prompt = compose_prompt(template, style, subject)
+    prompt = compose_prompt(template, style, subject, armed=weapon is not None)
     mannequin = char_dir / "mannequin.png"
     render_mannequin(template, colours).save(mannequin)
 

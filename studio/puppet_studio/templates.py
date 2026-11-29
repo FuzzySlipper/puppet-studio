@@ -113,6 +113,7 @@ def render_mannequin(template: dict[str, Any], colours: dict[str, Any] | None = 
     return image
 
 
-def compose_prompt(template: dict[str, Any], style: dict[str, Any], subject: str) -> str:
-    """The style's prefix, the subject, the template's pose words and the style's suffix."""
-    return " ".join(part.strip() for part in (style.get("prefix", ""), subject, template["prompt"], style.get("suffix", "")) if part.strip())
+def compose_prompt(template: dict[str, Any], style: dict[str, Any], subject: str, armed: bool = True) -> str:
+    """The style's prefix, the subject, the template's pose words (with armed or unarmed hands) and the style's suffix."""
+    pose = template["prompt"].replace("{hands}", template["hands"]["armed" if armed else "unarmed"])
+    return " ".join(part.strip() for part in (style.get("prefix", ""), subject, pose, style.get("suffix", "")) if part.strip())

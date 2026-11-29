@@ -5,7 +5,7 @@
     768,
     1024
   ],
-  "prompt": "full-body crouched figure facing three-quarters right, both arms held out wide away from the body with clear empty space between each arm and the torso, two wings raised high behind the shoulders and head spreading upward and not overlapping the arms, both hands clenched into tight fists, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border, empty hands holding nothing",
+  "prompt": "full-body crouched figure facing three-quarters right, both arms held out wide away from the body with clear empty space between each arm and the torso, two wings raised high behind the shoulders and head spreading upward and not overlapping the arms, {hands}, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
   "colours": {
     "head": "#808288",
     "skin": "#8a8c92",
@@ -173,5 +173,10 @@
   "audit": {
     "bleed_reach": 0.85,
     "note": "Beasts have limbs far bulkier than their bones' length suggests; 0.85 bone lengths keeps fists and shoulders while still catching a wing or cape labelled as limb."
-  }
+  },
+  "hands": {
+    "armed": "both hands clenched into tight fists, empty hands holding nothing",
+    "unarmed": "both hands open with long fingers or claws spread, empty hands holding nothing"
+  },
+  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`."
 }

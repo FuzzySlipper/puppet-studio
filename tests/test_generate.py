@@ -51,6 +51,16 @@ class TestTemplates(unittest.TestCase):
         self.assertIn("a red cultist full-body figure", prompt)
         self.assertTrue(prompt.endswith(style["suffix"]))
 
+    def test_hands_follow_whether_a_weapon_is_asked_for(self):
+        template = load_template("humanoid-armsclear")
+        style = load_style("retro-dark-fantasy")
+        armed = compose_prompt(template, style, "a ghoul", armed=True)
+        bare = compose_prompt(template, style, "a ghoul", armed=False)
+        self.assertIn("fists", armed)
+        self.assertNotIn("fists", bare)
+        self.assertIn("claws", bare)
+        self.assertNotIn("{hands}", armed + bare)
+
 
 class TestWeaponCutOut(unittest.TestCase):
     def test_the_grip_point_follows_the_handle_through_crop_and_scale(self):
