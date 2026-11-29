@@ -246,7 +246,10 @@ def build_puppet_spec(
     r_elb_w = img_to_world(j["r_elbow"])
     l_sho_w = img_to_world(lerp(j["l_shoulder"], j["l_elbow"], 0.14))
     l_elb_w = img_to_world(j["l_elbow"])
-    l_fist_pt = j.get("l_fist") or lerp(j["l_elbow"], j["l_wrist"], 1.18)
+    # The weapon hand's fist: an explicit `l_fist` joint, else the grip `measure`
+    # found on the painting, else a guess along the forearm.
+    measured_grip = pose_json.get("grip", {}).get("l")
+    l_fist_pt = j.get("l_fist") or (measured_grip["point"] if measured_grip else None) or lerp(j["l_elbow"], j["l_wrist"], 1.18)
     l_fist_w = img_to_world(l_fist_pt)
 
     hip_y = img_to_world(lerp(j["r_hip"], j["l_hip"], 0.5))[1]
@@ -419,7 +422,13 @@ def build_puppet_spec(
     if weapon_cfg:
         gx = float(weapon_cfg.get("grip_x", 0.5))
         gy = float(weapon_cfg.get("grip_y", 0.78))
-        w_rest = float(weapon_cfg.get("rest_rot", -0.48))
+        # character.json's rest_rot wins; else the measured knuckle line; else a default lean.
+        if "rest_rot" in weapon_cfg:
+            w_rest = float(weapon_cfg["rest_rot"])
+        elif measured_grip:
+            w_rest = float(measured_grip["rest_rot"])
+        else:
+            w_rest = -0.48
         grip_tx = weapon_w * (0.5 - gx) + float(weapon_cfg.get("offset_x", 0.0))
         grip_ty = weapon_h * (gy - 0.5) + float(weapon_cfg.get("offset_y", 0.0))
         nodes.append(

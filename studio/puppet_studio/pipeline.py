@@ -95,8 +95,13 @@ def init_character(
     viewport: list[float] | None = None,
     bake_scale: float = 384.0 / 840.0,
     auto_heal: bool = False,
+    measure: bool = False,
 ) -> dict[str, Any]:
-    """Initialize a new character directory from a pose-locked art PNG + pose JSON."""
+    """Initialize a new character directory from a pose-locked art PNG + pose JSON.
+
+    With `measure`, the template pose is replaced by joints and a weapon grip
+    measured on the painting (see `measure.py`) before the parts are cut.
+    """
     char_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_png, char_dir / "source.png")
     shutil.copy2(pose_json_path, char_dir / "pose.json")
@@ -105,6 +110,11 @@ def init_character(
     rgba = border_chroma_key(Image.open(char_dir / "source.png"))
     rgba.save(char_dir / "source_rgba.png")
 
+    if measure:
+        from .measure import measure_character
+
+        measure_character(char_dir, resegment=False)
+        pose = load_pose(char_dir)
     labels = segment_from_pose(rgba, pose)
     if auto_heal:
         labels, _ = auto_heal_orphans(labels)
@@ -231,7 +241,6 @@ def build_character(
             char_dir,
             animation=animation,
             save_frames=save_frames,
-            update_audit=False,
         )
 
     flags = load_flags(char_dir)
@@ -245,21 +254,35 @@ def build_character(
     elif orphans or outside or open_flags:
         status = "warn"
 
+    measurement = None
+    if (char_dir / "measurement.json").exists():
+        report = json.loads((char_dir / "measurement.json").read_text())["report"]
+        measurement = {
+            "max_drift_px": report["max_drift_px"],
+            "kept_template": report["kept_template"],
+            "grip": "measured" if report["grip"] else "unmeasured",
+        }
+    warnings = list(compile_rep.get("warnings", []))
+    if cfg.get("weapon") and not pose.get("grip", {}).get("l") and "l_fist" not in pose["joints"]:
+        warnings.append(
+            "PS07_GRIP_UNMEASURED: the weapon pivots at a guess along the forearm; "
+            "run `puppet-studio measure <char>` to place it in the painted fist"
+        )
+        if status == "ok":
+            status = "warn"
+
+    # Timings vary run to run, so they are reported but not written: audit.json
+    # is tracked beside the sources and should only change when the rig does.
     audit = {
         "spec": "puppet-audit/1",
         "character": cfg.get("name", char_dir.name),
         "id": char_dir.name,
         "status": status,
-        "timings_s": {
-            "total": round(time.time() - t0, 3),
-            "compile": round(dt_compile, 3),
-            "inspect": round(dt_inspect, 3),
-            "bake": round(dt_bake, 3),
-        },
+        "measurement": measurement,
         "assertions": {
             "passed": compile_rep.get("passed", []),
             "failed": compile_rep.get("failed", []),
-            "warnings": compile_rep.get("warnings", []),
+            "warnings": warnings,
         },
         "orphan_islands": orphans,
         "folds": folds,
@@ -270,8 +293,20 @@ def build_character(
         "clm_sha256": compile_rep.get("sha256"),
         "bake": bake_summary,
     }
+    if audit["bake"]:
+        audit["bake"] = {k: v for k, v in audit["bake"].items() if k not in ("elapsed_s", "timings_s")}
+        if "out_dir" in audit["bake"]:
+            audit["bake"]["out_dir"] = str(Path(audit["bake"]["out_dir"]).resolve().relative_to(char_dir.resolve()))
     (char_dir / "audit.json").write_text(json.dumps(audit, indent=2) + "\n")
-    return audit
+    return {
+        **audit,
+        "timings_s": {
+            "total": round(time.time() - t0, 3),
+            "compile": round(dt_compile, 3),
+            "inspect": round(dt_inspect, 3),
+            "bake": round(dt_bake, 3),
+        },
+    }
 
 
 def bake_character(
@@ -280,7 +315,6 @@ def bake_character(
     scale: float | None = None,
     pot: bool = False,
     save_frames: bool = True,
-    update_audit: bool = True,
 ) -> tuple[dict[str, Any], float]:
     """Bake a `.clm` clip into transparent RGBA8 sprite sheet(s) + TexturePacker `sheet.json`."""
     cfg = load_character_config(char_dir)
@@ -313,11 +347,8 @@ def bake_character(
         args.append("--frames")
     out, dt = _run_core(args)
     summary = json.loads(out)
-    if update_audit and (char_dir / "audit.json").exists():
-        audit = json.loads((char_dir / "audit.json").read_text())
-        audit["bake"] = summary
-        audit["timings_s"]["bake"] = round(dt, 3)
-        (char_dir / "audit.json").write_text(json.dumps(audit, indent=2) + "\n")
+    # audit.json describes the last build (and its combat_reel bake); baking other
+    # clips for export must not rewrite it.
     return summary, dt
 
 

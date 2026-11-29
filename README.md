@@ -34,13 +34,18 @@ Dual-licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`, 
 # 1. Build the Rust core binary (uses rust-toolchain.toml -> 1.99.0)
 cargo build --release -p puppet-studio-cli
 
-# 2. Initialize, build, audit, or bake a character folder
-./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json
+# 2. Once per machine: the pinned CPU venv `measure` runs RTMW whole-body in
+./bin/puppet-studio setup-measure
+
+# 3. Initialize, build, audit, or bake a character folder. --measure replaces the
+#    template pose with joints and a weapon grip measured on the painting.
+./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json --measure
+./bin/puppet-studio measure my-workspace/hero        # re-measure an existing rig
 ./bin/puppet-studio build my-workspace/hero --bake --frames
 ./bin/puppet-studio heal my-workspace/hero
 ./bin/puppet-studio bake my-workspace/hero --animation combat_reel --pot
 
-# 3. Launch the Monkey+Agent Triage Wall & Review Studio UI (embeddable)
+# 4. Launch the Monkey+Agent Triage Wall & Review Studio UI (embeddable)
 ./bin/puppet-studio serve examples/poselock-trio --port 8975
 ```
 
@@ -52,7 +57,9 @@ Each character folder is self-contained and decoupled from any host game engine:
 <character_id>/
 ├── source.png                 # Original pose-locked character art
 ├── source_rgba.png            # Border-flood-fill chroma-keyed RGBA art
-├── pose.json                  # Skeleton joint coordinates
+├── pose.json                  # Skeleton joints (measured by `measure`) and the weapon grip
+├── pose.template.json         # The template pose `measure` started from
+├── measurement.json           # RTMW keypoints, per-joint drift from the template, grip
 ├── part_labels.png            # Editable uint8 pixel-to-part label map
 ├── character.json             # Declarative archetype, weapon, head override, pivots, z-order, viewport
 ├── review-flags.json          # Spatial human->agent flags with exact frame/bbox + crop paths

@@ -458,3 +458,6 @@ examples/**/parts/
 examples/**/label_overlay.png
 studio/**/__pycache__/
 tests/__pycache__/
+
+# puppet-studio tool venvs (setup-measure)
+.runtime/

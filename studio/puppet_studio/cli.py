@@ -31,6 +31,17 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--name", default=None)
     p_init.add_argument("--archetype", default="melee", choices=["melee", "caster"])
     p_init.add_argument("--auto-heal", action="store_true", help="Automatically heal orphan pixel islands")
+    p_init.add_argument("--measure", action="store_true", help="Measure joints and weapon grip on the painting (RTMW) before cutting parts")
+
+    sub.add_parser("setup-measure", help="Create the pinned CPU venv `measure` runs RTMW in")
+
+    p_measure = sub.add_parser(
+        "measure",
+        help="Replace pose.json's template joints with joints and a weapon grip measured on the painting (RTMW)",
+    )
+    p_measure.add_argument("char_dir", type=Path)
+    p_measure.add_argument("--floor", type=float, default=None, help="Minimum RTMW score to trust a joint (default 3.0)")
+    p_measure.add_argument("--keep-labels", action="store_true", help="Keep part_labels.png (hand-painted fixes) instead of re-segmenting")
 
     p_build = sub.add_parser("build", help="Crop parts, compile declarative spec -> .clm, and audit")
     p_build.add_argument("char_dir", type=Path)
@@ -67,6 +78,22 @@ def main(argv: list[str] | None = None) -> int:
             name=args.name,
             archetype=args.archetype,
             auto_heal=args.auto_heal,
+            measure=args.measure,
+        )
+        print(json.dumps(rep, indent=2))
+        return 0
+    if args.cmd == "setup-measure":
+        from .measure import setup_measure
+
+        print(json.dumps(setup_measure(), indent=2))
+        return 0
+    if args.cmd == "measure":
+        from .measure import DEFAULT_FLOOR, measure_character
+
+        rep = measure_character(
+            args.char_dir,
+            floor=args.floor if args.floor is not None else DEFAULT_FLOOR,
+            resegment=not args.keep_labels,
         )
         print(json.dumps(rep, indent=2))
         return 0
