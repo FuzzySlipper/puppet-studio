@@ -1,0 +1,28 @@
+{
+  "spec": "puppet-character/1",
+  "name": "Wizardry Delve: Shadow Cultist",
+  "archetype": "caster",
+  "fps": 12,
+  "tint": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "viewport": [
+    -560.0,
+    -90.0,
+    1160.0,
+    1260.0
+  ],
+  "bake_scale": 0.376471,
+  "weapon": {
+    "file": "assets/weapon_skull_staff.png",
+    "grip_x": 0.5,
+    "grip_y": 0.62,
+    "scale": 0.98,
+    "rest_rot": -0.26
+  },
+  "head_override": null,
+  "pivot_overrides": {},
+  "z_order": {}
+}

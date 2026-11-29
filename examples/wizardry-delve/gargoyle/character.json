@@ -1,0 +1,22 @@
+{
+  "spec": "puppet-character/1",
+  "name": "Wizardry Delve: Crypt Gargoyle",
+  "archetype": "melee",
+  "fps": 12,
+  "tint": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "viewport": [
+    -560.0,
+    -90.0,
+    1160.0,
+    1260.0
+  ],
+  "bake_scale": 0.376471,
+  "weapon": null,
+  "head_override": null,
+  "pivot_overrides": {},
+  "z_order": {}
+}

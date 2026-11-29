@@ -1,0 +1,43 @@
+{
+  "spec": "puppet-audit/1",
+  "character": "Wizardry Delve: Dread Knight",
+  "id": "dread_knight",
+  "status": "ok",
+  "timings_s": {
+    "total": 0.865,
+    "compile": 0.005,
+    "inspect": 0.076,
+    "bake": 0.116
+  },
+  "assertions": {
+    "passed": [
+      "PS01_MODEL_VALID",
+      "PS02_MESH_UVS_UNIT",
+      "PS03_NO_NAN_ON_STEP",
+      "PS04_ZERO_TRIANGLE_FOLDS",
+      "PS05_VIEWPORT_BOUNDS",
+      "PS06_DETERMINISTIC_EMIT"
+    ],
+    "failed": [],
+    "warnings": []
+  },
+  "orphan_islands": [],
+  "folds": [],
+  "viewport_outside": [],
+  "open_flags": 0,
+  "total_flags": 0,
+  "clips": [
+    "combat_reel",
+    "idle",
+    "attack",
+    "recoil"
+  ],
+  "clm_sha256": "b24f104cb4eb9ecd0b88692e78db89dbda34179451875d58e9cbb73f202e0329",
+  "bake": {
+    "folds": 0,
+    "frames": 16,
+    "out_dir": "/home/agent/dev/puppet-studio/examples/wizardry-delve/dread_knight/baked/recoil",
+    "outside": [],
+    "pages": 1
+  }
+}
