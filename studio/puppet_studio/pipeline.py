@@ -132,7 +132,7 @@ def init_character(
 
         measure_character(char_dir, resegment=False)
         pose = load_pose(char_dir)
-    labels = segment_character(rgba, pose, template)
+    labels = segment_character(rgba, pose, template, cut_layers(char_dir, backfill, rgba.size))
     if auto_heal:
         labels, _ = auto_heal_orphans(labels)
     save_labels(char_dir, labels)
@@ -182,9 +182,15 @@ def init_character(
     return build_character(char_dir, bake=True, save_frames=True)
 
 
-def segment_character(rgba: Image.Image, pose: dict[str, Any], template: str | None) -> np.ndarray:
-    """Part labels cut from the pose, with the template's body zones (wings, capes) given to the body."""
+def segment_character(rgba: Image.Image, pose: dict[str, Any], template: str | None,
+                      layers: list[dict[str, Any]] | None = None) -> np.ndarray:
+    """Part labels cut from the pose, the arms along See-through `layers` when there are some,
+    with the template's body zones (wings, capes) given to the body."""
     labels = segment_from_pose(rgba, pose)
+    if layers:
+        from .seethrough import limb_cut
+
+        labels = limb_cut(layers, labels, pose["joints"])
     if template:
         from .templates import load_template
 
@@ -192,6 +198,19 @@ def segment_character(rgba: Image.Image, pose: dict[str, Any], template: str | N
         if zones:
             labels = apply_body_zones(labels, pose, zones)
     return labels
+
+
+def cut_layers(char_dir: Path, backfill: str | None, size: tuple[int, int]) -> list[dict[str, Any]] | None:
+    """The See-through layers the parts are cut along: a character backfilling from See-through
+    whose layers were made from this painting; else None (the joint capsules alone)."""
+    if backfill != "seethrough" or not (char_dir / "seethrough" / "layers.json").exists():
+        return None
+    from . import seethrough
+
+    try:
+        return seethrough.load_layers(char_dir, size)
+    except ValueError:
+        return None  # made from another painting: the build says so when it loads them
 
 
 def _rect_str(cfg: dict[str, Any]) -> str:
@@ -316,7 +335,8 @@ def build_character(
 
     from .audits import run_audits, write_sheet
 
-    checked = run_audits(char_dir, labels)
+    painted_body = layer_fills["body_legs"]["mask"] if layer_fills and "body_legs" in layer_fills else None
+    checked = run_audits(char_dir, labels, painted_body)
     warnings.extend(checked["warnings"])
     if checked["warnings"] and status == "ok":
         status = "warn"
@@ -457,6 +477,10 @@ def set_backfill(char_dir: Path, backfill: str) -> dict[str, Any]:
     else:
         cfg["backfill"] = backfill
     save_character_config(char_dir, cfg)
+    # The parts are cut along the layers with See-through, along the joints without: re-cut.
+    rgba = Image.open(char_dir / "source_rgba.png").convert("RGBA")
+    save_labels(char_dir, segment_character(rgba, load_pose(char_dir), cfg.get("template"),
+                                            cut_layers(char_dir, backfill, rgba.size)))
     return build_character(char_dir, bake=True, save_frames=True)
 
 

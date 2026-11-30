@@ -83,6 +83,15 @@ class TestRigAudits(unittest.TestCase):
             self.assertIn("PS08_LIMB_CONTACT", codes(result))
             self.assertIn("forearm_l", " ".join(result["warnings"]))
 
+    def test_a_limb_over_body_see_through_paints_is_no_tear_risk(self):
+        def sleeve(labels):
+            labels[60:190, 113:117] = PART_NAME_TO_ID["forearm_l"]
+        with tempfile.TemporaryDirectory() as tmp:
+            char = rig(Path(tmp), sleeve)
+            labels = np.array(Image.open(char / "part_labels.png").convert("L"))
+            painted = np.ones(labels.shape, dtype=bool)  # See-through paints the body whole
+            self.assertNotIn("PS08_LIMB_CONTACT", codes(run_audits(char, labels, painted)))
+
     def test_limb_pixels_far_from_the_bone_bleed(self):
         def wing(labels):  # a wing labelled as upper arm
             labels[5:60, 20:70] = PART_NAME_TO_ID["upperarm_r"]

@@ -1,0 +1,1266 @@
+{
+  "body_f": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.59,
+        "upperarm_l": 0.78,
+        "forearm_r": 0.0,
+        "forearm_l": 0.12
+      },
+      "bleed": {
+        "upperarm_r": 0.007,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.006,
+        "forearm_l": 0.0
+      },
+      "ink": 1.21,
+      "cut_px": 1181,
+      "arm_cover": 1.0,
+      "crack": 3673
+    },
+    "seethrough": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.13,
+        "upperarm_l": 0.48,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.006,
+        "forearm_l": 0.0
+      },
+      "ink": 1.322,
+      "cut_px": 829,
+      "arm_cover": 0.811,
+      "crack": 2653
+    },
+    "seethrough_fallback": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.13,
+        "upperarm_l": 0.48,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.006,
+        "forearm_l": 0.0
+      },
+      "ink": 1.322,
+      "cut_px": 829,
+      "arm_cover": 0.811,
+      "crack": 2653
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [
+        "PS05_VIEWPORT_BOUNDS",
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_r": 0.69,
+        "upperarm_l": 0.47,
+        "forearm_r": 4.37,
+        "forearm_l": 0.79
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.245,
+        "forearm_l": 0.0
+      },
+      "ink": 1.26,
+      "cut_px": 2472,
+      "arm_cover": 0.767,
+      "crack": 6940
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.1,
+        "upperarm_l": 0.44,
+        "forearm_r": 0.18,
+        "forearm_l": 0.21
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.004,
+        "forearm_l": 0.0
+      },
+      "ink": 1.559,
+      "cut_px": 1049,
+      "arm_cover": 0.871,
+      "crack": 5498
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.1,
+        "upperarm_l": 0.47,
+        "forearm_r": 0.0,
+        "forearm_l": 0.8
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.006,
+        "forearm_l": 0.0
+      },
+      "ink": 1.566,
+      "cut_px": 1151,
+      "arm_cover": 0.844,
+      "crack": 2975
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 0.3,
+        "upperarm_l": 0.5,
+        "forearm_r": 1.07,
+        "forearm_l": 2.22
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.003,
+        "forearm_l": 0.0
+      },
+      "ink": 1.358,
+      "cut_px": 1761,
+      "arm_cover": 0.798,
+      "crack": 7862
+    }
+  },
+  "body_m": {
+    "capsules": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.84,
+        "upperarm_l": 0.65,
+        "forearm_r": 0.04,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.009,
+        "upperarm_l": 0.015,
+        "forearm_r": 0.0,
+        "forearm_l": 0.001
+      },
+      "ink": 0.928,
+      "cut_px": 1154,
+      "arm_cover": 1.0,
+      "crack": 455
+    },
+    "seethrough": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.27,
+        "upperarm_l": 0.2,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.001
+      },
+      "ink": 1.199,
+      "cut_px": 736,
+      "arm_cover": 0.841,
+      "crack": 766
+    },
+    "seethrough_fallback": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.27,
+        "upperarm_l": 0.2,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.001
+      },
+      "ink": 1.199,
+      "cut_px": 736,
+      "arm_cover": 0.841,
+      "crack": 766
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_r": 2.12,
+        "upperarm_l": 0.38,
+        "forearm_r": 1.07,
+        "forearm_l": 1.01
+      },
+      "bleed": {
+        "upperarm_r": 0.093,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.393,
+      "cut_px": 1945,
+      "arm_cover": 0.741,
+      "crack": 4098
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.6,
+        "upperarm_l": 0.49,
+        "forearm_r": 0.64,
+        "forearm_l": 0.16
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.538,
+      "cut_px": 1380,
+      "arm_cover": 0.912,
+      "crack": 3932
+    },
+    "sam3": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.38,
+        "upperarm_l": 0.18,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.001
+      },
+      "ink": 1.492,
+      "cut_px": 931,
+      "arm_cover": 0.902,
+      "crack": 965
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT",
+        "PS08_LIMB_CONTACT",
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 1.12,
+        "upperarm_l": 1.61,
+        "forearm_r": 1.82,
+        "forearm_l": 1.92
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.254,
+      "cut_px": 2433,
+      "arm_cover": 0.551,
+      "crack": 3962
+    }
+  },
+  "bone_guard": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.8,
+        "upperarm_l": 0.66,
+        "forearm_r": 0.38,
+        "forearm_l": 0.49
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.041,
+      "cut_px": 1473,
+      "arm_cover": 1.0,
+      "crack": 1304
+    },
+    "seethrough": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.97,
+        "upperarm_l": 0.93,
+        "forearm_r": 0.04,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.118,
+      "cut_px": 1250,
+      "arm_cover": 0.869,
+      "crack": 1977
+    },
+    "seethrough_fallback": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.97,
+        "upperarm_l": 0.92,
+        "forearm_r": 0.04,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.087,
+      "cut_px": 1480,
+      "arm_cover": 0.977,
+      "crack": 1745
+    },
+    "deeplab": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "forearm_r": 0.53
+      },
+      "bleed": {
+        "forearm_r": 0.0
+      },
+      "ink": 1.233,
+      "cut_px": 401,
+      "arm_cover": 0.004,
+      "crack": 983
+    },
+    "lip": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "forearm_r": 0.41,
+        "forearm_l": 1.05
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.22,
+      "cut_px": 593,
+      "arm_cover": 0.15,
+      "crack": 2506
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 1.23,
+        "upperarm_l": 1.0,
+        "forearm_r": 0.13,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.136,
+      "cut_px": 1571,
+      "arm_cover": 0.91,
+      "crack": 1286
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED",
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "forearm_r": 9.21,
+        "forearm_l": 4.08
+      },
+      "bleed": {
+        "forearm_r": 0.39,
+        "forearm_l": 0.799
+      },
+      "ink": 1.225,
+      "cut_px": 4008,
+      "arm_cover": 0.288,
+      "crack": 8707
+    }
+  },
+  "cultist": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.83,
+        "upperarm_l": 0.82,
+        "forearm_r": 0.45,
+        "forearm_l": 0.6
+      },
+      "bleed": {
+        "upperarm_r": 0.008,
+        "upperarm_l": 0.026,
+        "forearm_r": 0.0,
+        "forearm_l": 0.006
+      },
+      "ink": 0.937,
+      "cut_px": 1557,
+      "arm_cover": 1.0,
+      "crack": 1733
+    },
+    "seethrough": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.53,
+        "upperarm_l": 0.33,
+        "forearm_r": 0.47,
+        "forearm_l": 0.62
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.076,
+      "cut_px": 936,
+      "arm_cover": 0.506,
+      "crack": 1992
+    },
+    "seethrough_fallback": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 1.45,
+        "upperarm_l": 1.53,
+        "forearm_r": 0.47,
+        "forearm_l": 0.5
+      },
+      "bleed": {
+        "upperarm_r": 0.008,
+        "upperarm_l": 0.025,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 0.993,
+      "cut_px": 1855,
+      "arm_cover": 0.892,
+      "crack": 1646
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "forearm_l": 2.74
+      },
+      "bleed": {
+        "forearm_l": 0.0
+      },
+      "ink": 1.058,
+      "cut_px": 1096,
+      "arm_cover": 0.097,
+      "crack": 661
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_r": 0.29,
+        "forearm_r": 0.42,
+        "forearm_l": 0.55
+      },
+      "bleed": {
+        "upperarm_r": 1.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.031,
+      "cut_px": 700,
+      "arm_cover": 0.218,
+      "crack": 1944
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 1.28,
+        "upperarm_l": 1.28,
+        "forearm_r": 0.25,
+        "forearm_l": 0.17
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 0.972,
+      "cut_px": 1881,
+      "arm_cover": 0.779,
+      "crack": 1314
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "forearm_r": 0.56,
+        "forearm_l": 0.55
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.043,
+      "cut_px": 739,
+      "arm_cover": 0.188,
+      "crack": 3831
+    }
+  },
+  "dread_knight": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.84,
+        "upperarm_l": 0.74,
+        "forearm_r": 0.18,
+        "forearm_l": 0.36
+      },
+      "bleed": {
+        "upperarm_r": 0.01,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.005,
+        "forearm_l": 0.009
+      },
+      "ink": 0.979,
+      "cut_px": 1363,
+      "arm_cover": 1.0,
+      "crack": 5248
+    },
+    "seethrough": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 1.31,
+        "forearm_r": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.007,
+        "forearm_r": 0.0
+      },
+      "ink": 1.101,
+      "cut_px": 922,
+      "arm_cover": 0.701,
+      "crack": 1870
+    },
+    "seethrough_fallback": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 1.31,
+        "upperarm_l": 0.99,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.007,
+        "upperarm_l": 0.004,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 0.999,
+      "cut_px": 1406,
+      "arm_cover": 1.098,
+      "crack": 3742
+    },
+    "deeplab": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {},
+      "bleed": {},
+      "ink": 1.115,
+      "cut_px": 266,
+      "arm_cover": 0.0,
+      "crack": 1992
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_l": 1.4,
+        "forearm_r": 0.62,
+        "forearm_l": 0.85
+      },
+      "bleed": {
+        "upperarm_l": 1.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.1,
+      "cut_px": 568,
+      "arm_cover": 0.229,
+      "crack": 8167
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 1.69,
+        "upperarm_l": 0.78,
+        "forearm_r": 0.0,
+        "forearm_l": 1.02
+      },
+      "bleed": {
+        "upperarm_r": 0.003,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.116,
+      "cut_px": 1943,
+      "arm_cover": 0.911,
+      "crack": 5174
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "forearm_r": 1.22
+      },
+      "bleed": {
+        "forearm_r": 0.0
+      },
+      "ink": 1.141,
+      "cut_px": 569,
+      "arm_cover": 0.091,
+      "crack": 2903
+    }
+  },
+  "gargoyle": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.7,
+        "upperarm_l": 1.07,
+        "forearm_r": 0.03,
+        "forearm_l": 0.13
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.02,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.108,
+      "cut_px": 1954,
+      "arm_cover": 1.0,
+      "crack": 5467
+    },
+    "seethrough": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 0.71,
+        "upperarm_l": 1.96,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.176,
+      "cut_px": 2272,
+      "arm_cover": 1.108,
+      "crack": 3951
+    },
+    "seethrough_fallback": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 0.71,
+        "upperarm_l": 1.96,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.176,
+      "cut_px": 2272,
+      "arm_cover": 1.108,
+      "crack": 3951
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {},
+      "bleed": {},
+      "ink": 1.226,
+      "cut_px": 1048,
+      "arm_cover": 0.0,
+      "crack": 2032
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "forearm_r": 1.02,
+        "forearm_l": 1.06
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.226,
+      "cut_px": 1415,
+      "arm_cover": 0.327,
+      "crack": 5164
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 0.54,
+        "upperarm_l": 1.17,
+        "forearm_r": 0.0,
+        "forearm_l": 3.48
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.164,
+      "cut_px": 2506,
+      "arm_cover": 0.895,
+      "crack": 5971
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT",
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "forearm_r": 4.73,
+        "forearm_l": 1.82
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.186,
+      "cut_px": 2272,
+      "arm_cover": 0.101,
+      "crack": 4960
+    }
+  },
+  "ghoul": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.71,
+        "upperarm_l": 0.76,
+        "forearm_r": 0.0,
+        "forearm_l": 0.24
+      },
+      "bleed": {
+        "upperarm_r": 0.009,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 0.993,
+      "cut_px": 1211,
+      "arm_cover": 1.0,
+      "crack": 844
+    },
+    "seethrough": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.29,
+        "upperarm_l": 1.02,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.034,
+      "cut_px": 922,
+      "arm_cover": 0.834,
+      "crack": 2584
+    },
+    "seethrough_fallback": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.29,
+        "upperarm_l": 1.2,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 0.943,
+      "cut_px": 1199,
+      "arm_cover": 0.961,
+      "crack": 2580
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_l": 0.86,
+        "forearm_r": 0.71
+      },
+      "bleed": {
+        "upperarm_l": 1.0,
+        "forearm_r": 0.0
+      },
+      "ink": 0.977,
+      "cut_px": 651,
+      "arm_cover": 0.013,
+      "crack": 1850
+    },
+    "lip": {
+      "status": "ok",
+      "warnings": [],
+      "contact": {
+        "forearm_r": 0.77,
+        "forearm_l": 0.62
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.145,
+      "cut_px": 553,
+      "arm_cover": 0.296,
+      "crack": 5074
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [],
+      "contact": {
+        "upperarm_r": 0.3,
+        "upperarm_l": 0.97,
+        "forearm_r": 0.07,
+        "forearm_l": 0.07
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 0.956,
+      "cut_px": 1160,
+      "arm_cover": 0.805,
+      "crack": 5785
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "forearm_r": 3.11
+      },
+      "bleed": {
+        "forearm_r": 0.0
+      },
+      "ink": 1.104,
+      "cut_px": 951,
+      "arm_cover": 0.083,
+      "crack": 1931
+    }
+  },
+  "goblin_axe": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "upperarm_r": 0.79,
+        "upperarm_l": 0.89,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.039,
+        "upperarm_l": 0.022,
+        "forearm_r": 0.0,
+        "forearm_l": 0.028
+      },
+      "ink": 1.021,
+      "cut_px": 1605,
+      "arm_cover": 1.0,
+      "crack": 2677
+    },
+    "seethrough": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED",
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_r": 1.89,
+        "upperarm_l": 0.9,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.231,
+        "upperarm_l": 0.024,
+        "forearm_r": 0.0,
+        "forearm_l": 0.026
+      },
+      "ink": 1.117,
+      "cut_px": 1155,
+      "arm_cover": 1.105,
+      "crack": 938
+    },
+    "seethrough_fallback": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED",
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_r": 1.89,
+        "upperarm_l": 0.9,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.231,
+        "upperarm_l": 0.024,
+        "forearm_r": 0.0,
+        "forearm_l": 0.026
+      },
+      "ink": 1.117,
+      "cut_px": 1155,
+      "arm_cover": 1.105,
+      "crack": 938
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED",
+        "PS08_LIMB_CONTACT",
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_l": 0.02,
+        "forearm_r": 1.86,
+        "forearm_l": 2.74
+      },
+      "bleed": {
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.12,
+      "cut_px": 1564,
+      "arm_cover": 0.073,
+      "crack": 3644
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "forearm_r": 1.02,
+        "forearm_l": 1.23
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.045
+      },
+      "ink": 1.142,
+      "cut_px": 1088,
+      "arm_cover": 0.274,
+      "crack": 2909
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED",
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED",
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "upperarm_r": 4.02,
+        "upperarm_l": 1.05,
+        "forearm_r": 0.0,
+        "forearm_l": 2.97
+      },
+      "bleed": {
+        "upperarm_r": 0.185,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.004
+      },
+      "ink": 1.105,
+      "cut_px": 2643,
+      "arm_cover": 0.888,
+      "crack": 5007
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "upperarm_r": 0.05,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.18
+      },
+      "bleed": {
+        "upperarm_r": 0.0,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0
+      },
+      "ink": 1.049,
+      "cut_px": 801,
+      "arm_cover": 0.003,
+      "crack": 2212
+    }
+  },
+  "hero_sword": {
+    "capsules": {
+      "status": "warn",
+      "warnings": [
+        "PS05_VIEWPORT_BOUNDS",
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "upperarm_r": 0.82,
+        "upperarm_l": 0.74,
+        "forearm_r": 0.23,
+        "forearm_l": 0.27
+      },
+      "bleed": {
+        "upperarm_r": 0.002,
+        "upperarm_l": 0.0,
+        "forearm_r": 0.0,
+        "forearm_l": 0.011
+      },
+      "ink": 1.032,
+      "cut_px": 1568,
+      "arm_cover": 1.0,
+      "crack": 6541
+    },
+    "seethrough": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "upperarm_r": 1.27,
+        "upperarm_l": 0.83,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.041,
+        "upperarm_l": 0.016,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.129,
+      "cut_px": 1473,
+      "arm_cover": 1.178,
+      "crack": -227
+    },
+    "seethrough_fallback": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "upperarm_r": 1.27,
+        "upperarm_l": 0.83,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "bleed": {
+        "upperarm_r": 0.041,
+        "upperarm_l": 0.016,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.129,
+      "cut_px": 1473,
+      "arm_cover": 1.178,
+      "crack": -227
+    },
+    "deeplab": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED",
+        "PS09_LIMB_BLEED",
+        "PS08_LIMB_CONTACT",
+        "PS09_LIMB_BLEED"
+      ],
+      "contact": {
+        "upperarm_l": 1.29,
+        "forearm_r": 0.69,
+        "forearm_l": 2.73
+      },
+      "bleed": {
+        "upperarm_l": 0.475,
+        "forearm_r": 0.0,
+        "forearm_l": 0.061
+      },
+      "ink": 1.078,
+      "cut_px": 1490,
+      "arm_cover": 0.197,
+      "crack": 7617
+    },
+    "lip": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "forearm_r": 0.66,
+        "forearm_l": 0.72
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.137,
+      "cut_px": 693,
+      "arm_cover": 0.183,
+      "crack": 4808
+    },
+    "sam3": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED"
+      ],
+      "contact": {
+        "upperarm_r": 1.06,
+        "upperarm_l": 1.04,
+        "forearm_r": 0.0,
+        "forearm_l": 0.55
+      },
+      "bleed": {
+        "upperarm_r": 0.002,
+        "upperarm_l": 0.016,
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.148,
+      "cut_px": 2535,
+      "arm_cover": 0.863,
+      "crack": 1682
+    },
+    "segformer": {
+      "status": "warn",
+      "warnings": [
+        "PS07_GRIP_UNMEASURED",
+        "PS08_LIMB_CONTACT",
+        "PS08_LIMB_CONTACT"
+      ],
+      "contact": {
+        "forearm_r": 1.53,
+        "forearm_l": 1.67
+      },
+      "bleed": {
+        "forearm_r": 0.0,
+        "forearm_l": 0.0
+      },
+      "ink": 1.118,
+      "cut_px": 1095,
+      "arm_cover": 0.143,
+      "crack": 5267
+    }
+  }
+}

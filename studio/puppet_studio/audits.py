@@ -83,9 +83,11 @@ def _box(mask: np.ndarray) -> list[int]:
     return [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]
 
 
-def run_audits(char_dir: Path, labels: np.ndarray | None = None) -> dict[str, Any]:
+def run_audits(char_dir: Path, labels: np.ndarray | None = None, painted_body: np.ndarray | None = None) -> dict[str, Any]:
     """Run every check on `labels` as built (default `part_labels.png`); returns
-    {"checks": {...}, "warnings": [...], "highlights": {...}} for the audit and its sheet."""
+    {"checks": {...}, "warnings": [...], "highlights": {...}} for the audit and its sheet.
+    `painted_body` is where See-through paints the body whole (its backfill): a limb lying
+    there over the body shows painted body when it moves, so it is no tear risk."""
     cfg = json.loads((char_dir / "character.json").read_text())
     pose = json.loads((char_dir / "pose.json").read_text())
     joints = pose["joints"]
@@ -118,6 +120,8 @@ def run_audits(char_dir: Path, labels: np.ndarray | None = None) -> dict[str, An
         length = math.dist(joints[hinge], joints[far])
 
         touching = mask & body_edge
+        if painted_body is not None:
+            touching &= ~painted_body
         if part.startswith("upperarm"):
             touching &= np.hypot(xx - a[0], yy - a[1]) > SHOULDER_HINGE * length
         contact = int(touching.sum())

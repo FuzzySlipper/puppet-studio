@@ -145,6 +145,40 @@ class TestBodyGarments(unittest.TestCase):
         self.assertTrue((out == labels).all())
 
 
+class TestLimbCut(unittest.TestCase):
+    """The arms are cut along the layers, not along the capsules' straight lines."""
+
+    def setUp(self):
+        self.labels = np.zeros((200, 200), dtype=np.uint8)
+        self.labels[40:190, 60:140] = BODY
+        # The capsules' cut: the near arm's label runs 10 px into the torso (a straight line).
+        self.labels[50:150, 130:170] = NEAR_UPPER
+        self.joints = {"r_shoulder": [50, 50], "r_elbow": [50, 150], "r_wrist": [50, 190],
+                       "l_shoulder": [155, 50], "l_elbow": [155, 150], "l_wrist": [155, 190]}
+
+    def layers(self, arm_cols: slice) -> list[dict]:
+        torso = np.zeros((200, 200, 4), dtype=np.uint8)
+        torso[40:190, 60:140] = (*TORSO_LAYER, 255)
+        arm = np.zeros((200, 200, 4), dtype=np.uint8)
+        arm[50:150, arm_cols] = (*ARM_LAYER, 255)
+        return [{"name": "handwear-l", "depth": 0.2, "rgba": arm}, {"name": "topwear", "depth": 0.5, "rgba": torso}]
+
+    def test_the_arm_ends_where_its_layer_does(self):
+        out = seethrough.limb_cut(self.layers(slice(140, 170)), self.labels, self.joints)
+        self.assertEqual(out[100, 134], BODY, "the torso the capsules gave the arm")
+        self.assertEqual(out[100, 150], NEAR_UPPER)
+
+    def test_an_arm_the_layers_miss_keeps_the_capsules_cut(self):
+        out = seethrough.limb_cut(self.layers(slice(195, 199)), self.labels, self.joints)
+        self.assertEqual(out[100, 150], NEAR_UPPER)
+        self.assertEqual(out[100, 134], NEAR_UPPER)
+
+    def test_an_outline_the_layer_stops_inside_of_joins_the_arm(self):
+        self.labels[50:150, 170:173] = NEAR_UPPER  # a 3 px ink outline beyond the arm's layer
+        out = seethrough.limb_cut(self.layers(slice(140, 170)), self.labels, self.joints)
+        self.assertEqual(out[100, 171], NEAR_UPPER)
+
+
 class TestLoadLayers(unittest.TestCase):
     def setUp(self):
         self.char = Path(tempfile.mkdtemp())

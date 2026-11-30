@@ -129,7 +129,7 @@ def measured_pose(template: dict[str, Any], rtmw: dict[str, Any], floor: float =
 
 def measure_character(char_dir: Path, floor: float = DEFAULT_FLOOR, resegment: bool = True) -> dict[str, Any]:
     """Rewrite `pose.json` from RTMW on the painting; re-segment `part_labels.png` from it unless told not to."""
-    from .pipeline import save_labels, segment_character  # pipeline imports this module; avoid a cycle at import time
+    from .pipeline import cut_layers, save_labels, segment_character  # pipeline imports this module; avoid a cycle at import time
     from .segment import audit_label_map, auto_heal_orphans
     from PIL import Image
 
@@ -156,7 +156,8 @@ def measure_character(char_dir: Path, floor: float = DEFAULT_FLOOR, resegment: b
     (char_dir / "measurement.json").write_text(json.dumps({"report": report, "rtmw": rtmw}, indent=2) + "\n")
 
     if resegment:
-        labels = segment_character(Image.open(char_dir / "source_rgba.png"), pose, config.get("template"))
+        rgba = Image.open(char_dir / "source_rgba.png")
+        labels = segment_character(rgba, pose, config.get("template"), cut_layers(char_dir, config.get("backfill"), rgba.size))
         labels, _ = auto_heal_orphans(labels)
         # Specks no part claims (a robe drip, a stray fleck) are dropped rather than left as islands.
         for island in audit_label_map(labels):

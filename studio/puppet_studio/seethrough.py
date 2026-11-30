@@ -11,8 +11,10 @@ the parts its visible pixels fall on in `part_labels.png`, and a layer on severa
 (an arm on upper arm and forearm) is split between them by growing each part's own pixels
 through it. Only covered pixels are used; what a part shows is always the painting's.
 
+`limb_cut` cuts the arms along the layers' outlines instead of the joint capsules' straight
+lines (the segmentation bake-off in experiments/segmentation-bakeoff/ chose it), and
 `body_garments` gives the body what the layers say is its clothing: a tabard edge or a
-robe's fringe that the joint-based segmentation cut into an arm and would swing with it.
+robe's fringe that a cut put in an arm and would swing with it.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
+
+from PIL import ImageDraw, ImageFilter
 
 from . import PART_NAME_TO_ID, PART_NAMES, comfy
 from .audits import _dilate3
@@ -214,6 +218,73 @@ def _touching(pieces: np.ndarray, anchor: np.ndarray) -> np.ndarray:
         kept = grown
     out = np.zeros_like(pieces)
     out[y0:y1, x0:x1] = kept
+    return out
+
+
+# limb_cut: a capsule arm part the layers cover less of than this is kept as the capsules cut it
+# (a sleeve inside topwear, an arm See-through left out: the dread knight's near arm).
+LAYER_COVER = 0.5
+OUTLINE = 4  # body slivers thinner than about twice this between an arm and the ground join the arm
+SPECK = 0.02  # pieces of a layer's arm under this share of the largest are dropped
+
+
+def _filled(mask: np.ndarray) -> np.ndarray:
+    """`mask` with its holes filled: what the ground can't reach from the border."""
+    im = Image.fromarray(np.pad(mask, 1).astype(np.uint8) * 255).copy()  # fromarray's image is read-only: floodfill would do nothing
+    ImageDraw.floodfill(im, (0, 0), 128)
+    return (np.array(im) != 128)[1:-1, 1:-1]
+
+
+def _filter(mask: np.ndarray, kind: type, size: int) -> np.ndarray:
+    return np.array(Image.fromarray(mask.astype(np.uint8) * 255).filter(kind(size))) > 0
+
+
+def limb_cut(layers: list[dict[str, Any]], labels: np.ndarray, joints: dict[str, Any]) -> np.ndarray:
+    """Part labels with the arms cut along the See-through layers (`labels` are the joint
+    capsules' cut; the head and body come from them).
+
+    Arm pixels are those whose frontmost layer belongs to an arm; holes are filled and specks
+    dropped; a capsule arm part the layers mostly miss is kept whole; the thin ink outline the
+    layers stop inside of joins the arm (left as body, it makes the body's backfill bridge the
+    arm, a dark ghost arm behind a swing); then each arm pixel goes to the nearest arm bone."""
+    from .segment import _connected_components_4, _dist_to_segment, lerp
+
+    _, front, assigned = _assign(layers, labels)
+    arm_ids = [PART_NAME_TO_ID[p] for p in LIMBS]
+    fg = labels > 0
+    arms = np.zeros(labels.shape, dtype=bool)
+    for index, layer in enumerate(layers):
+        if any(p in LIMBS for p in assigned[layer["name"]]):
+            arms |= front == index
+    arms = _filled(arms & fg) & fg & (labels != PART_NAME_TO_ID["head"])
+    pieces = _connected_components_4(arms)
+    if pieces:
+        for size, _, points in pieces:
+            if size < SPECK * pieces[0][0]:
+                ys, xs = zip(*points)
+                arms[list(ys), list(xs)] = False
+    for part in LIMBS:
+        own = labels == PART_NAME_TO_ID[part]
+        if own.any() and (arms & own).sum() < LAYER_COVER * own.sum():
+            arms |= own
+    body = fg & ~arms & (labels != PART_NAME_TO_ID["head"])
+    size = 2 * OUTLINE + 1
+    thick = _filter(_filter(body, ImageFilter.MinFilter, size), ImageFilter.MaxFilter, size)
+    arms |= body & ~thick & _filter(arms, ImageFilter.MaxFilter, 2 * size + 1)
+
+    h, w = labels.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    bones = {
+        "upperarm_r": (joints["r_shoulder"], joints["r_elbow"]),
+        "forearm_r": (joints["r_elbow"], lerp(joints["r_elbow"], joints["r_wrist"], 1.32)),
+        "upperarm_l": (joints["l_shoulder"], joints["l_elbow"]),
+        "forearm_l": (joints["l_elbow"], lerp(joints["l_elbow"], joints["l_wrist"], 1.32)),
+    }
+    nearest = np.argmin(np.stack([_dist_to_segment(xx, yy, a[0], a[1], b[0], b[1]) for a, b in bones.values()]), axis=0)
+    out = labels.copy()
+    out[np.isin(labels, arm_ids) & ~arms] = PART_NAME_TO_ID["body_legs"]
+    for index, part in enumerate(bones):
+        out[arms & (nearest == index)] = PART_NAME_TO_ID[part]
     return out
 
 
