@@ -57,10 +57,24 @@ part go in its own texture. Pixels behind it go in an underlay,
 `parts/<part>__under.png`: a node on the part's pivot that draws just behind
 what covers it, so the far arm swinging away shows torso, not background.
 Smear passes in a quick swing. Where a move reveals a large area for long,
-regenerate with the limb clear (PS08). To try generated hidden content, use
-See-through: ComfyUI nodes on the GPU lab and Strix Halos, run with
-asset-pipeline's `tools/seethrough-comfy/decompose.py`. It isn't wired into
-puppet-studio yet.
+regenerate with the limb clear (PS08), or fill from See-through.
+
+`puppet-studio seethrough <char> --comfy HOST:PORT` splits the painting into
+See-through layers (face, topwear, handwear-l/-r, footwear, ...), each painted
+whole, including what's covered. It runs on a ComfyUI host that has the nodes:
+the GPU lab or a Strix Halo; wrap the call in `art-tools usage run`. The layers
+are kept in `<char>/seethrough/`, so builds and `rebuild` need no GPU. The
+command then switches the character to `backfill: seethrough` and rebuilds.
+Each layer goes to the parts its visible pixels land on (`audit.json`
+`backfill.layers` lists which). Assignment goes by position, not by tag, so a
+mislabelled layer, such as an armoured leg tagged `handwear`, still lands on
+the right part. A part with layers fills exactly what they paint under other
+parts, plus a thin smeared seam past its cut: real shoulders, not wedges. A
+part with no layer keeps the smear (`backfill.smeared` names them; a robe's
+sleeves often come back inside `topwear`). `puppet-studio backfill
+<char> smear` switches back. The choice is kept in `generation.json` fixes.
+Layers made from another `source.png` are refused, so run `seethrough` again
+after a new pick.
 
 ## Fix by recorded decision, never by hand-tuning
 

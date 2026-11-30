@@ -224,6 +224,7 @@ def pick_character(
         name=record["name"], archetype=template.get("archetype", "melee"), weapon=weapon_cfg,
         viewport=template.get("viewport"), bake_scale=template.get("bake_scale", 384.0 / 840.0),
         auto_heal=True, measure=True, template=record["template"]["id"], pivot_overrides=fixes,
+        backfill=record.get("fixes", {}).get("backfill"),
     )
     audit = build_character(char_dir, bake=True, save_frames=True)
     record["picked"] = {"seed": seed, "weapon_seed": weapon_seed}

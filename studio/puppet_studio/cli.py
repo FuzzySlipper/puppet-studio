@@ -76,6 +76,20 @@ def main(argv: list[str] | None = None) -> int:
     p_measure.add_argument("--floor", type=float, default=None, help="Minimum RTMW score to trust a joint (default 3.0)")
     p_measure.add_argument("--keep-labels", action="store_true", help="Keep part_labels.png (hand-painted fixes) instead of re-segmenting")
 
+    p_st = sub.add_parser(
+        "seethrough",
+        help="Split the painting into See-through layers on ComfyUI (kept in seethrough/), backfill from them and rebuild",
+    )
+    p_st.add_argument("char_dir", type=Path)
+    p_st.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with the See-through nodes (or PUPPET_STUDIO_COMFY)")
+    p_st.add_argument("--seed", type=int, default=42)
+    p_st.add_argument("--resolution", type=int, default=1280)
+    p_st.add_argument("--steps", type=int, default=30)
+
+    p_fill = sub.add_parser("backfill", help="Choose what fills behind a part: smear (default) or seethrough (needs `seethrough` once); rebuilds")
+    p_fill.add_argument("char_dir", type=Path)
+    p_fill.add_argument("kind", choices=["smear", "seethrough"])
+
     p_build = sub.add_parser("build", help="Crop parts, compile declarative spec -> .clm, and audit")
     p_build.add_argument("char_dir", type=Path)
     p_build.add_argument("--bake", action="store_true", help="Also bake transparent sprite sheet + frames")
@@ -227,6 +241,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(rep, indent=2))
         return 0
+    if args.cmd == "seethrough":
+        from . import seethrough
+        from .pipeline import set_backfill
+
+        if not args.comfy:
+            parser.error("seethrough needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+        record = seethrough.decompose(args.char_dir, args.comfy, seed=args.seed, resolution=args.resolution, steps=args.steps)
+        audit = set_backfill(args.char_dir, "seethrough")
+        print(json.dumps({"seethrough": {k: record[k] for k in ("seed", "resolution", "steps", "seconds")},
+                          "status": audit["status"], "backfill": audit.get("backfill"),
+                          "warnings": audit["assertions"]["warnings"]}, indent=2))
+        return 0 if audit["status"] != "error" else 1
+    if args.cmd == "backfill":
+        from .pipeline import set_backfill
+
+        audit = set_backfill(args.char_dir, args.kind)
+        print(json.dumps({"status": audit["status"], "backfill": audit.get("backfill"),
+                          "warnings": audit["assertions"]["warnings"]}, indent=2))
+        return 0 if audit["status"] != "error" else 1
     if args.cmd == "build":
         rep = build_character(
             args.char_dir,

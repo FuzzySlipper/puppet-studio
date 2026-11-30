@@ -381,6 +381,7 @@ def apply_brush_strokes(
 GROW_REACH = 0.25  # past a part's cut edge, in arm lengths (mean upper-arm bone)
 BRIDGE_REACH = 0.6  # across a covering limb, in that limb's bone lengths
 EXTEND_REACH = 0.3  # along a limb's own bone, in its bone lengths
+SEAM_REACH = 0.06  # with See-through layers, the fill past a part's cut that isn't in them, in arm lengths
 UNDERLAY = "__under"  # an underlay part is named <part>__under
 OPAQUE = 250  # fill only under opaque paint, so a soft outer edge stays as painted
 UNDERLAY_GAP = 0.5  # an underlay draws this far (in z) behind the nearest part it hides under
@@ -476,38 +477,54 @@ def _arm_length(joints: dict[str, Any], height: int) -> float:
     return float(np.mean(lengths)) if lengths else 0.12 * height
 
 
+def _reach(own: np.ndarray, part: str, others: list[str], painted: dict[str, np.ndarray],
+           joints: dict[str, Any], grow: float) -> np.ndarray:
+    """Where smear may fill for `part`: past its cut, along its own bone, and across limbs lying over it."""
+    reach = _grown(own, grow)
+    bone = _bone(joints, part)
+    if bone is not None:
+        along, length = bone
+        reach |= _swept(own, along, EXTEND_REACH * length) | _swept(own, -along, EXTEND_REACH * length)
+    for q in others:
+        q_bone = _bone(joints, q)
+        if q_bone is not None:
+            (ux, uy), length = q_bone
+            across = np.array([-uy, ux])
+            bridge = BRIDGE_REACH * length
+            reach |= painted[q] & _swept(own, across, bridge) & _swept(own, -across, bridge)
+    return reach
+
+
 def backfill_parts(
     arr: np.ndarray,
     labels: np.ndarray,
     masks: dict[str, np.ndarray],
     joints: dict[str, Any],
     z_order: dict[str, float] | None = None,
+    seethrough: dict[str, dict[str, np.ndarray]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Per part: `front` (pixels it gets under parts in front of it), `under` (its underlay's
-    pixels, under parts behind it), `under_z` (where the underlay draws) and `rgb` (their colours)."""
+    pixels, under parts behind it), `under_z` (where the underlay draws) and `rgb` (their colours).
+
+    With `seethrough` (`seethrough.part_fills`), a part that has layers fills the covered pixels
+    they paint, in their colours, and a thin seam past its cut, smeared; one without keeps the smear."""
     z = dict(PART_Z)
     z.update({k: float(v) for k, v in (z_order or {}).items() if k in z})
     painted = {name: labels == PART_NAME_TO_ID[name] for name in PART_NAMES}
     opaque = arr[..., 3] >= OPAQUE
-    grow = GROW_REACH * _arm_length(joints, labels.shape[0])
+    arm = _arm_length(joints, labels.shape[0])
     fills: dict[str, dict[str, Any]] = {}
     for part in PART_NAMES:
         own = painted[part]
         others = [q for q in PART_NAMES if q != part and painted[q].any()]
         if not own.any() or not others:
             continue
-        reach = _grown(own, grow)
-        bone = _bone(joints, part)
-        if bone is not None:
-            along, length = bone
-            reach |= _swept(own, along, EXTEND_REACH * length) | _swept(own, -along, EXTEND_REACH * length)
-        for q in others:
-            q_bone = _bone(joints, q)
-            if q_bone is not None:
-                (ux, uy), length = q_bone
-                across = np.array([-uy, ux])
-                bridge = BRIDGE_REACH * length
-                reach |= painted[q] & _swept(own, across, bridge) & _swept(own, -across, bridge)
+        layer = (seethrough or {}).get(part)
+        if layer is not None:
+            # See-through knows where the part goes on: its layers, and a seam past the cut.
+            reach = layer["mask"] | _grown(own, SEAM_REACH * arm)
+        else:
+            reach = _reach(own, part, others, painted, joints, GROW_REACH * arm)
         reach &= opaque & ~masks[part]
         front = np.zeros_like(own)
         under = np.zeros_like(own)
@@ -521,12 +538,20 @@ def backfill_parts(
         if not (front.any() or under.any()):
             continue
         # Smear through the joint overlap too (a neighbour's painted pixels), but colour only the fills.
-        rgb, have = _smear(arr[..., :3], own, front | under | (masks[part] & ~own))
+        colours = arr[..., :3]
+        known = own
+        layered = np.zeros_like(own)
+        if layer is not None:
+            layered = layer["mask"] & (front | under)
+            colours = np.where(layered[..., None], layer["rgb"], colours)
+            known = own | layered
+        rgb, have = _smear(colours, known, front | under | (masks[part] & ~own))
         fills[part] = {
             "front": front & have,
             "under": under & have,
             "under_z": None if under_z is None else under_z - UNDERLAY_GAP,
             "rgb": rgb,
+            "layered": int(layered.sum()),
         }
     return fills
 
@@ -538,6 +563,7 @@ def crop_parts_from_labels(
     parts_dir: Path,
     z_order: dict[str, float] | None = None,
     backfill: bool = True,
+    seethrough: dict[str, dict[str, np.ndarray]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Extract cropped per-part RGBA PNGs from `part_labels.png` with subtle joint
     underfill at shoulders/elbows/neck so animated seams stay solid, and (`backfill`)
@@ -573,7 +599,7 @@ def crop_parts_from_labels(
     masks["forearm_l"] = masks["forearm_l"] | (fg & circle_mask(j["l_elbow"], 18))
     masks["head"] = masks["head"] | (fg & circle_mask(j["neck"], 18))
 
-    fills = backfill_parts(arr, labels, masks, j, z_order) if backfill else {}
+    fills = backfill_parts(arr, labels, masks, j, z_order, seethrough) if backfill else {}
 
     def filled(fill: np.ndarray, rgb: np.ndarray, base: np.ndarray) -> np.ndarray:
         image = base.copy()

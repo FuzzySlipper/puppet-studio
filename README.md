@@ -21,7 +21,7 @@ Dual-licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`, 
 2. **Studio Orchestration & Hybrid Review UI (`studio/` + `bin/puppet-studio`)**
    - **Pose-locked label-map segmentation** (`source.png` + `pose.json` → border chroma-key → editable `part_labels.png` + joint-underfilled `parts/`).
    - **Orphan pixel-island detector & auto-healer** (catches disconnected segmentation slivers like knuckles accidentally assigned to `body_legs`).
-   - **Backfill and underlays**: each part gets smeared colour wherever another part hides it at rest (behind a part, in a `<part>__under` underlay node), so moving a limb shows plausible colour instead of a hole while the rest pose stays exactly as painted.
+   - **Backfill and underlays**: each part gets smeared colour wherever another part hides it at rest (behind a part, in a `<part>__under` underlay node), so moving a limb shows plausible colour instead of a hole while the rest pose stays exactly as painted. `seethrough <char> --comfy HOST` fills covered pixels from See-through's whole-part layers instead (kept in `<char>/seethrough/`; `backfill <char> smear|seethrough` switches).
    - **High-Leverage Monkey+Agent Web UI (`puppet-studio serve <workspace>`)** — embeddable in iframes (e.g. Rusty Tales Workbench in `rusty-goldbox`):
      - **Triage Wall**: Side-by-side looping animations at selectable target in-game scale (`144px` / `224px` / `360px`) with live audit pills.
        Wardrobes get one card each, with outfit and head pickers over the previews `wardrobe looks` bakes. The stage background is pickable (a loud colour for a moment shows stray or missing pixels; `B` flips back), and the inspector zooms with the wheel (middle-drag pans).

@@ -100,6 +100,7 @@ def init_character(
     measure: bool = False,
     template: str | None = None,
     pivot_overrides: dict[str, list[float]] | None = None,
+    backfill: str | None = None,
 ) -> dict[str, Any]:
     """Initialize a new character directory from a pose-locked art PNG + pose JSON.
 
@@ -166,6 +167,8 @@ def init_character(
     }
     if template:
         cfg["template"] = template
+    if backfill and backfill != "smear":
+        cfg["backfill"] = backfill
     save_character_config(char_dir, cfg)
     save_flags(char_dir, [])
     return build_character(char_dir, bake=True, save_frames=True)
@@ -205,7 +208,14 @@ def build_character(
 
     t0 = time.time()
     parts_dir = char_dir / "parts"
-    parts_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir, z_order=cfg.get("z_order"))
+    backfill = cfg.get("backfill", "smear")
+    layer_fills = None
+    layer_parts = None
+    if backfill == "seethrough":
+        from . import seethrough
+
+        layer_fills, layer_parts = seethrough.part_fills(seethrough.load_layers(char_dir, rgba.size), labels)
+    parts_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir, z_order=cfg.get("z_order"), seethrough=layer_fills)
     render_label_overlay(rgba, labels).save(char_dir / "label_overlay.png")
     orphans = audit_label_map(labels)
 
@@ -326,6 +336,9 @@ def build_character(
         "clm_sha256": compile_rep.get("sha256"),
         "bake": bake_summary,
     }
+    if layer_parts is not None:
+        audit["backfill"] = {"from": "seethrough", "layers": layer_parts,
+                             "smeared": [part for part in PART_NAMES if part not in layer_fills]}
     if audit["bake"]:
         audit["bake"] = {k: v for k, v in audit["bake"].items() if k not in ("elapsed_s", "timings_s")}
         if "out_dir" in audit["bake"]:
@@ -407,6 +420,32 @@ def auto_heal_character(char_dir: Path, rebake: bool = True) -> dict[str, Any]:
     audit = build_character(char_dir, bake=rebake, save_frames=rebake)
     audit["healed_islands"] = n_healed
     return audit
+
+
+BACKFILLS = ("smear", "seethrough")
+
+
+def set_backfill(char_dir: Path, backfill: str) -> dict[str, Any]:
+    """Choose what fills behind each part ("smear", or "seethrough" from `seethrough/`), keep the
+    choice in generation.json's fixes so rebuilds keep it, and rebuild."""
+    if backfill not in BACKFILLS:
+        raise ValueError(f"backfill is one of {', '.join(BACKFILLS)}, not {backfill!r}")
+    record_path = char_dir / "generation.json"
+    if record_path.exists():
+        record = json.loads(record_path.read_text())
+        fixes = record.setdefault("fixes", {})
+        if backfill == "smear":
+            fixes.pop("backfill", None)
+        else:
+            fixes["backfill"] = backfill
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+    cfg = load_character_config(char_dir)
+    if backfill == "smear":
+        cfg.pop("backfill", None)
+    else:
+        cfg["backfill"] = backfill
+    save_character_config(char_dir, cfg)
+    return build_character(char_dir, bake=True, save_frames=True)
 
 
 def update_character_controls(
