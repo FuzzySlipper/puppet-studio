@@ -385,6 +385,11 @@ SEAM_REACH = 0.06  # with See-through layers, the fill past a part's cut that is
 UNDERLAY = "__under"  # an underlay part is named <part>__under
 OPAQUE = 250  # fill only under opaque paint, so a soft outer edge stays as painted
 UNDERLAY_GAP = 0.5  # an underlay draws this far (in z) behind the nearest part it hides under
+# A smeared underlay stays hidden behind the body until its part turns; what then shows is the
+# smear swung out past the body's outline. Only near the hinge does it fill a gap opening there,
+# so it is kept within this many arm lengths of the hinge (a tabard-coloured wedge flapped
+# under the dread knight's raised arm from 0.4 down).
+UNDERLAY_HINGE_REACH = 0.3
 
 PART_BONES = {
     "head": ("neck", "nose"),
@@ -535,6 +540,10 @@ def backfill_parts(
             elif (reach & painted[q]).any():
                 under |= reach & painted[q]
                 under_z = min(under_z if under_z is not None else z[q], z[q])
+        hinge = joints.get(PART_BONES.get(part, ("",))[0])
+        if layer is None and hinge is not None and under.any():
+            yy, xx = np.mgrid[0:own.shape[0], 0:own.shape[1]]
+            under &= np.hypot(xx - hinge[0], yy - hinge[1]) <= UNDERLAY_HINGE_REACH * arm
         if not (front.any() or under.any()):
             continue
         # Smear through the joint overlap too (a neighbour's painted pixels), but colour only the fills.

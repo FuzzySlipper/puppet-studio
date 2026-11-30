@@ -211,10 +211,13 @@ def build_character(
     backfill = cfg.get("backfill", "smear")
     layer_fills = None
     layer_parts = None
+    garments = None
     if backfill == "seethrough":
         from . import seethrough
 
-        layer_fills, layer_parts = seethrough.part_fills(seethrough.load_layers(char_dir, rgba.size), labels)
+        layers = seethrough.load_layers(char_dir, rgba.size)
+        labels, garments = seethrough.body_garments(layers, labels, pose["joints"])
+        layer_fills, layer_parts = seethrough.part_fills(layers, labels)
     parts_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir, z_order=cfg.get("z_order"), seethrough=layer_fills)
     render_label_overlay(rgba, labels).save(char_dir / "label_overlay.png")
     orphans = audit_label_map(labels)
@@ -305,7 +308,7 @@ def build_character(
 
     from .audits import run_audits, write_sheet
 
-    checked = run_audits(char_dir)
+    checked = run_audits(char_dir, labels)
     warnings.extend(checked["warnings"])
     if checked["warnings"] and status == "ok":
         status = "warn"
@@ -338,7 +341,8 @@ def build_character(
     }
     if layer_parts is not None:
         audit["backfill"] = {"from": "seethrough", "layers": layer_parts,
-                             "smeared": [part for part in PART_NAMES if part not in layer_fills]}
+                             "smeared": [part for part in PART_NAMES if part not in layer_fills],
+                             "body_garments": garments}
     if audit["bake"]:
         audit["bake"] = {k: v for k, v in audit["bake"].items() if k not in ("elapsed_s", "timings_s")}
         if "out_dir" in audit["bake"]:

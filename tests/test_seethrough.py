@@ -106,6 +106,45 @@ class TestSeeThroughBackfill(unittest.TestCase):
         self.assertLess(smear["x"], 52)
 
 
+def hanging_arm(cloth: tuple[slice, slice]) -> tuple[np.ndarray, list[dict], dict]:
+    """A torso with the near upper arm hanging down beside it, and a body-only `topwear` layer
+    over the torso and the `cloth` rectangle on the arm; the arm's own layer paints the rest."""
+    labels = np.zeros((200, 200), dtype=np.uint8)
+    labels[40:190, 60:140] = BODY
+    labels[50:150, 140:170] = NEAR_UPPER
+    topwear = np.zeros((200, 200, 4), dtype=np.uint8)
+    topwear[40:190, 60:140] = (*TORSO_LAYER, 255)
+    topwear[cloth] = (*TORSO_LAYER, 255)
+    arm = np.zeros((200, 200, 4), dtype=np.uint8)
+    arm[50:150, 140:170] = (*ARM_LAYER, 255)
+    # topwear is nearer, so it is frontmost where it lies on the arm
+    layers = [{"name": "topwear", "depth": 0.3, "rgba": topwear}, {"name": "handwear-l", "depth": 0.5, "rgba": arm}]
+    joints = {"r_shoulder": [50, 50], "r_elbow": [50, 150], "l_shoulder": [155, 50], "l_elbow": [155, 150]}
+    return labels, layers, joints
+
+
+class TestBodyGarments(unittest.TestCase):
+    def test_body_cloth_cut_into_a_limb_goes_back_to_the_body(self):
+        labels, layers, joints = hanging_arm((slice(60, 140), slice(140, 148)))  # a tabard edge along the torso
+        out, moved = seethrough.body_garments(layers, labels, joints)
+        self.assertEqual(moved, {"upperarm_l": {"topwear": 640}})
+        self.assertEqual(out[100, 144], BODY)
+        self.assertEqual(out[100, 160], NEAR_UPPER)
+
+    def test_cloth_hanging_on_out_along_the_limb_stays_with_it(self):
+        # a sleeve's fringe: touches the torso, but runs 30 px out along the arm (0.4 arm lengths is 40)
+        labels, layers, joints = hanging_arm((slice(140, 150), slice(140, 185)))
+        labels[140:150, 170:185] = NEAR_UPPER
+        _, moved = seethrough.body_garments(layers, labels, joints)
+        self.assertEqual(moved, {})
+
+    def test_a_limb_the_layer_mostly_covers_keeps_it_as_its_sleeve(self):
+        labels, layers, joints = hanging_arm((slice(50, 150), slice(140, 170)))
+        out, moved = seethrough.body_garments(layers, labels, joints)
+        self.assertEqual(moved, {})
+        self.assertTrue((out == labels).all())
+
+
 class TestLoadLayers(unittest.TestCase):
     def setUp(self):
         self.char = Path(tempfile.mkdtemp())

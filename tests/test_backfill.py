@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "studio"))
 
 from puppet_studio import PART_NAME_TO_ID, PART_Z  # noqa: E402
-from puppet_studio.segment import UNDERLAY, crop_parts_from_labels  # noqa: E402
+from puppet_studio.segment import UNDERLAY, UNDERLAY_HINGE_REACH, crop_parts_from_labels  # noqa: E402
 
 BODY, FAR_ARM, NEAR_ARM = PART_NAME_TO_ID["body_legs"], PART_NAME_TO_ID["upperarm_r"], PART_NAME_TO_ID["upperarm_l"]
 
@@ -78,6 +78,20 @@ class TestBackfill(unittest.TestCase):
         _, meta = cut(rgba, labels, pose)
         self.assertNotIn(f"body_legs{UNDERLAY}", meta)
         self.assertNotIn(f"upperarm_r{UNDERLAY}", meta)
+
+    def test_a_smeared_underlay_stays_near_its_parts_hinge(self):
+        # The near arm's smear over the body hides behind it at rest; down the arm, a swing would
+        # carry it out past the body's outline, so it is only kept near the shoulder.
+        rgba, labels, pose = figure((40, 70))
+        parts, meta = cut(rgba, labels, pose)
+        under = meta[f"upperarm_l{UNDERLAY}"]
+        alpha = np.array(Image.open(parts / under["file"]))[..., 3]
+        ys, xs = np.nonzero(alpha)
+        shoulder = pose["joints"]["l_shoulder"]
+        arm = (70 + 100) / 2  # the mean upper-arm bone
+        far = np.hypot(xs + under["x"] - shoulder[0], ys + under["y"] - shoulder[1]).max()
+        self.assertLessEqual(far, UNDERLAY_HINGE_REACH * arm + 1)
+        self.assertGreater(len(xs), 0)
 
     def test_backfill_off_cuts_parts_exactly_on_their_labels(self):
         rgba, labels, pose = figure((40, 70))

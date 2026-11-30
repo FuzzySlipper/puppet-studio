@@ -83,12 +83,14 @@ def _box(mask: np.ndarray) -> list[int]:
     return [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]
 
 
-def run_audits(char_dir: Path) -> dict[str, Any]:
-    """Run every check; returns {"checks": {...}, "warnings": [...], "highlights": {...}} for the audit and its sheet."""
+def run_audits(char_dir: Path, labels: np.ndarray | None = None) -> dict[str, Any]:
+    """Run every check on `labels` as built (default `part_labels.png`); returns
+    {"checks": {...}, "warnings": [...], "highlights": {...}} for the audit and its sheet."""
     cfg = json.loads((char_dir / "character.json").read_text())
     pose = json.loads((char_dir / "pose.json").read_text())
     joints = pose["joints"]
-    labels = np.array(Image.open(char_dir / "part_labels.png").convert("L"))
+    if labels is None:
+        labels = np.array(Image.open(char_dir / "part_labels.png").convert("L"))
     source = np.array(Image.open(char_dir / "source_rgba.png").convert("RGBA"))
     painted = source[..., 3] > 20
     h, w = labels.shape

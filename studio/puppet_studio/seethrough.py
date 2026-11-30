@@ -10,6 +10,9 @@ layers in the character's `seethrough/` folder, so builds and rebuilds need no G
 the parts its visible pixels fall on in `part_labels.png`, and a layer on several parts
 (an arm on upper arm and forearm) is split between them by growing each part's own pixels
 through it. Only covered pixels are used; what a part shows is always the painting's.
+
+`body_garments` gives the body what the layers say is its clothing: a tabard edge or a
+robe's fringe that the joint-based segmentation cut into an arm and would swing with it.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ import numpy as np
 from PIL import Image
 
 from . import PART_NAME_TO_ID, PART_NAMES, comfy
+from .audits import _dilate3
 
 FOLDER = "seethrough"
 LAYER_MODEL = "layerdifforg/seethroughv0.0.2_layerdiff3d"
@@ -36,6 +40,15 @@ SOLID = 128  # a layer pixel counts as painted from this alpha up
 SHARE = 0.10  # a layer belongs to every part holding at least this share of its visible pixels
 # (an arm layer puts 15-60% on the upper arm; a torso layer 2-8% on the shoulders the arms own)
 MIN_PIXELS = 150  # ... and at least this many of them
+LIMBS = ("upperarm_r", "forearm_r", "upperarm_l", "forearm_l")
+# A body-only layer showing on more than this share of a limb is that limb's own sleeve or
+# pauldron, which See-through paints into topwear (a ghoul's 72%, a cultist's sleeves 97%),
+# not body cloth the cut caught (a tabard edge 1-31%).
+WORN_BY_LIMB = 0.5
+# Body cloth lies along the body: every pixel of a piece within this many arm lengths of the
+# body's own pixels of that layer (a tabard edge or shirt 0.25-0.33). A sleeve's fringe hangs
+# on out along the arm (a cultist's 0.53) and must keep riding with it.
+ALONG_BODY = 0.4
 
 
 def painting_sha256(painting: Path) -> str:
@@ -172,19 +185,79 @@ def _grow_owners(seeds: np.ndarray, domain: np.ndarray) -> np.ndarray:
     return owner
 
 
-def part_fills(layers: list[dict[str, Any]], labels: np.ndarray) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, list[str]]]:
-    """Per part, See-through's colour (`rgb`) and where it has some (`mask`), from the layers
-    that belong to it; and which parts each layer was given to."""
+def _assign(layers: list[dict[str, Any]], labels: np.ndarray) -> tuple[list[np.ndarray], np.ndarray, dict[str, list[str]]]:
+    """Each layer's solid pixels; the index of the frontmost layer at each pixel (-1 for none);
+    and the parts each layer belongs to."""
     solid = [layer["rgba"][..., 3] >= SOLID for layer in layers]
-    taken = np.zeros(labels.shape, dtype=bool)
+    front = np.full(labels.shape, -1, dtype=np.int32)
     assigned: dict[str, list[str]] = {}
-    for layer, mask in zip(layers, solid):  # nearest first: a layer's visible pixels are those nothing nearer covers
-        visible = mask & ~taken
-        taken |= mask
+    for index, (layer, mask) in enumerate(zip(layers, solid)):  # nearest first: a layer's visible pixels are those nothing nearer covers
+        visible = mask & (front < 0)
+        front[visible] = index
         counts = {part: int((visible & (labels == PART_NAME_TO_ID[part])).sum()) for part in PART_NAMES}
         total = sum(counts.values())
         assigned[layer["name"]] = [part for part, n in counts.items()
                                    if total and n >= MIN_PIXELS and n >= SHARE * total]
+    return solid, front, assigned
+
+
+def _touching(pieces: np.ndarray, anchor: np.ndarray) -> np.ndarray:
+    """The 8-connected pieces of `pieces` that touch `anchor` (grown from it ring by ring)."""
+    ys, xs = np.nonzero(pieces)
+    y0, y1, x0, x1 = max(ys.min() - 1, 0), ys.max() + 2, max(xs.min() - 1, 0), xs.max() + 2
+    box, near = pieces[y0:y1, x0:x1], anchor[y0:y1, x0:x1]
+    kept = box & _dilate3(near)
+    while True:
+        grown = box & _dilate3(kept)
+        if (grown == kept).all():
+            break
+        kept = grown
+    out = np.zeros_like(pieces)
+    out[y0:y1, x0:x1] = kept
+    return out
+
+
+def body_garments(layers: list[dict[str, Any]], labels: np.ndarray,
+                  joints: dict[str, Any]) -> tuple[np.ndarray, dict[str, dict[str, int]]]:
+    """`labels` with body clothing cut into a limb given back to the body; and what moved
+    ({limb: {layer: pixels}}).
+
+    A limb's pixels move when their frontmost layer belongs to the body alone, that layer
+    shows on at most `WORN_BY_LIMB` of the limb, and the piece they form touches the body's
+    pixels of that layer and lies within `ALONG_BODY` arm lengths of them: cloth that goes on
+    from the body's, so it stays with the body."""
+    from .segment import _arm_length, _grown
+
+    _, front, assigned = _assign(layers, labels)
+    body = labels == PART_NAME_TO_ID["body_legs"]
+    reach = ALONG_BODY * _arm_length(joints, labels.shape[0])
+    out = labels.copy()
+    moved: dict[str, dict[str, int]] = {}
+    for part in LIMBS:
+        limb = labels == PART_NAME_TO_ID[part]
+        if not limb.any():
+            continue
+        for index, layer in enumerate(layers):
+            if assigned[layer["name"]] != ["body_legs"]:
+                continue
+            worn = limb & (front == index)
+            if not worn.any() or worn.sum() > WORN_BY_LIMB * limb.sum():
+                continue
+            body_cloth = body & (front == index)
+            far = worn & ~_grown(body_cloth, reach)
+            if far.any():
+                worn &= ~_touching(worn, far)
+            cloth = _touching(worn, body_cloth) if worn.any() else worn
+            if cloth.any():
+                out[cloth] = PART_NAME_TO_ID["body_legs"]
+                moved.setdefault(part, {})[layer["name"]] = int(cloth.sum())
+    return out, moved
+
+
+def part_fills(layers: list[dict[str, Any]], labels: np.ndarray) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, list[str]]]:
+    """Per part, See-through's colour (`rgb`) and where it has some (`mask`), from the layers
+    that belong to it; and which parts each layer was given to."""
+    solid, _, assigned = _assign(layers, labels)
 
     h, w = labels.shape
     fills: dict[str, dict[str, np.ndarray]] = {

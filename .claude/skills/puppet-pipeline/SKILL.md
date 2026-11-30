@@ -56,6 +56,9 @@ cut, across a limb lying over it, and along its own bone. Pixels in front of a
 part go in its own texture. Pixels behind it go in an underlay,
 `parts/<part>__under.png`: a node on the part's pivot that draws just behind
 what covers it, so the far arm swinging away shows torso, not background.
+A smeared underlay is kept within 0.3 arm lengths of its part's hinge
+(`UNDERLAY_HINGE_REACH`); farther down it only showed as a wedge swung out
+past the body's outline.
 Smear passes in a quick swing. Where a move reveals a large area for long,
 regenerate with the limb clear (PS08), or fill from See-through.
 
@@ -71,7 +74,13 @@ mislabelled layer, such as an armoured leg tagged `handwear`, still lands on
 the right part. A part with layers fills exactly what they paint under other
 parts, plus a thin smeared seam past its cut: real shoulders, not wedges. A
 part with no layer keeps the smear (`backfill.smeared` names them; a robe's
-sleeves often come back inside `topwear`). `puppet-studio backfill
+sleeves often come back inside `topwear`). The layers also give the body
+its clothing back: a tabard edge or shirt that the joint cut put in an arm
+(frontmost layer the body's alone, covering under half of the limb, lying
+within 0.4 arm lengths of the body's own pixels of it) is built as body, so
+it no longer swings with the arm. A sleeve's fringe that hangs on out along
+the arm stays with it. `audit.json` `backfill.body_garments` lists what moved;
+`part_labels.png` is left as cut. `puppet-studio backfill
 <char> smear` switches back. The choice is kept in `generation.json` fixes.
 Layers made from another `source.png` are refused, so run `seethrough` again
 after a new pick.
