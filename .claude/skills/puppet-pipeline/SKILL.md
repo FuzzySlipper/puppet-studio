@@ -46,6 +46,17 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
    (their `tales-export.json`: same frame height; world height in cells for how
    tall the body should stand beside them), then `scripts/playtest-clip.sh`.
 
+Art not made from a template (hand-drawn, imported, painted in a scene) starts
+with `init <char-dir> --source <png> --pose <pose.json> --measure`. A flat
+background colour is keyed off. A busy one needs `--cutout alphaanything
+--describe "the whole figure, with what it holds" --comfy HOST:PORT`, on a host
+with the AlphaAnything nodes (den-m5; wrap it in `art-tools usage run`).
+AlphaAnything redraws the figure as RGBA, and only its alpha is used, on the
+painting's own pixels. Compare `cutout/alphaanything.png` with
+`source_rgba.png`: a redrawn figure that drifted cuts in the wrong place.
+`--cutout-model klein` (the default, under a minute) or `qwen` (about 6 min;
+a second opinion on a hard figure).
+
 ## What hides behind a part
 
 A painting shows nothing of a part where another part covers it. Every build

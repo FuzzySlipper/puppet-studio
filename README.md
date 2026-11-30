@@ -54,6 +54,11 @@ cargo build --release -p puppet-studio-cli
 # 4. Or initialize, build, audit, or bake from your own pose-locked art. --measure replaces the
 #    template pose with joints and a weapon grip measured on the painting.
 ./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json --measure
+#    Art on a busy background (not a flat colour): cut the figure out with AlphaAnything on a
+#    ComfyUI host that has it (den-m5). Only its alpha is used, on the painting's own pixels;
+#    the generated layer and its settings are kept in cutout/ to compare against.
+./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json --measure \
+  --cutout alphaanything --describe "the knight, his whole body from helmet to boots" --comfy 192.168.1.24:8188
 ./bin/puppet-studio measure my-workspace/hero        # re-measure an existing rig
 ./bin/puppet-studio build my-workspace/hero --bake --frames
 ./bin/puppet-studio heal my-workspace/hero
@@ -86,7 +91,7 @@ Each character folder is self-contained and decoupled from any host game engine:
 ├── mannequin.png              # The template mannequin in this character's colours (the img2img start)
 ├── candidates/                # Generated paintings and weapons (score.json ranks them by the rig audits)
 ├── source.png                 # Original pose-locked character art (the picked candidate)
-├── source_rgba.png            # Border-flood-fill chroma-keyed RGBA art
+├── source_rgba.png            # The figure cut out: border-flood-fill chroma key, or AlphaAnything alpha (cutout/)
 ├── pose.json                  # Skeleton joints (measured by `measure`) and the weapon grip
 ├── pose.template.json         # The template pose `measure` started from
 ├── measurement.json           # RTMW keypoints, per-joint drift from the template, grip

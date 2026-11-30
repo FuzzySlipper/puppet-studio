@@ -33,6 +33,15 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--archetype", default="melee", choices=["melee", "caster"])
     p_init.add_argument("--auto-heal", action="store_true", help="Automatically heal orphan pixel islands")
     p_init.add_argument("--measure", action="store_true", help="Measure joints and weapon grip on the painting (RTMW) before cutting parts")
+    p_init.add_argument("--cutout", choices=["key", "alphaanything"], default="key",
+                        help="key: remove a flat background colour (template art is on green); alphaanything: cut the "
+                             "described figure out of a busy background on ComfyUI, keeping the painting's pixels (kept in cutout/)")
+    p_init.add_argument("--describe", help="With --cutout alphaanything: the whole figure to keep, e.g. 'the armoured knight, "
+                                           "including his sword, cape and both feet'")
+    p_init.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="With --cutout alphaanything: HOST:PORT of a ComfyUI with the AlphaAnything nodes (den-m5)")
+    p_init.add_argument("--cutout-model", choices=["klein", "qwen"], default="klein",
+                        help="klein (FLUX.2 Klein 9B, ~45 s) or qwen (Qwen-Image-Edit 2511, ~6 min; a second opinion)")
+    p_init.add_argument("--cutout-seed", type=int, default=42)
 
     sub.add_parser("setup-measure", help="Create the pinned CPU venv `measure` runs RTMW in")
 
@@ -148,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
+        cutout = None
+        if args.cutout == "alphaanything":
+            if not args.describe or not args.comfy:
+                parser.error("--cutout alphaanything needs --describe and --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+            cutout = {"host": args.comfy, "describe": args.describe, "model": args.cutout_model, "seed": args.cutout_seed}
         rep = init_character(
             args.char_dir,
             args.source,
@@ -156,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             archetype=args.archetype,
             auto_heal=args.auto_heal,
             measure=args.measure,
+            cutout=cutout,
         )
         print(json.dumps(rep, indent=2))
         return 0

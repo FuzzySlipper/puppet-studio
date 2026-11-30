@@ -101,18 +101,26 @@ def init_character(
     template: str | None = None,
     pivot_overrides: dict[str, list[float]] | None = None,
     backfill: str | None = None,
+    cutout: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Initialize a new character directory from a pose-locked art PNG + pose JSON.
 
     With `measure`, the template pose is replaced by joints and a weapon grip
     measured on the painting (see `measure.py`) before the parts are cut.
+    The figure is keyed off a flat background, or with `cutout` ({"host", "describe",
+    "model", "seed"}) cut out of a busy one by AlphaAnything (see `alphacut.py`).
     """
     char_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_png, char_dir / "source.png")
     shutil.copy2(pose_json_path, char_dir / "pose.json")
 
     pose = load_pose(char_dir)
-    rgba = key_green_pockets(border_chroma_key(Image.open(char_dir / "source.png")))
+    if cutout:
+        from .alphacut import cut_out
+
+        rgba = cut_out(char_dir, cutout["host"], cutout["describe"], cutout.get("model", "klein"), cutout.get("seed", 42))
+    else:
+        rgba = key_green_pockets(border_chroma_key(Image.open(char_dir / "source.png")))
     rgba.save(char_dir / "source_rgba.png")
 
     if template or pivot_overrides:
