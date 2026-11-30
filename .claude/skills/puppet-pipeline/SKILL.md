@@ -46,12 +46,28 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
    (their `tales-export.json`: same frame height; world height in cells for how
    tall the body should stand beside them), then `scripts/playtest-clip.sh`.
 
+## What hides behind a part
+
+A painting shows nothing of a part where another part covers it. Every build
+**backfills** those pixels by smearing the part's own edge colours inward
+(`segment.backfill_parts`), drawn only where something hides them at rest, so
+the rest pose stays exactly as painted. A part continues a short way past its
+cut, across a limb lying over it, and along its own bone. Pixels in front of a
+part go in its own texture. Pixels behind it go in an underlay,
+`parts/<part>__under.png`: a node on the part's pivot that draws just behind
+what covers it, so the far arm swinging away shows torso, not background.
+Smear passes in a quick swing. Where a move reveals a large area for long,
+regenerate with the limb clear (PS08). To try generated hidden content, use
+See-through: ComfyUI nodes on the GPU lab and Strix Halos, run with
+asset-pipeline's `tools/seethrough-comfy/decompose.py`. It isn't wired into
+puppet-studio yet.
+
 ## Fix by recorded decision, never by hand-tuning
 
 | Warning | Means | Fix |
 | --- | --- | --- |
 | PS07_GRIP_UNMEASURED | weapon pivot at a guess | `measure <char-dir>` (own art) or `pick` (generated) |
-| PS08_LIMB_CONTACT | limb lies along the body: unpainted body shows when it moves | repick a cleaner candidate, or regenerate (arms-clear template, close sleeves) |
+| PS08_LIMB_CONTACT | limb lies along the body: the body behind it was never painted, and only backfill's smear shows when it moves | repick a cleaner candidate, or regenerate (arms-clear template, close sleeves) |
 | PS09_LIMB_BLEED | limb pixels far from the bone (wing, cape, sleeve) swing with it | template `body_zones` for that body shape; or brush them to body_legs in `serve` |
 | PS10_GRIP | pivot off the painted fist, or the weapon is hollow at its grip | re-measure; check the weapon kind's grip in templates/weapons.json |
 | PS11_JOINT_UNMEASURED | RTMW unsure (score < 3) of a structural joint | look at the sheet, then `pick ... --pivot JOINT=X,Y` (recorded in generation.json fixes) |

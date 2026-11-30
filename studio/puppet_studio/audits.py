@@ -125,7 +125,8 @@ def run_audits(char_dir: Path) -> dict[str, Any]:
             highlights[f"contact:{part}"] = touching
             warnings.append(
                 f"PS08_LIMB_CONTACT: {part} lies along the body for {contact} px ({ratio:.1f}x its length; limit "
-                f"{CONTACT_RATIO}) at {_box(touching)}, so moving it shows body that was never painted. Fix: brush the "
+                f"{CONTACT_RATIO}) at {_box(touching)}, so moving it shows body that was never painted (backfill smears colour "
+                f"there, which passes in a quick swing, not a long reveal). Fix: brush the "
                 f"pixels that belong to the body (cloth, fringe) to body_legs in `puppet-studio serve`, or regenerate with "
                 f"the limb clear of the body."
             )
