@@ -23,6 +23,7 @@ Dual-licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`, 
    - **Orphan pixel-island detector & auto-healer** (catches disconnected segmentation slivers like knuckles accidentally assigned to `body_legs`).
    - **High-Leverage Monkey+Agent Web UI (`puppet-studio serve <workspace>`)** — embeddable in iframes (e.g. Rusty Tales Workbench in `rusty-goldbox`):
      - **Triage Wall**: Side-by-side looping animations at selectable target in-game scale (`144px` / `224px` / `360px`) with live audit pills.
+       Wardrobes get one card each, with outfit and head pickers over the previews `wardrobe looks` bakes. The stage background is pickable (a loud colour for a moment shows stray or missing pixels; `B` flips back), and the inspector zooms with the wheel (middle-drag pans).
      - **Part-Mask Brush (Direct Fix)**: Swipe over misplaced pixels directly on `part_labels.png` (with dashed orphan-island highlights) → rebuilds `.clm` + animation in seconds, zero prose roundtrip.
      - **Pivot & Grip Nudge (Direct Fix)**: Drag joint pins or tweak weapon grip offset/rotation/z-order directly into `character.json` → immediate rebuild.
      - **Spatial Flag-for-Agent Pins**: Scrub to any bad frame, drag a bounding box around the problem pixels, pick a tag (`re-segment`, `grip-offset`, `seam-gap`, `inpaint-underfill`, `motion-arc`, `regen-art`), and save structured `review-flags.json` + auto-cropped zoomed PNG evidence for any harness agent.

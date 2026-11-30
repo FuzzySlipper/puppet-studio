@@ -25,6 +25,7 @@ from .pipeline import (
     set_flag_resolved,
     update_character_controls,
 )
+from .wardrobe import WARDROBE_FILE, bake_look, bake_looks, load_wardrobe, looks
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 
@@ -148,12 +149,24 @@ def make_handler(workspace_dir: Path):
                 return
             cid, action = segs[0], segs[1]
             cdir = _safe_child(ws, cid)
-            if cdir is None or not (cdir / "character.json").exists():
+            is_wardrobe = cdir is not None and (cdir / WARDROBE_FILE).exists()
+            if cdir is None or not ((cdir / "character.json").exists() or is_wardrobe):
                 self._send_json({"error": f"unknown character '{cid}'"}, 404)
+                return
+            if is_wardrobe and action not in ("flag", "flag-resolve", "bake"):
+                base = load_wardrobe(cdir)["base"]
+                self._send_json({"error": f"'{cid}' is a wardrobe: '{action}' edits its base character ({base}), so open that one."}, 400)
                 return
 
             try:
-                if action == "mask-brush":
+                if is_wardrobe and action == "bake":
+                    # One look ({"outfit", "head"}) or, without one, every look (missing: only those not baked yet).
+                    if body.get("look"):
+                        look = {"outfit": str(body["look"]["outfit"]), "head": str(body["look"]["head"])}
+                        self._send_json({"ok": True, "bake": bake_look(cdir, look)})
+                    else:
+                        self._send_json({"ok": True, "bake": bake_looks(cdir, missing_only=bool(body.get("missing", False)))})
+                elif action == "mask-brush":
                     audit = apply_mask_brush_edit(
                         cdir,
                         target_part=str(body["part"]),
@@ -175,6 +188,9 @@ def make_handler(workspace_dir: Path):
                     )
                     self._send_json({"ok": True, "audit": audit})
                 elif action == "flag":
+                    if is_wardrobe and body.get("look") not in looks(load_wardrobe(cdir)):
+                        self._send_json({"error": f"a flag on wardrobe '{cid}' names one of its looks: {{\"outfit\", \"head\"}}."}, 400)
+                        return
                     flag = add_review_flag(cdir, body)
                     self._send_json({"ok": True, "flag": flag})
                 elif action == "flag-resolve":

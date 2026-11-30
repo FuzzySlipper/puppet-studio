@@ -19,6 +19,15 @@
         <button data-scale="224" class="active">224px</button>
         <button data-scale="360">360px</button>
       </div>
+      <div class="bg-pick" id="bg-pick" title="Stage background. A loud colour for a moment shows stray or missing pixels; B flips between the default and the last one you picked.">
+        <span class="muted small">Background</span>
+        <button data-bg="#22262e" title="Slate (default)"></button>
+        <button data-bg="#000000" title="Black"></button>
+        <button data-bg="#ffffff" title="White"></button>
+        <button data-bg="#ff00ff" title="Magenta"></button>
+        <button data-bg="#00ff00" title="Neon green"></button>
+        <input type="color" id="bg-custom" title="Any colour" />
+      </div>
       <button id="btn-play-all" class="btn">Pause</button>
       <button id="btn-reload" class="btn">Refresh</button>
       <button id="btn-back-wall" class="btn primary hidden">← Triage Wall</button>
@@ -42,6 +51,7 @@
         <div class="stage-title">
           <h2 id="insp-name">Character</h2>
           <span id="insp-badges" class="badges"></span>
+          <span id="insp-look"></span>
         </div>
         <div class="seg" id="stage-mode">
           <button data-mode="anim" class="active">Live Anim / Flag Box</button>
@@ -53,8 +63,15 @@
       </div>
 
       <div class="canvas-wrap">
-        <canvas id="main-canvas" width="512" height="512"></canvas>
+        <div id="canvas-scroll" class="canvas-scroll">
+          <canvas id="main-canvas" width="512" height="512"></canvas>
+        </div>
         <div id="canvas-hint" class="canvas-hint"></div>
+        <div class="zoom-ctl" title="Scroll to zoom about the cursor; middle-drag to pan">
+          <button id="btn-zoom-fit" class="btn small">Fit</button>
+          <button id="btn-zoom-1" class="btn small">1:1</button>
+          <span id="zoom-label" class="mono small">Fit</span>
+        </div>
       </div>
 
       <div id="scrubber-bar" class="scrubber-bar">

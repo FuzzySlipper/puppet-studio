@@ -400,6 +400,8 @@ def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
     parts_dir = build_dir / "parts"
     if parts_dir.exists():
         shutil.rmtree(parts_dir)
+    # Previews of the old rig would show what it no longer is.
+    shutil.rmtree(wardrobe_dir / "baked" / "looks", ignore_errors=True)
     base_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir)
     spec = build_puppet_spec(base_dir, char_cfg, pose, base_meta)
     spec["name"] = wardrobe_dir.name
@@ -444,15 +446,16 @@ def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
 
 
 def bake_wardrobe(wardrobe_dir: Path, wear: dict[str, str], animation: str, scale: float | None = None,
-                  save_frames: bool = True) -> dict[str, Any]:
-    """Bake one clip of one combination into `baked/<animation>/`, the layout `bake` gives a character."""
+                  save_frames: bool = True, out_dir: Path | None = None) -> dict[str, Any]:
+    """Bake one clip of one combination into `baked/<animation>/` (the layout `bake` gives a
+    character), or into `out_dir`."""
     cfg = load_wardrobe(wardrobe_dir)
     values = resolve_wear(cfg, wear)
     clm_path = wardrobe_dir / "build" / "wardrobe.clm"
     if not clm_path.exists():
         build_wardrobe(wardrobe_dir)
     char_cfg = load_character_config(_base_dir(wardrobe_dir, cfg))
-    out_dir = wardrobe_dir / "baked" / animation
+    out_dir = out_dir or wardrobe_dir / "baked" / animation
     if out_dir.exists():
         shutil.rmtree(out_dir)
     use_scale = float(scale if scale is not None else char_cfg.get("bake_scale", 384.0 / 840.0))
@@ -466,3 +469,52 @@ def bake_wardrobe(wardrobe_dir: Path, wear: dict[str, str], animation: str, scal
     summary = json.loads(out)
     summary["wear"] = wear
     return summary
+
+
+# --- Looks: what the Triage Wall shows ----------------------------------------------------------
+
+LOOK_CLIP = "combat_reel"
+
+
+def looks(cfg: dict[str, Any]) -> list[dict[str, str]]:
+    """Every combination a host can dress the rig in: each outfit (and none) with each head (and the base's)."""
+    named = choices(cfg)
+    return [{"outfit": outfit, "head": head} for outfit in named["outfit"] for head in named["head"]]
+
+
+def look_dir(wardrobe_dir: Path, look: dict[str, str]) -> Path:
+    """Where a look's `combat_reel` preview is baked: `baked/looks/<outfit>/<head>/` (sheet, frames, bake.json)."""
+    return wardrobe_dir / "baked" / "looks" / look["outfit"] / look["head"]
+
+
+def bake_look(wardrobe_dir: Path, look: dict[str, str]) -> dict[str, Any]:
+    """Bake one look's preview, recording the bake's folds and viewport clips in its `bake.json`."""
+    out_dir = look_dir(wardrobe_dir, look)
+    summary = bake_wardrobe(wardrobe_dir, dict(look), LOOK_CLIP, save_frames=True, out_dir=out_dir)
+    record = {"look": look, "frames": summary.get("frames"), "folds": summary.get("folds", 0), "outside": summary.get("outside", [])}
+    (out_dir / "bake.json").write_text(json.dumps(record, indent=2) + "\n")
+    return record
+
+
+def bake_looks(wardrobe_dir: Path, missing_only: bool = False) -> dict[str, Any]:
+    """Bake every look's preview, or with `missing_only` only the looks without one."""
+    cfg = load_wardrobe(wardrobe_dir)
+    baked, kept = [], []
+    for look in looks(cfg):
+        if missing_only and (look_dir(wardrobe_dir, look) / "bake.json").exists():
+            kept.append(look)
+            continue
+        baked.append(bake_look(wardrobe_dir, look))
+    return {"status": "ok", "baked": baked, "kept": len(kept)}
+
+
+def read_looks(wardrobe_dir: Path, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each look with its baked preview's frame count, folds and clips (0 frames: not baked yet)."""
+    out = []
+    for look in looks(cfg):
+        record_path = look_dir(wardrobe_dir, look) / "bake.json"
+        record = json.loads(record_path.read_text()) if record_path.exists() else {}
+        frames_dir = look_dir(wardrobe_dir, look) / "frames"
+        frame_count = len(list(frames_dir.glob("f_*.png"))) if frames_dir.exists() else 0
+        out.append({**look, "frame_count": frame_count, "folds": record.get("folds", 0), "outside": record.get("outside", [])})
+    return out

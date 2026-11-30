@@ -122,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     w_bake.add_argument("--wear", action="append", default=[], metavar="PARAM=CHOICE", help="e.g. outfit=plate, head=braided (repeatable)")
     w_bake.add_argument("--scale", type=float, default=None)
     w_bake.add_argument("--frames", action="store_true")
+    w_looks = wsub.add_parser("looks", help="Bake the combat_reel preview of every outfit and head into baked/looks/<outfit>/<head>/ (the Triage Wall's)")
+    w_looks.add_argument("wardrobe_dir", type=Path)
+    w_looks.add_argument("--missing", action="store_true", help="Only the looks without a preview")
 
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
@@ -271,6 +274,8 @@ def main(argv: list[str] | None = None) -> int:
                     rep = wardrobe.paint_head(args.wardrobe_dir, args.id, args.describe, args.seed, args.comfy)
             elif args.wardrobe_cmd == "build":
                 rep = wardrobe.build_wardrobe(args.wardrobe_dir)
+            elif args.wardrobe_cmd == "looks":
+                rep = wardrobe.bake_looks(args.wardrobe_dir, missing_only=args.missing)
             else:
                 wear = dict(item.split("=", 1) for item in args.wear)
                 rep = wardrobe.bake_wardrobe(args.wardrobe_dir, wear, args.animation, scale=args.scale, save_frames=args.frames)

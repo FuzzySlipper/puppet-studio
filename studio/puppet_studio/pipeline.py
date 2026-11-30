@@ -451,7 +451,9 @@ def add_review_flag(char_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
     bbox = payload.get("bbox_px")  # [x0, y0, x1, y1] in frame pixels
     crop_rel = None
 
-    frame_png = char_dir / "baked" / anim / "frames" / f"f_{frame:04d}.png"
+    look = payload.get("look")  # a wardrobe's {"outfit", "head"}: its frames are that look's preview
+    frames_dir = char_dir / "baked" / "looks" / look["outfit"] / look["head"] / "frames" if look else char_dir / "baked" / anim / "frames"
+    frame_png = frames_dir / f"f_{frame:04d}.png"
     if frame_png.exists() and bbox and len(bbox) == 4:
         im = Image.open(frame_png).convert("RGBA")
         # Composite onto dark slate so zoomed crop is immediately legible to agents/humans.
@@ -473,6 +475,7 @@ def add_review_flag(char_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "id": fid,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "animation": anim,
+        "look": look,
         "frame": frame,
         "tag": str(payload.get("tag", "re-segment")),
         "part": payload.get("part"),
@@ -523,7 +526,12 @@ def list_workspace_characters(workspace_dir: Path) -> list[dict[str, Any]]:
     chars = []
     if not workspace_dir.exists():
         return chars
+    from .wardrobe import WARDROBE_FILE
+
     for sub in sorted(workspace_dir.iterdir()):
+        if sub.is_dir() and (sub / WARDROBE_FILE).exists():
+            chars.append(_wardrobe_entry(sub))
+            continue
         if not sub.is_dir() or not (sub / "character.json").exists():
             continue
         cfg = load_character_config(sub)
@@ -535,6 +543,7 @@ def list_workspace_characters(workspace_dir: Path) -> list[dict[str, Any]]:
         chars.append(
             {
                 "id": sub.name,
+                "kind": "character",
                 "name": cfg.get("name", sub.name),
                 "archetype": cfg.get("archetype", "melee"),
                 "fps": cfg.get("fps", 12),
@@ -547,3 +556,27 @@ def list_workspace_characters(workspace_dir: Path) -> list[dict[str, Any]]:
             }
         )
     return chars
+
+
+def _wardrobe_entry(wardrobe_dir: Path) -> dict[str, Any]:
+    """A wardrobe on the Triage Wall: its looks' previews, and its base character's rig settings."""
+    from .wardrobe import load_wardrobe, read_looks
+
+    cfg = load_wardrobe(wardrobe_dir)
+    base_dir = (wardrobe_dir / cfg["base"]).resolve()
+    base_cfg = load_character_config(base_dir) if (base_dir / "character.json").exists() else {}
+    return {
+        "id": wardrobe_dir.name,
+        "kind": "wardrobe",
+        "name": wardrobe_dir.name,
+        "archetype": f"wardrobe of {base_dir.name}",
+        "base": base_dir.name,
+        "fps": base_cfg.get("fps", 12),
+        "frame_count": 0,
+        "config": base_cfg,
+        "pose": {},
+        "audit": {},
+        "flags": load_flags(wardrobe_dir),
+        "parts": PART_NAMES,
+        "looks": read_looks(wardrobe_dir, cfg),
+    }

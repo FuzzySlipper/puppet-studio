@@ -1,5 +1,12 @@
 /* Puppet Studio — Monkey+Agent Hybrid Review & Direct-Fix UI */
 (() => {
+  const DEFAULT_BG = "#22262e";
+  const BG_KEY = "puppet-studio.stage-bg";
+  const LOUD_BG_KEY = "puppet-studio.loud-bg";
+  const ZOOM_MIN = 0.25;
+  const ZOOM_MAX = 16;
+  const WARDROBE_MODES = ["anim", "sheet"];
+
   const state = {
     workspace: null,
     characters: [],
@@ -25,9 +32,123 @@
     overlayImg: null,
     inspectImg: null,
     sheetImg: null,
+    looks: {}, // wardrobe id -> the {outfit, head} it shows
+    zoom: null, // inspector zoom (canvas pixels per frame pixel); null fits the stage
+    bg: DEFAULT_BG,
+    loudBg: "#00ff00", // what B flips to from the default
   };
 
   const $ = (id) => document.getElementById(id);
+
+  // --- Wardrobes: one card per wardrobe, showing the look its pickers name -------------------
+
+  function isWardrobe(c) {
+    return c.kind === "wardrobe";
+  }
+
+  function currentLook(c) {
+    if (!isWardrobe(c)) return null;
+    const known = state.looks[c.id];
+    if (known && c.looks.some((l) => sameLook(l, known))) return known;
+    // Start on the first outfit with the base's head, so the card shows a dressed figure.
+    const first = c.looks.find((l) => l.outfit !== "none" && l.head === "base") || c.looks[0];
+    state.looks[c.id] = { outfit: first.outfit, head: first.head };
+    return state.looks[c.id];
+  }
+
+  function sameLook(a, b) {
+    return !!a && !!b && a.outfit === b.outfit && a.head === b.head;
+  }
+
+  function lookInfo(c) {
+    const look = currentLook(c);
+    return c.looks.find((l) => sameLook(l, look));
+  }
+
+  /** The folder holding the preview the wall and inspector show: a character's combat_reel, a wardrobe look's bake. */
+  function previewBase(c) {
+    if (!isWardrobe(c)) return `/media/${c.id}/baked/combat_reel`;
+    const look = currentLook(c);
+    return `/media/${c.id}/baked/looks/${encodeURIComponent(look.outfit)}/${encodeURIComponent(look.head)}`;
+  }
+
+  function framesKey(c) {
+    if (!isWardrobe(c)) return c.id;
+    const look = currentLook(c);
+    return `${c.id}@${look.outfit}/${look.head}`;
+  }
+
+  function frameCount(c) {
+    return isWardrobe(c) ? (lookInfo(c) || {}).frame_count || 0 : c.frame_count || 0;
+  }
+
+  function lookPickerHtml(c) {
+    const look = currentLook(c);
+    const options = (kind, selected) =>
+      [...new Set(c.looks.map((l) => l[kind]))]
+        .map((v) => `<option value="${v}"${v === selected ? " selected" : ""}>${v}</option>`)
+        .join("");
+    return `
+      <div class="look-picker" data-look="${c.id}">
+        <label>outfit <select data-look-kind="outfit">${options("outfit", look.outfit)}</select></label>
+        <label>head <select data-look-kind="head">${options("head", look.head)}</select></label>
+      </div>`;
+  }
+
+  function wireLookPickers(root) {
+    root.querySelectorAll("[data-look]").forEach((row) => {
+      row.querySelectorAll("select").forEach((sel) => {
+        sel.onchange = () => setLook(row.dataset.look, sel.dataset.lookKind, sel.value);
+      });
+    });
+  }
+
+  /** Shows another look, baking its preview first when it has none. */
+  async function setLook(id, kind, value) {
+    const c = state.characters.find((x) => x.id === id);
+    if (!c) return;
+    state.looks[id] = Object.assign({}, currentLook(c), { [kind]: value });
+    const info = lookInfo(c);
+    if (!info.frame_count) {
+      const look = state.looks[id];
+      showToast(`Baking ${id}: ${look.outfit} / ${look.head}…`);
+      document.querySelectorAll(`[data-look="${id}"] select`).forEach((el) => (el.disabled = true));
+      try {
+        const res = await apiPost(`/api/characters/${id}/bake`, { look });
+        Object.assign(info, { frame_count: res.bake.frames, folds: res.bake.folds, outside: res.bake.outside });
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    }
+    if (!state.framesCache.has(framesKey(c))) await loadCharacterFrames(c);
+    if (state.selectedId === id) await openCharacter(id, true);
+    else renderWall();
+  }
+
+  // --- Stage background: a loud colour for a moment shows stray or missing pixels -------------
+
+  function readStoredBg() {
+    try {
+      return { bg: localStorage.getItem(BG_KEY), loud: localStorage.getItem(LOUD_BG_KEY) };
+    } catch {
+      return {};
+    }
+  }
+
+  function setBackground(color) {
+    state.bg = color;
+    if (color !== DEFAULT_BG) state.loudBg = color;
+    try {
+      localStorage.setItem(BG_KEY, color);
+      localStorage.setItem(LOUD_BG_KEY, state.loudBg);
+    } catch {
+      // Storage can be refused (a sandboxed frame): the colour still applies to this page.
+    }
+    document.documentElement.style.setProperty("--stage-bg", color);
+    $("bg-custom").value = color;
+    $("bg-pick").querySelectorAll("[data-bg]").forEach((b) => b.classList.toggle("active", b.dataset.bg === color));
+    if (state.selectedId) drawInspectorCanvas();
+  }
 
   function phaseLabel(i) {
     if (i < 18) return "IDLE";
@@ -75,17 +196,16 @@
   }
 
   async function loadCharacterFrames(char) {
-    const n = char.frame_count || 0;
+    const n = frameCount(char);
+    const base = previewBase(char);
     const arr = new Array(n);
     await Promise.all(
       Array.from({ length: n }, async (_, i) => {
         const pad = String(i).padStart(4, "0");
-        arr[i] = await loadImage(
-          `/media/${char.id}/baked/combat_reel/frames/f_${pad}.png?t=${state.cacheBust}`
-        );
+        arr[i] = await loadImage(`${base}/frames/f_${pad}.png?t=${state.cacheBust}`);
       })
     );
-    state.framesCache.set(char.id, arr);
+    state.framesCache.set(framesKey(char), arr);
   }
 
   function badgeHtml(audit) {
@@ -102,6 +222,28 @@
     const fl = audit.open_flags || 0;
     if (fl > 0) out.push(`<span class="pill warn">${fl} flag${fl > 1 ? "s" : ""}</span>`);
     return out.join("");
+  }
+
+  function wardrobeBadgeHtml(c) {
+    const out = [`<span class="pill info">WARDROBE</span>`];
+    const missing = c.looks.filter((l) => !l.frame_count).length;
+    out.push(`<span class="pill ${missing ? "warn" : "ok"}">${c.looks.length - missing}/${c.looks.length} looks baked</span>`);
+    const info = lookInfo(c);
+    if (info && info.frame_count) {
+      if (info.folds) out.push(`<span class="pill err">${info.folds} fold${info.folds > 1 ? "s" : ""}</span>`);
+      else out.push(`<span class="pill ok">0 folds</span>`);
+      const clip = (info.outside || []).length;
+      if (clip > 0) out.push(`<span class="pill warn">${clip} clip</span>`);
+    } else {
+      out.push(`<span class="pill warn">look not baked</span>`);
+    }
+    const fl = (c.flags || []).filter((f) => !f.resolved).length;
+    if (fl > 0) out.push(`<span class="pill warn">${fl} flag${fl > 1 ? "s" : ""}</span>`);
+    return out.join("");
+  }
+
+  function badgesFor(c) {
+    return isWardrobe(c) ? wardrobeBadgeHtml(c) : badgeHtml(c.audit);
   }
 
   async function refreshWorkspace() {
@@ -122,18 +264,26 @@
   function renderWall() {
     const grid = $("wall-grid");
     grid.innerHTML = "";
-    let okN = 0, warnN = 0, errN = 0, orphanN = 0, flagN = 0;
+    let okN = 0, warnN = 0, errN = 0, orphanN = 0, flagN = 0, wardrobeN = 0;
     for (const c of state.characters) {
       const a = c.audit || {};
-      if (a.status === "ok") okN++;
-      else if (a.status === "error") errN++;
-      else warnN++;
-      orphanN += (a.orphan_islands || []).length;
-      flagN += a.open_flags || 0;
+      if (isWardrobe(c)) {
+        wardrobeN++;
+        flagN += (c.flags || []).filter((f) => !f.resolved).length;
+      } else {
+        if (a.status === "ok") okN++;
+        else if (a.status === "error") errN++;
+        else warnN++;
+        orphanN += (a.orphan_islands || []).length;
+        flagN += a.open_flags || 0;
+      }
 
       const card = document.createElement("div");
       card.className = "char-card";
-      const cw = Math.round((state.wallScale * 384) / 576);
+      // The card keeps the frame's own shape (a bake's frames are all one size).
+      const first = (state.framesCache.get(framesKey(c)) || []).find(Boolean);
+      const aspect = first ? first.naturalWidth / first.naturalHeight : 384 / 576;
+      const cw = Math.round(state.wallScale * aspect);
       const ch = state.wallScale;
       card.innerHTML = `
         <div class="char-card-head">
@@ -144,7 +294,8 @@
           <canvas id="wall-cv-${c.id}" width="${cw}" height="${ch}"></canvas>
         </div>
         <div class="char-card-foot">
-          <div class="badges">${badgeHtml(a)}</div>
+          ${isWardrobe(c) ? lookPickerHtml(c) : ""}
+          <div class="badges">${badgesFor(c)}</div>
           <div class="btn-row">
             <button class="btn primary small" data-open="${c.id}">Inspect / Fix</button>
             ${(a.orphan_islands || []).length > 0 ? `<button class="btn warn small" data-heal="${c.id}">Auto-Heal Orphans</button>` : ""}
@@ -159,7 +310,9 @@
       ${errN ? `<span class="pill err">${errN} error</span>` : ""}
       <span class="pill info">${orphanN} orphan islands</span>
       <span class="pill info">${flagN} open flags</span>
+      ${wardrobeN ? `<span class="pill info">${wardrobeN} wardrobe${wardrobeN > 1 ? "s" : ""}</span>` : ""}
     `;
+    wireLookPickers(grid);
     grid.querySelectorAll("[data-open]").forEach((el) => {
       el.addEventListener("click", () => openCharacter(el.dataset.open));
     });
@@ -194,8 +347,11 @@
 
     if (!keepMode) {
       state.mode = "anim";
-      syncModeButtons();
+      state.zoom = null;
     }
+    // A wardrobe's masks, pivots and mesh are its base character's: only its bakes are its own.
+    if (isWardrobe(c) && !WARDROBE_MODES.includes(state.mode)) state.mode = "anim";
+    syncModeButtons();
     state.pendingStrokes = [];
     state.flagBox = null;
     state.editedPivots = {};
@@ -204,15 +360,22 @@
     $("flag-box-readout").textContent = "No box drawn yet — drag on the animation frame.";
 
     $("insp-name").textContent = c.name;
-    $("insp-badges").innerHTML = badgeHtml(c.audit);
-    $("frame-slider").max = Math.max(0, (c.frame_count || 1) - 1);
+    $("insp-badges").innerHTML = badgesFor(c);
+    $("insp-look").innerHTML = isWardrobe(c) ? lookPickerHtml(c) : "";
+    wireLookPickers($("insp-look"));
+    $("frame-slider").max = Math.max(0, (frameCount(c) || 1) - 1);
+    for (const id of ["panel-mask", "panel-pivots"]) $(id).classList.toggle("hidden", isWardrobe(c));
+    $("stage-mode").querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("hidden", isWardrobe(c) && !WARDROBE_MODES.includes(b.dataset.mode));
+    });
 
-    // Load editing images
+    // Load editing images (a wardrobe has only its bakes)
+    const own = (rel) => (isWardrobe(c) ? Promise.resolve(null) : loadImage(`/media/${c.id}/${rel}?t=${state.cacheBust}`));
     const [srcIm, ovIm, insIm, shIm] = await Promise.all([
-      loadImage(`/media/${c.id}/source_rgba.png?t=${state.cacheBust}`),
-      loadImage(`/media/${c.id}/label_overlay.png?t=${state.cacheBust}`),
-      loadImage(`/media/${c.id}/build/inspect.png?t=${state.cacheBust}`),
-      loadImage(`/media/${c.id}/baked/combat_reel/sheet.png?t=${state.cacheBust}`),
+      own("source_rgba.png"),
+      own("label_overlay.png"),
+      own("build/inspect.png"),
+      loadImage(`${previewBase(c)}/sheet.png?t=${state.cacheBust}`),
     ]);
     state.sourceImg = srcIm;
     state.overlayImg = ovIm;
@@ -296,6 +459,7 @@
         ${f.crop ? `<img src="/media/${c.id}/${f.crop}?t=${state.cacheBust}" />` : ""}
         <div class="flag-meta">
           <div><strong>${f.id}</strong> <span class="pill warn">${f.tag}</span> <span class="mono small">f${f.frame}</span></div>
+          ${f.look ? `<div class="small muted">look: ${f.look.outfit} / ${f.look.head}</div>` : ""}
           ${f.part ? `<div class="small muted">part: ${f.part}</div>` : ""}
           ${f.note ? `<div class="small">${f.note}</div>` : ""}
           <button class="btn small" data-resolve="${f.id}" data-next="${!f.resolved}">${f.resolved ? "Reopen" : "Mark Resolved"}</button>
@@ -315,6 +479,16 @@
   }
 
   function renderAuditDetails(c) {
+    if (isWardrobe(c)) {
+      const info = lookInfo(c) || {};
+      const out = (info.outside || []).map((o) => `${o.node || o} `).join(", ") || "none";
+      $("audit-details").innerHTML = `
+        <div>Look: <strong>${info.outfit} / ${info.head}</strong> (${info.frame_count ? `${info.frame_count} frames` : "not baked"})</div>
+        <div>Mesh folds: <strong>${info.folds || 0}</strong> | Viewport clips: <strong>${out}</strong></div>
+        <div>Masks, pivots and grip are the base character's: open <strong>${c.base}</strong> to fix them.</div>
+      `;
+      return;
+    }
     const a = c.audit || {};
     const t = a.timings_s || {};
     const out = (a.viewport_outside || []).map((o) => `${o.node} (${o.frames.length}f)`).join(", ") || "none";
@@ -356,19 +530,20 @@
     const ctx = cv.getContext("2d");
 
     if (state.mode === "anim") {
-      const frames = state.framesCache.get(c.id) || [];
+      const frames = state.framesCache.get(framesKey(c)) || [];
       const im = frames[state.frameIdx % Math.max(1, frames.length)];
       if (im) {
         if (cv.width !== im.naturalWidth || cv.height !== im.naturalHeight) {
           cv.width = im.naturalWidth;
           cv.height = im.naturalHeight;
         }
-        ctx.fillStyle = "#22262e";
+        ctx.fillStyle = state.bg;
         ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.drawImage(im, 0, 0);
       }
-      // Draw existing open flags on this frame
+      // Draw existing open flags on this frame (a wardrobe's, on the look they were pinned on)
       for (const f of c.flags || []) {
+        if (isWardrobe(c) && !sameLook(f.look, currentLook(c))) continue;
         if (!f.resolved && f.frame === state.frameIdx && f.bbox_px) {
           const [x0, y0, x1, y1] = f.bbox_px;
           ctx.strokeStyle = "#f5b942";
@@ -396,7 +571,7 @@
           cv.width = baseIm.naturalWidth;
           cv.height = baseIm.naturalHeight;
         }
-        ctx.fillStyle = "#22262e";
+        ctx.fillStyle = state.bg;
         ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.drawImage(baseIm, 0, 0);
       }
@@ -451,10 +626,45 @@
     } else if (state.mode === "sheet" && state.sheetImg) {
       cv.width = state.sheetImg.naturalWidth;
       cv.height = state.sheetImg.naturalHeight;
-      ctx.fillStyle = "#181c22";
+      ctx.fillStyle = state.bg;
       ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.drawImage(state.sheetImg, 0, 0);
     }
+    applyZoom();
+  }
+
+  // --- Inspector zoom: the wheel zooms about the cursor, middle-drag pans ---------------------
+
+  function applyZoom() {
+    const cv = $("main-canvas");
+    if (state.zoom == null) {
+      cv.classList.remove("zoomed");
+      cv.style.width = "";
+      cv.style.height = "";
+    } else {
+      cv.classList.add("zoomed");
+      cv.style.width = `${cv.width * state.zoom}px`;
+      cv.style.height = `${cv.height * state.zoom}px`;
+    }
+    const shown = state.zoom ?? cv.getBoundingClientRect().width / Math.max(1, cv.width);
+    // Enlarged frames show their pixels as squares, so a stray pixel reads as one.
+    cv.classList.toggle("pixelated", shown > 1.01);
+    $("zoom-label").textContent = state.zoom == null ? `Fit · ${Math.round(shown * 100)}%` : `${Math.round(state.zoom * 100)}%`;
+  }
+
+  function zoomTo(next, clientX, clientY) {
+    const cv = $("main-canvas");
+    const box = $("canvas-scroll");
+    const before = cv.getBoundingClientRect();
+    const old = before.width / Math.max(1, cv.width);
+    // The frame pixel under the cursor stays under it.
+    const px = (clientX - before.left) / old;
+    const py = (clientY - before.top) / old;
+    state.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
+    applyZoom();
+    const after = cv.getBoundingClientRect();
+    box.scrollLeft += after.left + px * state.zoom - clientX;
+    box.scrollTop += after.top + py * state.zoom - clientY;
   }
 
   function canvasCoords(e) {
@@ -470,7 +680,7 @@
   const mainCv = $("main-canvas");
   mainCv.addEventListener("pointerdown", (e) => {
     const c = currentChar();
-    if (!c) return;
+    if (!c || e.button !== 0) return;
     const [x, y] = canvasCoords(e);
     if (state.mode === "mask") {
       state.isDrawing = true;
@@ -534,6 +744,65 @@
       drawInspectorCanvas();
     }
   });
+
+  const canvasScroll = $("canvas-scroll");
+  canvasScroll.addEventListener(
+    "wheel",
+    (e) => {
+      if (!state.selectedId) return;
+      e.preventDefault();
+      const cv = $("main-canvas");
+      const shown = cv.getBoundingClientRect().width / Math.max(1, cv.width);
+      const lines = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+      zoomTo(shown * Math.exp(-e.deltaY * lines * 0.0015), e.clientX, e.clientY);
+    },
+    { passive: false }
+  );
+  let pan = null;
+  canvasScroll.addEventListener("pointerdown", (e) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    pan = { x: e.clientX, y: e.clientY, left: canvasScroll.scrollLeft, top: canvasScroll.scrollTop };
+    canvasScroll.setPointerCapture(e.pointerId);
+    canvasScroll.classList.add("panning");
+  });
+  canvasScroll.addEventListener("pointermove", (e) => {
+    if (!pan) return;
+    canvasScroll.scrollLeft = pan.left - (e.clientX - pan.x);
+    canvasScroll.scrollTop = pan.top - (e.clientY - pan.y);
+  });
+  canvasScroll.addEventListener("pointerup", () => {
+    pan = null;
+    canvasScroll.classList.remove("panning");
+  });
+  $("btn-zoom-fit").onclick = () => {
+    state.zoom = null;
+    applyZoom();
+  };
+  $("btn-zoom-1").onclick = () => {
+    const r = canvasScroll.getBoundingClientRect();
+    zoomTo(1, r.left + r.width / 2, r.top + r.height / 2);
+  };
+
+  // Stage background
+  $("bg-pick").querySelectorAll("[data-bg]").forEach((b) => {
+    b.style.background = b.dataset.bg;
+    b.onclick = () => setBackground(b.dataset.bg);
+  });
+  $("bg-custom").oninput = (e) => setBackground(e.target.value);
+  window.addEventListener("keydown", (e) => {
+    const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName);
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "b" || e.key === "B") {
+      // Flip between the default and the last loud colour, for a quick look.
+      setBackground(state.bg === DEFAULT_BG ? state.loudBg : DEFAULT_BG);
+    }
+  });
+  {
+    const stored = readStoredBg();
+    if (stored.loud) state.loudBg = stored.loud;
+    setBackground(stored.bg || DEFAULT_BG);
+  }
 
   // Wire UI buttons
   $("btn-back-wall").onclick = () => {
@@ -668,6 +937,7 @@
     try {
       const res = await apiPost(`/api/characters/${c.id}/flag`, {
         animation: "combat_reel",
+        look: currentLook(c),
         frame: state.frameIdx,
         tag: $("flag-tag").value,
         part: $("flag-part").value || null,
@@ -691,7 +961,7 @@
       wallTick = (wallTick + 1) % 48;
       for (const c of state.characters) {
         const cv = document.getElementById(`wall-cv-${c.id}`);
-        const frames = state.framesCache.get(c.id);
+        const frames = state.framesCache.get(framesKey(c));
         if (!cv || !frames || !frames.length) continue;
         const im = frames[wallTick % frames.length];
         if (!im) continue;

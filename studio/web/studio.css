@@ -9,6 +9,7 @@
   --warn: #f5b942;
   --err: #ff6b6b;
   --ok: #5be39d;
+  --stage-bg: #22262e; /* the preview background; the page sets the one picked */
 }
 * { box-sizing: border-box; }
 body {
@@ -95,7 +96,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   border-bottom: 1px solid var(--border);
 }
 .char-card-stage {
-  background: #22262e;
+  background: var(--stage-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -149,17 +150,48 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .stage-title h2 { margin: 0; font-size: 16px; }
 .canvas-wrap {
   flex: 1;
-  background: #22262e;
+  background: var(--stage-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   position: relative;
   min-height: 480px;
+  max-height: 76vh;
   overflow: hidden;
 }
-#main-canvas { max-width: 100%; max-height: 70vh; cursor: crosshair; }
+/* Scrolls when zoomed in; margin:auto centres the canvas without clipping its top or left. */
+.canvas-scroll { position: absolute; inset: 0; overflow: auto; display: flex; }
+.canvas-scroll.panning { cursor: grabbing; }
+#main-canvas { margin: auto; flex-shrink: 0; max-width: 100%; max-height: 100%; cursor: crosshair; }
+#main-canvas.zoomed { max-width: none; max-height: none; }
+#main-canvas.pixelated { image-rendering: pixelated; }
+.zoom-ctl {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(15, 18, 24, 0.85);
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: #cdd8ec;
+}
+
+.bg-pick { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; }
+.bg-pick button {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  padding: 0;
+  cursor: pointer;
+}
+.bg-pick button.active { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bg-pick input[type="color"] { width: 26px; height: 20px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; cursor: pointer; }
+
+.look-picker { display: flex; gap: 8px; flex-wrap: wrap; }
+.look-picker label { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; }
+.look-picker select { width: auto; padding: 3px 6px; }
 .canvas-hint {
   position: absolute;
   bottom: 8px;

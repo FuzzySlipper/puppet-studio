@@ -79,7 +79,12 @@ bin/puppet-studio wardrobe outfit W_M W_F --id plate --describe "..." --comfy HO
 bin/puppet-studio wardrobe head W_M --id braided --describe "..." --comfy HOST:PORT
 bin/puppet-studio wardrobe build W_M                                  # cut layers, compile build/wardrobe.clm (no GPU)
 bin/puppet-studio wardrobe bake W_M --animation idle --wear outfit=plate --wear head=braided --frames
+bin/puppet-studio wardrobe looks W_M --missing                       # Triage Wall previews: baked/looks/<outfit>/<head>/
 ```
+
+The Triage Wall shows a wardrobe one look at a time from those previews (`build` clears
+them, since they show the old rig). Look at each outfit and head there, against a loud
+background too: seams between layer parts show as lines of it.
 
 `outfit` and `head` paint with Qwen-Image-2.1 through asset-pipeline's
 `tools/texture-edit/qwen_edit.py` (`ASSET_PIPELINE`, default a sibling
