@@ -205,7 +205,7 @@ def build_character(
 
     t0 = time.time()
     parts_dir = char_dir / "parts"
-    parts_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir)
+    parts_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir, z_order=cfg.get("z_order"))
     render_label_overlay(rgba, labels).save(char_dir / "label_overlay.png")
     orphans = audit_label_map(labels)
 

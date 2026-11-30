@@ -4,13 +4,15 @@ into a declarative `puppet-spec/1` JSON consumed by `puppet-studio-core compile`
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
-from .segment import lerp
+from . import PART_NAMES, PART_Z
+from .segment import UNDERLAY, lerp
 
 
 def _smoothstep(a: float, b: float, x: float) -> float:
@@ -182,6 +184,26 @@ def _build_clips(fps: int = 12) -> list[dict[str, Any]]:
     ]
 
 
+def offset_part_node(base_node: dict[str, Any], base_rect: dict[str, Any], rect: dict[str, Any], node_id: str, tex_id: str, z: float) -> dict[str, Any]:
+    """A copy of a part node for another image on the same pivot: an underlay or a wardrobe layer.
+    It sits where its crop sits relative to the base part's crop, with the base mesh scaled to it."""
+    node = json.loads(json.dumps(base_node))
+    node["id"] = node["name"] = node_id
+    node["z_order"] = z
+    # The base node sits at its crop's centre relative to its pivot; move by the difference in centres (Y-up).
+    dx = (rect["x"] + rect["w"] / 2.0) - (base_rect["x"] + base_rect["w"] / 2.0)
+    dy = -((rect["y"] + rect["h"] / 2.0) - (base_rect["y"] + base_rect["h"] / 2.0))
+    t = base_node["transform"]["translation"]
+    node["transform"]["translation"] = [round(t[0] + dx, 4), round(t[1] + dy, 4), t[2]]
+    part = node["kind"]["Part"]
+    verts = part["mesh"]["verts"]
+    sx, sy = rect["w"] / base_rect["w"], rect["h"] / base_rect["h"]
+    part["mesh"]["verts"] = [round(verts[i] * (sx if i % 2 == 0 else sy), 4) for i in range(len(verts))]
+    part["albedo"] = tex_id
+    part["tint"] = [1.0, 1.0, 1.0]
+    return node
+
+
 def build_puppet_spec(
     char_dir: Path,
     char_cfg: dict[str, Any],
@@ -350,7 +372,7 @@ def build_puppet_spec(
             float(parts_meta["body_legs"]["h"]),
             body_c[0],
             body_c[1],
-            z_of("body_legs", 0.0),
+            z_of("body_legs", PART_Z["body_legs"]),
             cols=7,
             rows=13,
             part_tint=tint,
@@ -364,7 +386,7 @@ def build_puppet_spec(
             head_h,
             float(head_ov["ox"]) if head_ov else (head_c[0] - neck_w[0]),
             float(head_ov["oy"]) if head_ov else (head_c[1] - neck_w[1]),
-            z_of("head", 4.0),
+            z_of("head", PART_Z["head"]),
             cols=4,
             rows=4,
             part_tint=[1.0, 1.0, 1.0],
@@ -378,7 +400,7 @@ def build_puppet_spec(
             float(parts_meta["upperarm_r"]["h"]),
             ua_r_c[0] - r_sho_w[0],
             ua_r_c[1] - r_sho_w[1],
-            z_of("upperarm_r", -2.0),
+            z_of("upperarm_r", PART_Z["upperarm_r"]),
             part_tint=tint,
         ),
         make_group_node("forearm_r_pivot", "arm_r_pivot", r_elb_w[0] - r_sho_w[0], r_elb_w[1] - r_sho_w[1]),
@@ -390,7 +412,7 @@ def build_puppet_spec(
             float(parts_meta["forearm_r"]["h"]),
             fa_r_c[0] - r_elb_w[0],
             fa_r_c[1] - r_elb_w[1],
-            z_of("forearm_r", -1.0),
+            z_of("forearm_r", PART_Z["forearm_r"]),
             part_tint=tint,
         ),
         make_group_node("arm_l_pivot", "body_cage", l_sho_w[0], l_sho_w[1]),
@@ -402,7 +424,7 @@ def build_puppet_spec(
             float(parts_meta["upperarm_l"]["h"]),
             ua_l_c[0] - l_sho_w[0],
             ua_l_c[1] - l_sho_w[1],
-            z_of("upperarm_l", 2.0),
+            z_of("upperarm_l", PART_Z["upperarm_l"]),
             part_tint=tint,
         ),
         make_group_node("forearm_l_pivot", "arm_l_pivot", l_elb_w[0] - l_sho_w[0], l_elb_w[1] - l_sho_w[1]),
@@ -414,7 +436,7 @@ def build_puppet_spec(
             float(parts_meta["forearm_l"]["h"]),
             fa_l_c[0] - l_elb_w[0],
             fa_l_c[1] - l_elb_w[1],
-            z_of("forearm_l", 3.5),  # wraps hilt in front of weapon_l!
+            z_of("forearm_l", PART_Z["forearm_l"]),  # wraps hilt in front of weapon_l!
             part_tint=tint,
         ),
     ]
@@ -550,6 +572,16 @@ def build_puppet_spec(
                 ),
             ]
         )
+
+    # Underlays (segment.backfill_parts): each on its part's pivot, behind what hides it at rest.
+    by_id = {n["id"]: n for n in nodes}
+    for pname in PART_NAMES:
+        under = parts_meta.get(f"{pname}{UNDERLAY}")
+        if not under or (pname == "head" and head_ov):
+            continue
+        node_id = f"{pname}{UNDERLAY}"
+        nodes.append(offset_part_node(by_id[pname], parts_meta[pname], under, node_id, f"tex_{node_id}", float(under["z"])))
+        textures.append({"id": f"tex_{node_id}", "file": under["file"], "alpha": "Straight"})
 
     return {
         "spec": "puppet-spec/1",

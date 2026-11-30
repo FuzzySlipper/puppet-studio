@@ -17,6 +17,17 @@ PART_NAMES = [
 ]
 
 PART_NAME_TO_ID = {name: idx + 1 for idx, name in enumerate(PART_NAMES)}
+
+# Default draw order (higher draws in front); a character's `z_order` overrides it. The far
+# arm (r) is behind the body, the near arm (l) and the head in front.
+PART_Z = {
+    "body_legs": 0.0,
+    "head": 4.0,
+    "upperarm_r": -2.0,
+    "forearm_r": -1.0,
+    "upperarm_l": 2.0,
+    "forearm_l": 3.5,
+}
 PART_ID_TO_NAME = {idx + 1: name for idx, name in enumerate(PART_NAMES)}
 
 # High-contrast overlay palette for the Part-Mask Brush UI (RGBA).

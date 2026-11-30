@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
-from . import PART_ID_TO_NAME, PART_NAME_TO_ID, PART_NAMES
+from . import PART_ID_TO_NAME, PART_NAME_TO_ID, PART_NAMES, PART_Z
 
 
 def lerp(a: list[float], b: list[float], t: float) -> list[float]:
@@ -356,14 +356,192 @@ def apply_brush_strokes(
     return out
 
 
+# --- Backfill: smeared colour where a part is covered --------------------------------------------
+#
+# The painting shows nothing of a part where another part covers it, so moving the cover shows a
+# hole. Each part gets pixels there, coloured by smearing its own edge colours inward, and drawn
+# only where something hides them at rest, so the rest pose looks exactly as painted:
+#
+# - In front of a part (a near arm over the body): the part's own texture gets pixels under it.
+# - Behind a part (the far arm behind the body): those pixels go in the part's *underlay*, a second
+#   node that moves with the part and draws just behind what covers it at rest. Moving the far arm
+#   then shows body, not background, where the arm used to be.
+#
+# A part reaches under its neighbours three ways:
+#
+# - grow: a short way past its cut edge, wherever it touches the neighbour;
+# - bridge: across a limb lying over it, where the part shows on both sides of the limb (across
+#   the limb's bone): the body under an arm held over it;
+# - extend: a limb continues along its own bone: the far arm behind the body at the shoulder, an
+#   upper arm under its forearm at the elbow.
+#
+# None reaches past a limb that merely hangs near the part, which would leave a smear in the air
+# once the limb moves.
+
+GROW_REACH = 0.25  # past a part's cut edge, in arm lengths (mean upper-arm bone)
+BRIDGE_REACH = 0.6  # across a covering limb, in that limb's bone lengths
+EXTEND_REACH = 0.3  # along a limb's own bone, in its bone lengths
+UNDERLAY = "__under"  # an underlay part is named <part>__under
+OPAQUE = 250  # fill only under opaque paint, so a soft outer edge stays as painted
+UNDERLAY_GAP = 0.5  # an underlay draws this far (in z) behind the nearest part it hides under
+
+PART_BONES = {
+    "head": ("neck", "nose"),
+    "upperarm_r": ("r_shoulder", "r_elbow"),
+    "forearm_r": ("r_elbow", "r_wrist"),
+    "upperarm_l": ("l_shoulder", "l_elbow"),
+    "forearm_l": ("l_elbow", "l_wrist"),
+}
+
+
+def _bone(joints: dict[str, Any], part: str) -> tuple[np.ndarray, float] | None:
+    """A part's bone as (unit direction, length in pixels), or None without one."""
+    ends = PART_BONES.get(part)
+    if ends is None or ends[0] not in joints or ends[1] not in joints:
+        return None
+    a = np.asarray(joints[ends[0]][:2], dtype=np.float64)
+    b = np.asarray(joints[ends[1]][:2], dtype=np.float64)
+    length = float(np.hypot(*(b - a)))
+    if length < 1.0:
+        return None
+    return (b - a) / length, length
+
+
+def _shift(a: np.ndarray, dx: int, dy: int) -> np.ndarray:
+    """`a` moved by (dx, dy) pixels, zeros shifted in: out[y, x] = a[y - dy, x - dx]."""
+    h, w = a.shape[:2]
+    out = np.zeros_like(a)
+    if abs(dx) >= w or abs(dy) >= h:
+        return out
+    out[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)] = a[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)]
+    return out
+
+
+def _swept(mask: np.ndarray, direction: np.ndarray, reach: float) -> np.ndarray:
+    """Every pixel `mask` covers when slid 1..`reach` pixels along `direction`."""
+    out = np.zeros_like(mask)
+    for step in range(1, int(reach) + 1):
+        out |= _shift(mask, int(round(direction[0] * step)), int(round(direction[1] * step)))
+    return out
+
+
+def _grown(mask: np.ndarray, reach: float) -> np.ndarray:
+    """`mask` grown by about `reach` pixels in every direction."""
+    if not mask.any() or reach < 1:
+        return mask.copy()
+    r = int(reach)
+    ys, xs = np.nonzero(mask)
+    y0, y1 = max(0, ys.min() - r), min(mask.shape[0], ys.max() + r + 1)
+    x0, x1 = max(0, xs.min() - r), min(mask.shape[1], xs.max() + r + 1)
+    im = Image.fromarray(mask[y0:y1, x0:x1].astype(np.uint8) * 255)
+    for _ in range(r):
+        im = im.filter(ImageFilter.MaxFilter(3))
+    out = np.zeros_like(mask)
+    out[y0:y1, x0:x1] = np.array(im) > 0
+    return out
+
+
+def _smear(rgb: np.ndarray, known: np.ndarray, domain: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Colours for `domain`, grown ring by ring from the `known` pixels: each new pixel takes
+    the mean of its already-coloured neighbours. Returns the colours and which pixels got one."""
+    ys, xs = np.nonzero(domain)
+    y0, y1 = max(0, ys.min() - 2), min(domain.shape[0], ys.max() + 3)
+    x0, x1 = max(0, xs.min() - 2), min(domain.shape[1], xs.max() + 3)
+    have = known[y0:y1, x0:x1].copy()
+    todo = domain[y0:y1, x0:x1] & ~have
+    col = np.where(have[..., None], rgb[y0:y1, x0:x1].astype(np.float32), 0.0)
+    while todo.any():
+        total = np.zeros_like(col)
+        count = np.zeros(have.shape, dtype=np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dx or dy:
+                    total += _shift(col, dx, dy)
+                    count += _shift(have, dx, dy)
+        new = todo & (count > 0)
+        if not new.any():
+            break  # the rest of the domain touches none of the part
+        col[new] = total[new] / count[new][:, None]
+        have |= new
+        todo &= ~new
+    out_col = np.zeros(rgb.shape, dtype=np.float32)
+    out_have = np.zeros(known.shape, dtype=bool)
+    out_col[y0:y1, x0:x1] = col
+    out_have[y0:y1, x0:x1] = have
+    return out_col, out_have
+
+
+def _arm_length(joints: dict[str, Any], height: int) -> float:
+    lengths = [b[1] for b in (_bone(joints, "upperarm_r"), _bone(joints, "upperarm_l")) if b]
+    return float(np.mean(lengths)) if lengths else 0.12 * height
+
+
+def backfill_parts(
+    arr: np.ndarray,
+    labels: np.ndarray,
+    masks: dict[str, np.ndarray],
+    joints: dict[str, Any],
+    z_order: dict[str, float] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Per part: `front` (pixels it gets under parts in front of it), `under` (its underlay's
+    pixels, under parts behind it), `under_z` (where the underlay draws) and `rgb` (their colours)."""
+    z = dict(PART_Z)
+    z.update({k: float(v) for k, v in (z_order or {}).items() if k in z})
+    painted = {name: labels == PART_NAME_TO_ID[name] for name in PART_NAMES}
+    opaque = arr[..., 3] >= OPAQUE
+    grow = GROW_REACH * _arm_length(joints, labels.shape[0])
+    fills: dict[str, dict[str, Any]] = {}
+    for part in PART_NAMES:
+        own = painted[part]
+        others = [q for q in PART_NAMES if q != part and painted[q].any()]
+        if not own.any() or not others:
+            continue
+        reach = _grown(own, grow)
+        bone = _bone(joints, part)
+        if bone is not None:
+            along, length = bone
+            reach |= _swept(own, along, EXTEND_REACH * length) | _swept(own, -along, EXTEND_REACH * length)
+        for q in others:
+            q_bone = _bone(joints, q)
+            if q_bone is not None:
+                (ux, uy), length = q_bone
+                across = np.array([-uy, ux])
+                bridge = BRIDGE_REACH * length
+                reach |= painted[q] & _swept(own, across, bridge) & _swept(own, -across, bridge)
+        reach &= opaque & ~masks[part]
+        front = np.zeros_like(own)
+        under = np.zeros_like(own)
+        under_z = None
+        for q in others:
+            if z[q] > z[part]:
+                front |= reach & painted[q]
+            elif (reach & painted[q]).any():
+                under |= reach & painted[q]
+                under_z = min(under_z if under_z is not None else z[q], z[q])
+        if not (front.any() or under.any()):
+            continue
+        # Smear through the joint overlap too (a neighbour's painted pixels), but colour only the fills.
+        rgb, have = _smear(arr[..., :3], own, front | under | (masks[part] & ~own))
+        fills[part] = {
+            "front": front & have,
+            "under": under & have,
+            "under_z": None if under_z is None else under_z - UNDERLAY_GAP,
+            "rgb": rgb,
+        }
+    return fills
+
+
 def crop_parts_from_labels(
     rgba: Image.Image,
     labels: np.ndarray,
     pose_json: dict[str, Any],
     parts_dir: Path,
+    z_order: dict[str, float] | None = None,
+    backfill: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Extract cropped per-part RGBA PNGs from `part_labels.png` with subtle joint
-    underfill at shoulders/elbows/neck so animated seams stay solid.
+    underfill at shoulders/elbows/neck so animated seams stay solid, and (`backfill`)
+    smeared colour under the parts in front of each part (see `backfill_parts`).
     """
     parts_dir.mkdir(parents=True, exist_ok=True)
     arr = np.array(rgba.convert("RGBA"))
@@ -395,9 +573,30 @@ def crop_parts_from_labels(
     masks["forearm_l"] = masks["forearm_l"] | (fg & circle_mask(j["l_elbow"], 18))
     masks["head"] = masks["head"] | (fg & circle_mask(j["neck"], 18))
 
+    fills = backfill_parts(arr, labels, masks, j, z_order) if backfill else {}
+
+    def filled(fill: np.ndarray, rgb: np.ndarray, base: np.ndarray) -> np.ndarray:
+        image = base.copy()
+        image[fill, :3] = np.clip(np.round(rgb[fill]), 0, 255).astype(np.uint8)
+        image[fill, 3] = 255
+        return image
+
     meta: dict[str, dict[str, Any]] = {}
     for pname in PART_NAMES:
         m = masks[pname]
+        image = arr
+        fill = fills.get(pname)
+        if fill is not None and fill["front"].any():
+            image = filled(fill["front"], fill["rgb"], arr)
+            m = m | fill["front"]
+        if fill is not None and fill["under"].any():
+            # The underlay: only the hidden pixels, as a part of its own.
+            ys, xs = np.nonzero(fill["under"])
+            x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+            under = filled(fill["under"], fill["rgb"], np.zeros_like(arr))[y0:y1, x0:x1]
+            name = f"{pname}{UNDERLAY}"
+            Image.fromarray(under, "RGBA").save(parts_dir / f"{name}.png")
+            meta[name] = {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "file": f"{name}.png", "empty": False, "z": fill["under_z"]}
         ys, xs = np.nonzero(m)
         if len(xs) == 0:
             # Empty fallback 2x2 transparent sentinel so compiler always has valid texture.
@@ -409,7 +608,7 @@ def crop_parts_from_labels(
         y0 = max(0, int(ys.min()) - 2)
         x1 = min(w, int(xs.max()) + 3)
         y1 = min(h, int(ys.max()) + 3)
-        crop = arr[y0:y1, x0:x1].copy()
+        crop = image[y0:y1, x0:x1].copy()
         crop[~m[y0:y1, x0:x1], 3] = 0
         p = parts_dir / f"{pname}.png"
         Image.fromarray(crop, "RGBA").save(p)

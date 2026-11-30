@@ -53,8 +53,8 @@ from PIL import Image, ImageFilter
 
 from . import PART_NAME_TO_ID, PART_NAMES
 from .pipeline import _rect_str, _run_core, load_character_config, load_labels, load_pose
-from .segment import border_chroma_key, crop_parts_from_labels, key_green_pockets
-from .spec_builder import _scalar_binding_1d, build_puppet_spec
+from .segment import UNDERLAY, border_chroma_key, crop_parts_from_labels, key_green_pockets
+from .spec_builder import _scalar_binding_1d, build_puppet_spec, offset_part_node
 
 HEAD = PART_NAME_TO_ID["head"]
 LAYER_Z = {"outfit": 0.2, "head": 0.1}
@@ -352,40 +352,28 @@ def _scale_steps(param: str, node: str, index: int, count: int) -> list[dict[str
 
 
 def _add_layer_parts(spec: dict[str, Any], base_meta: dict[str, Any], meta: dict[str, Any], prefix: str, z_step: float) -> list[str]:
-    """Add a part node beside each base part the layer covers, on the same pivot, offset by the crop's move."""
+    """Add a part node beside each base part the layer covers (and its underlay), on the same pivot."""
     nodes = spec["structure"]["nodes"]
     by_id = {n["id"]: n for n in nodes}
     added = []
     for pname in PART_NAMES:
-        m = meta.get(pname)
-        if not m or m.get("empty") or pname not in by_id:
+        if pname not in by_id:
             continue
-        base_node, b = by_id[pname], base_meta[pname]
-        # The base node sits at its crop's centre relative to its pivot; move by the difference in centres (Y-up).
-        dx = (m["x"] + m["w"] / 2.0) - (b["x"] + b["w"] / 2.0)
-        dy = -((m["y"] + m["h"] / 2.0) - (b["y"] + b["h"] / 2.0))
-        node = json.loads(json.dumps(base_node))
-        node["id"] = node["name"] = f"{prefix}__{pname}"
-        node["z_order"] = base_node["z_order"] + z_step
-        t = base_node["transform"]["translation"]
-        node["transform"]["translation"] = [round(t[0] + dx, 4), round(t[1] + dy, 4), t[2]]
-        part = node["kind"]["Part"]
-        part["mesh"] = _resize_mesh(part["mesh"], m["w"], m["h"], b["w"], b["h"])
-        part["albedo"] = f"tex_{prefix}__{pname}"
-        part["tint"] = [1.0, 1.0, 1.0]
-        spec["textures"].append({"id": part["albedo"], "file": f"{prefix}/{pname}.png", "alpha": "Straight"})
-        nodes.append(node)
-        added.append(node["id"])
+        for name in (pname, f"{pname}{UNDERLAY}"):
+            m = meta.get(name)
+            if not m or m.get("empty"):
+                continue
+            # A layer's underlay draws where the layer's crop said; anything else keeps the base node's depth.
+            base_name = name if name in by_id else pname
+            z = (float(m["z"]) if "z" in m else by_id[base_name]["z_order"]) + z_step
+            node_id = f"{prefix}__{name}"
+            node = offset_part_node(by_id[base_name], base_meta[base_name], m, node_id, f"tex_{node_id}", z)
+            spec["textures"].append({"id": f"tex_{node_id}", "file": f"{prefix}/{name}.png", "alpha": "Straight"})
+            nodes.append(node)
+            added.append(node_id)
     return added
 
 
-def _resize_mesh(mesh: dict[str, Any], w: float, h: float, base_w: float, base_h: float) -> dict[str, Any]:
-    """The base part's grid mesh, scaled from the base crop's size to this layer crop's size."""
-    out = json.loads(json.dumps(mesh))
-    v = out["verts"]
-    sx, sy = w / base_w, h / base_h
-    out["verts"] = [round(v[i] * (sx if i % 2 == 0 else sy), 4) for i in range(len(v))]
-    return out
 def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
     """Cut every layer, write `build/wardrobe.spec.json` and compile `build/wardrobe.clm`."""
     cfg = load_wardrobe(wardrobe_dir)
@@ -402,7 +390,8 @@ def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
         shutil.rmtree(parts_dir)
     # Previews of the old rig would show what it no longer is.
     shutil.rmtree(wardrobe_dir / "baked" / "looks", ignore_errors=True)
-    base_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir)
+    z_order = char_cfg.get("z_order")
+    base_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir, z_order=z_order)
     spec = build_puppet_spec(base_dir, char_cfg, pose, base_meta)
     spec["name"] = wardrobe_dir.name
     bindings = spec["structure"]["bindings"]
@@ -413,12 +402,13 @@ def build_wardrobe(wardrobe_dir: Path) -> dict[str, Any]:
             mask = np.array(layer)[..., 3] > 0
             lab = _labels_for_outfit(labels, mask) if kind == "outfit" else np.where(mask, HEAD, 0).astype(labels.dtype)
             prefix = f"{kind}_{layer_id}"
-            meta = crop_parts_from_labels(layer, lab, pose, parts_dir / prefix)
+            meta = crop_parts_from_labels(layer, lab, pose, parts_dir / prefix, z_order=z_order)
             for node_id in _add_layer_parts(spec, base_meta, meta, prefix, LAYER_Z[kind] * index / len(entries)):
                 bindings.append(_opacity_steps(kind, node_id, index, len(entries)))
             if cut is not None:
                 cut_lab = np.where(np.array(cut)[..., 3] > 0, labels, 0)
-                cut_meta = crop_parts_from_labels(cut, cut_lab, pose, parts_dir / f"cut_{layer_id}")
+                # A cut-away is a mask of what the outfit removed: exactly that, nothing smeared under it.
+                cut_meta = crop_parts_from_labels(cut, cut_lab, pose, parts_dir / f"cut_{layer_id}", backfill=False)
                 for node_id in _add_layer_parts(spec, base_meta, cut_meta, f"cut_{layer_id}", 0.0):
                     by_id = {n["id"]: n for n in spec["structure"]["nodes"]}
                     by_id[node_id]["enabled"] = False  # a mask only, never drawn
