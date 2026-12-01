@@ -64,9 +64,17 @@ This only works when the limbs swing across the picture, so these templates turn
 nearly side-on (75°). In a three-quarter view, limbs swung forward and back would cross the
 chest.
 
-Seen side-on, the pose detector sometimes calls the near arm the far one; measuring swaps
-left and right back when that matches the template better (`sides_swapped` in
-`measurement.json`).
+Seen side-on, the pose detector gets limbs mixed up in two ways, and measuring fixes both
+(`measurement.json` `report`):
+
+- It can give one shoulder the other arm's elbow, so both upper arms run across the chest
+  and the cut gives chest to the arms. When re-pairing a joint makes a limb's bones
+  clearly shorter, measuring re-pairs it (`untangled`).
+- It can call the near arm the far one. When swapping left and right matches the
+  template better, measuring swaps them (`sides_swapped`).
+
+The off hand rests up as a guard: its arm goes behind the body and only the fist shows,
+ahead of the chest, so no stray hand hangs out behind the back.
 
 ## Words
 

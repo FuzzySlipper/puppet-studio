@@ -98,6 +98,25 @@ class TestViewTemplates(unittest.TestCase):
                 self.assertAlmostEqual(math.cos(got), math.cos(want), places=6)
                 self.assertAlmostEqual(math.sin(got), math.sin(want), places=6)
 
+    def test_crossed_limbs_are_re_paired_so_each_bone_is_short(self):
+        from puppet_studio.measure import untangle
+
+        # The sprint draft that showed it: RTMW gave the front shoulder the back arm's elbow.
+        body = {"l_shoulder": [382.5, 241.4, 3.0], "r_shoulder": [280.4, 261.1, 3.1],
+                "l_elbow": [260.6, 355.1, 5.0], "r_elbow": [428.7, 356.8, 4.3],
+                "l_wrist": [173.2, 248.0, 5.7], "r_wrist": [507.8, 435.9, 5.7],
+                "l_hip": [341.3, 498.5, 3.4], "r_hip": [273.8, 510.1, 3.1],
+                "l_knee": [422.1, 732.6, 4.6], "r_knee": [168.3, 689.7, 5.3],
+                "l_ankle": [572.1, 857.8, 6.5], "r_ankle": [184.7, 889.2, 6.8]}
+        fixed, report = untangle({"body": body, "hands": {"l": "hand by l_wrist", "r": "hand by r_wrist"}})
+        self.assertEqual(report, ["arms:elbow"])
+        self.assertEqual(fixed["body"]["l_elbow"][:2], [428.7, 356.8])
+        self.assertEqual(fixed["body"]["l_wrist"][:2], [507.8, 435.9], "the wrist goes with its elbow")
+        self.assertEqual(fixed["hands"]["l"], "hand by r_wrist")
+        self.assertEqual(fixed["body"]["l_knee"][:2], [422.1, 732.6], "uncrossed legs stay as they are")
+        again, none = untangle(fixed)
+        self.assertEqual(none, [])
+
     def test_a_swapped_left_and_right_arm_is_put_back_to_match_the_template(self):
         template = {"joints": load_template("battle-side")["pose"]["joints"]}
         t = template["joints"]

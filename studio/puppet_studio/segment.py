@@ -178,6 +178,10 @@ def segment_from_pose(rgba: Image.Image, pose_json: dict[str, Any], legs: bool =
         foot = lerp(knee, ankle, 1.18) if legs else ankle
         leg_bones.append(_dist_to_segment(xx, yy, hip[0], hip[1], knee[0], knee[1]) * 0.80)
         leg_bones.append(_dist_to_segment(xx, yy, knee[0], knee[1], foot[0], foot[1]) * 0.80)
+    if legs:
+        # A skirt, tabard or loincloth between the legs stays with the body when they move.
+        knee_mid = lerp(j["r_knee"], j["l_knee"], 0.5)
+        torso.append(_dist_to_segment(xx, yy, hip_mid[0], hip_mid[1], *lerp(hip_mid, knee_mid, 0.55)) * 0.86)
     d_body = np.minimum.reduce(torso if legs else torso + leg_bones)
     d_ua_r = (
         _dist_to_segment(

@@ -117,8 +117,41 @@ def match_sides(template: dict[str, Any], rtmw: dict[str, Any], floor: float = D
     return {**rtmw, "body": body, "hands": hands}, swapped
 
 
+# A limb's joints, root first; untangling re-pairs each joint with the one before it.
+CHAINS = {"arms": ("shoulder", "elbow", "wrist"), "legs": ("hip", "knee", "ankle")}
+UNTANGLE = 0.75  # re-pair only when the bones come out this much shorter
+
+
+def untangle(rtmw: dict[str, Any], floor: float = DEFAULT_FLOOR) -> tuple[dict[str, Any], list[str]]:
+    """RTMW's keypoints with crossed limbs re-paired. Seen side-on, RTMW can give the near
+    shoulder the far arm's elbow: both upper arms then run across the chest. Where swapping
+    left and right for one joint of a limb (and everything past it) makes that limb's bones
+    clearly shorter, the joints are re-paired."""
+    body = dict(rtmw["body"])
+    hands = dict(rtmw.get("hands", {}))
+    fixed = []
+    for limbs, names in CHAINS.items():
+        for i in range(1, len(names)):
+            a, b = names[i - 1], names[i]
+            points = [body.get(f"{s}_{n}") for s in "lr" for n in (a, b)]
+            if any(p is None or p[2] < floor for p in points):
+                continue
+            la, lb, ra, rb = points
+            straight = math.dist(la[:2], lb[:2]) + math.dist(ra[:2], rb[:2])
+            crossed = math.dist(la[:2], rb[:2]) + math.dist(ra[:2], lb[:2])
+            if crossed < UNTANGLE * straight:
+                for name in names[i:]:
+                    body[f"l_{name}"], body[f"r_{name}"] = body.get(f"r_{name}"), body.get(f"l_{name}")
+                body = {k: v for k, v in body.items() if v is not None}
+                if limbs == "arms" and {"l", "r"} <= hands.keys():
+                    hands["l"], hands["r"] = hands["r"], hands["l"]
+                fixed.append(f"{limbs}:{b}")
+    return {**rtmw, "body": body, "hands": hands}, fixed
+
+
 def measured_pose(template: dict[str, Any], rtmw: dict[str, Any], floor: float = DEFAULT_FLOOR) -> tuple[dict[str, Any], dict[str, Any]]:
     """The template pose with measured joints and grip, and a report of what changed."""
+    rtmw, untangled = untangle(rtmw, floor)
     rtmw, swapped = match_sides(template, rtmw, floor)
     joints = {name: list(point) for name, point in template["joints"].items()}
     drift: dict[str, float] = {}
@@ -153,6 +186,7 @@ def measured_pose(template: dict[str, Any], rtmw: dict[str, Any], floor: float =
         "kept_template": kept,
         "max_drift_px": max(drift.values(), default=0.0),
         **({"sides_swapped": swapped} if swapped else {}),
+        **({"untangled": untangled} if untangled else {}),
         "grip": grip,
         "hand_scores": {
             side: round(sum(p[2] for p in points) / len(points), 2) for side, points in rtmw["hands"].items()

@@ -244,8 +244,6 @@
           "warnings": [
             "PS08_LIMB_CONTACT",
             "PS09_LIMB_BLEED",
-            "PS09_LIMB_BLEED",
-            "PS09_LIMB_BLEED",
             "PS11_JOINT_UNMEASURED"
           ],
           "orphan_islands": 1
@@ -253,7 +251,6 @@
         "1013": {
           "status": "warn",
           "warnings": [
-            "PS09_LIMB_BLEED",
             "PS11_JOINT_UNMEASURED"
           ],
           "orphan_islands": 0
@@ -266,10 +263,8 @@
           "orphan_islands": 0
         },
         "1015": {
-          "status": "warn",
-          "warnings": [
-            "PS09_LIMB_BLEED"
-          ],
+          "status": "ok",
+          "warnings": [],
           "orphan_islands": 0
         },
         "1016": {
@@ -281,6 +276,17 @@
           ],
           "orphan_islands": 3
         }
+      },
+      "review": {
+        "marks": {
+          "1011": "bad",
+          "1012": "bad",
+          "1013": "bad",
+          "1014": "bad",
+          "1015": "maybe",
+          "1016": "bad"
+        },
+        "chosen": 1015
       }
     }
   ]
