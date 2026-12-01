@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import shutil
 import sys
@@ -110,22 +111,107 @@ class TestOrbitGuideAndBank(unittest.TestCase):
             self.assertIn("anchor", manifest["frames"][0])
             self.assertEqual(manifest["frames"][0]["image"], "sheet.png")
 
-            # Verify multi-facing Catchlight .clm compiles cleanly when core binary is available
+            # Verify full runtime 24-angle + dynamic ZOrder + modular outfit Catchlight .clm compiles with zero folds
             if shutil.which("cargo") or (REPO_ROOT / "target/release/puppet-studio-core").exists():
-                clm_rep = orbit.build_orbit_clm(char_dir)
+                clm_rep = orbit.build_orbit_clm(
+                    char_dir,
+                    clips=["idle", "walk", "attack"],
+                    outfits=[("tinted", outfit_dir)],
+                    tex_size=128,
+                    frames_overrides={"idle": 4, "walk": 4, "attack": 4},
+                )
                 self.assertEqual(clm_rep["status"], "ok")
                 self.assertTrue(Path(clm_rep["clm"]).exists())
                 self.assertEqual(clm_rep["facings"], list(orbit.FACING_NAMES))
+                self.assertEqual(clm_rep["outfits"], ["base", "tinted"])
+                self.assertEqual(clm_rep["compile"]["failed"], [])
+                self.assertIn("PS04_ZERO_TRIANGLE_FOLDS", clm_rep["compile"]["passed"])
                 spec = json.loads((char_dir / "build" / "orbit.spec.json").read_text())
                 param_ids = [p["id"] for p in spec["structure"]["params"]]
                 self.assertIn("facing", param_ids)
-                self.assertIn("walk", param_ids)
+                self.assertIn("clip_frame", param_ids)
+                self.assertIn("outfit", param_ids)
+                z_bindings = [b for b in spec["structure"]["bindings"] if "ZOrder" in b["values"]]
+                self.assertEqual(len(z_bindings), len(orbit.ORBIT_PARTS))
 
     def test_entry_anchor_attached_rejects_occluded_stubs(self) -> None:
         attached = {"bbox": [100, 200, 120, 240], "anchor_local": [60.0, 12.0]}
         occluded_foot_only = {"bbox": [100, 350, 140, 56], "anchor_local": [86.0, -142.0]}
         self.assertTrue(orbit.entry_anchor_attached(attached))
         self.assertFalse(orbit.entry_anchor_attached(occluded_foot_only))
+
+    def test_glb_mocap_loader_retargets_humanoid_clip(self) -> None:
+        import struct
+        from puppet_studio import orbit_mocap
+        from puppet_studio.templates import load_template
+
+        # Build a minimal valid glTF 2.0 .glb with humanoid joint nodes and a 2-keyframe animation
+        nodes = [
+            {"name": "pelvis", "translation": [0.0, 1.0, 0.0], "children": [1, 10, 13]},
+            {"name": "neck_01", "translation": [0.0, 0.55, 0.0], "children": [2, 3, 6]},
+            {"name": "head", "translation": [0.0, 0.2, 0.0]},
+            {"name": "upperarm_l", "translation": [0.2, -0.05, 0.0], "children": [4]},
+            {"name": "lowerarm_l", "translation": [0.0, -0.3, 0.0], "children": [5]},
+            {"name": "hand_l", "translation": [0.0, -0.25, 0.0]},
+            {"name": "upperarm_r", "translation": [-0.2, -0.05, 0.0], "children": [7]},
+            {"name": "lowerarm_r", "translation": [0.0, -0.3, 0.0], "children": [8]},
+            {"name": "hand_r", "translation": [0.0, -0.25, 0.0]},
+            {"name": "unused_prop", "translation": [0.0, 0.0, 0.0]},
+            {"name": "thigh_l", "translation": [0.1, -0.05, 0.0], "children": [11]},
+            {"name": "calf_l", "translation": [0.0, -0.45, 0.0], "children": [12]},
+            {"name": "foot_l", "translation": [0.0, -0.45, 0.0]},
+            {"name": "thigh_r", "translation": [-0.1, -0.05, 0.0], "children": [14]},
+            {"name": "calf_r", "translation": [0.0, -0.45, 0.0], "children": [15]},
+            {"name": "foot_r", "translation": [0.0, -0.45, 0.0]},
+        ]
+        times = np.array([0.0, 0.5], dtype=np.float32).tobytes()
+        # Rotate upperarm_l forward 45 deg around X
+        s = math.sin(math.radians(-22.5))
+        c = math.cos(math.radians(-22.5))
+        rots = np.array([[0.0, 0.0, 0.0, 1.0], [s, 0.0, 0.0, c]], dtype=np.float32).tobytes()
+        bin_blob = times + rots
+        while len(bin_blob) % 4:
+            bin_blob += b"\x00"
+        gltf = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": len(bin_blob)}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(times)},
+                {"buffer": 0, "byteOffset": len(times), "byteLength": len(rots)},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC4"},
+            ],
+            "nodes": nodes,
+            "animations": [{
+                "name": "test_swing",
+                "samplers": [{"input": 0, "output": 1, "interpolation": "LINEAR"}],
+                "channels": [{"sampler": 0, "target": {"node": 3, "path": "rotation"}}],
+            }],
+        }
+        jbytes = json.dumps(gltf).encode("utf-8")
+        while len(jbytes) % 4:
+            jbytes += b" "
+        total_len = 12 + 8 + len(jbytes) + 8 + len(bin_blob)
+        glb = (
+            b"glTF" + struct.pack("<II", 2, total_len)
+            + struct.pack("<II", len(jbytes), 0x4E4F534A) + jbytes
+            + struct.pack("<II", len(bin_blob), 0x004E4942) + bin_blob
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "swing.glb"
+            p.write_bytes(glb)
+            self.assertEqual(orbit_mocap.list_glb_clips(p), ["test_swing"])
+            rest_joints, _ = orbit_guide.skeleton_to_metres(load_template("lineup-front"))
+            poses, fps, cname = orbit_mocap.load_mocap_clip(p, rest_joints, clip_name="test_swing", frames_count=6, fps=12)
+            self.assertEqual(cname, "test_swing")
+            self.assertEqual(fps, 12)
+            self.assertEqual(len(poses), 6)
+            j0, part_R0, sword0 = poses[0]
+            self.assertGreater(j0["head"][1], j0["neck"][1])
+            self.assertEqual(set(part_R0.keys()), set(orbit.ORBIT_PARTS))
+            self.assertIn("grip", sword0)
 
 
 if __name__ == "__main__":

@@ -199,12 +199,19 @@ def main(argv: list[str] | None = None) -> int:
     o_bank.add_argument("--step", type=int, default=3, help="Frame sampling stride (3 -> 24 angles every 15 deg)")
     o_bank.add_argument("--no-tabard", action="store_true", help="Do not reserve center cloth between legs on torso")
 
-    o_build = osub.add_parser("build", help="Compile ONE multi-facing Catchlight .clm (build/orbit.clm) switched by `facing` 0..7")
+    o_build = osub.add_parser("build", help="Compile ONE runtime 24-angle Catchlight .clm (build/orbit.clm) with dynamic ZOrder, facings, outfits, weapon & mocaps")
     o_build.add_argument("char_dir", type=Path)
+    o_build.add_argument("--clips", default=None, help="Comma-separated built-in clips (default: idle,walk,attack,recoil,turn360)")
+    o_build.add_argument("--outfit", action="append", default=[], help="Modular shared-guide outfit bank as NAME=DIR (repeatable)")
+    o_build.add_argument("--head", action="append", default=[], help="Modular shared-guide head bank as NAME=DIR (repeatable)")
+    o_build.add_argument("--weapon", type=Path, default=None, help="Standalone weapon PNG compiled with dynamic 3D ZOrder (toggled by `weapon` param)")
+    o_build.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon for built-in clips (default: l)")
+    o_build.add_argument("--mocap", action="append", default=[], help="Retargeted GLB/glTF mocap clip as NAME=PATH[:CLIP[:l|r]] (repeatable)")
+    o_build.add_argument("--tex-size", type=int, default=384, help="Downscaled full-canvas texture size for compact VRAM (default: 384)")
 
-    o_bake = osub.add_parser("bake", help="Bake 3D-skeleton view-bank clip (dynamic 3D Z + modular outfits/heads/weapons) to sprite sheet")
+    o_bake = osub.add_parser("bake", help="Bake 3D-skeleton view-bank clip (dynamic 3D Z + modular outfits/heads/weapons/mocaps) to sprite sheet")
     o_bake.add_argument("char_dir", type=Path)
-    o_bake.add_argument("--clip", choices=["walk", "idle", "attack", "recoil", "turn360"], default="walk")
+    o_bake.add_argument("--clip", default="walk", help="Built-in clip (walk, idle, attack, recoil, turn360) or output clip name with --mocap")
     o_bake.add_argument("--facing", default="all8", help="all8, or one of s, sw, w, nw, n, ne, e, se")
     o_bake.add_argument("--height", type=int, default=160, help="Target frame height in pixels")
     o_bake.add_argument("--frames", type=int, default=None)
@@ -212,7 +219,10 @@ def main(argv: list[str] | None = None) -> int:
     o_bake.add_argument("--outfit-bank", type=Path, default=None, help="Override body/limb parts from a shared-guide outfit orbit bank")
     o_bake.add_argument("--outfit-parts", default=None, help="Comma-separated parts to take from --outfit-bank")
     o_bake.add_argument("--head-bank", type=Path, default=None, help="Override head from a shared-guide head orbit bank")
-    o_bake.add_argument("--weapon", type=Path, default=None, help="Standalone weapon PNG attached to left fist in 3D")
+    o_bake.add_argument("--weapon", type=Path, default=None, help="Standalone weapon PNG attached in 3D")
+    o_bake.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon (default: l)")
+    o_bake.add_argument("--mocap", type=Path, default=None, help="Humanoid glTF/GLB mocap file to retarget onto the 3D skeleton")
+    o_bake.add_argument("--mocap-clip", default=None, help="Animation clip name inside --mocap (defaults to first animation)")
     o_bake.add_argument("--out-dir", type=Path, default=None)
     o_bake.add_argument("--preview-mp4", type=Path, default=None)
 
@@ -519,7 +529,39 @@ def main(argv: list[str] | None = None) -> int:
                     tabard_between_legs=not args.no_tabard,
                 )
             elif args.orbit_cmd == "build":
-                rep = orbit.build_orbit_clm(args.char_dir)
+                def _parse_named_path(items: list[str], flag: str) -> list[tuple[str, Path]]:
+                    out_pairs: list[tuple[str, Path]] = []
+                    for item in items:
+                        if "=" not in item:
+                            raise ValueError(f"{flag} expects NAME=PATH, got {item!r}")
+                        k, v = item.split("=", 1)
+                        out_pairs.append((k.strip(), Path(v.strip())))
+                    return out_pairs
+
+                def _parse_mocaps(items: list[str]) -> list[tuple[str, Path, str | None, str | None]]:
+                    out_mc: list[tuple[str, Path, str | None, str | None]] = []
+                    for item in items:
+                        if "=" not in item:
+                            raise ValueError(f"--mocap expects NAME=PATH[:CLIP[:l|r]], got {item!r}")
+                        name, rest = item.split("=", 1)
+                        parts = rest.split(":")
+                        mpath = Path(parts[0])
+                        mclip = parts[1] if len(parts) > 1 and parts[1] else None
+                        mhand = parts[2] if len(parts) > 2 and parts[2] else None
+                        out_mc.append((name.strip(), mpath, mclip, mhand))
+                    return out_mc
+
+                clips_list = [c.strip() for c in args.clips.split(",") if c.strip()] if args.clips else None
+                rep = orbit.build_orbit_clm(
+                    args.char_dir,
+                    clips=clips_list,
+                    outfits=_parse_named_path(args.outfit, "--outfit") or None,
+                    heads=_parse_named_path(args.head, "--head") or None,
+                    weapon_path=args.weapon,
+                    weapon_hand=args.weapon_hand,
+                    mocaps=_parse_mocaps(args.mocap) or None,
+                    tex_size=args.tex_size,
+                )
             elif args.orbit_cmd == "bake":
                 parts_override = tuple(p.strip() for p in args.outfit_parts.split(",") if p.strip()) if args.outfit_parts else orbit_bake.OUTFIT_DEFAULT_PARTS
                 rep = orbit_bake.bake_orbit_sheet(
@@ -533,6 +575,9 @@ def main(argv: list[str] | None = None) -> int:
                     outfit_parts=parts_override,
                     head_bank=args.head_bank,
                     weapon_path=args.weapon,
+                    weapon_hand=args.weapon_hand,
+                    mocap_path=args.mocap,
+                    mocap_clip=args.mocap_clip,
                     out_dir=args.out_dir,
                     preview_mp4=args.preview_mp4,
                 )

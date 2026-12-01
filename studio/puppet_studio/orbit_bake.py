@@ -147,12 +147,13 @@ def pose_skeleton_3d(
         for k in j:
             j[k] = j[k] + shift
 
-    R_wep = part_R["forearm_l"] @ _rot_x(p.get("sword_pitch", 0.0)) @ _rot_y(p.get("sword_yaw", 0.0)) @ _rot_z(p.get("sword_roll", 0.0))
-    l_fist = j["l_wrist"] + 0.16 * (j["l_wrist"] - j["l_elbow"])
-    blade_dir_0 = _norm(np.array([0.12, 0.72, 0.68]))
-    blade_flat_0 = _norm(np.cross(blade_dir_0, np.array([0.0, 0.0, 1.0])))
+    wh = "r" if str(p.get("weapon_hand", "l")).lower().startswith("r") else "l"
+    R_wep = part_R[f"forearm_{wh}"] @ _rot_x(p.get("sword_pitch", 0.0)) @ _rot_y(p.get("sword_yaw", 0.0)) @ _rot_z(p.get("sword_roll", 0.0))
+    fist = j[f"{wh}_wrist"] + 0.16 * (j[f"{wh}_wrist"] - j[f"{wh}_elbow"])
+    blade_dir_0 = _norm(np.array([0.06 if wh == "l" else -0.06, 0.34, 0.94]))
+    blade_flat_0 = _norm(np.cross(blade_dir_0, np.array([0.0, 1.0, 0.0])))
     sword_3d = {
-        "grip": l_fist,
+        "grip": fist,
         "dir": R_wep @ blade_dir_0,
         "flat": R_wep @ blade_flat_0,
         "len": 0.92,
@@ -178,7 +179,7 @@ def sample_clip_pose(clip: str, u: float, root_yaw: float = 0.0) -> dict[str, fl
             "thigh_r_out": -4.0, "thigh_r_fwd": 28.0 * s, "knee_r_bend": 6.0 + 38.0 * max(0.0, c),
             "thigh_l_out": -4.0, "thigh_l_fwd": -28.0 * s, "knee_l_bend": 6.0 + 38.0 * max(0.0, -c),
             "bob_y": -0.025 * abs(s),
-            "sword_pitch": -18.0 + 8.0 * s,
+            "sword_pitch": -32.0 + 8.0 * s,
         }
     if clip == "idle":
         s = math.sin(2.0 * math.pi * u)
@@ -191,55 +192,69 @@ def sample_clip_pose(clip: str, u: float, root_yaw: float = 0.0) -> dict[str, fl
             "thigh_r_out": -3.0, "thigh_r_fwd": 6.0, "knee_r_bend": 12.0,
             "thigh_l_out": -3.0, "thigh_l_fwd": -4.0, "knee_l_bend": 10.0,
             "bob_y": -0.012 * (0.5 + 0.5 * s),
-            "sword_pitch": -14.0 + 3.0 * s,
+            "sword_pitch": -28.0 + 3.0 * s,
         }
     if clip == "attack":
-        base = {
+        # Overhead-to-cross-body cleave: guard -> high overhead windup -> downward slash -> low follow-through -> guard
+        guard = {
             "root_yaw": root_yaw,
-            "torso_yaw": -10.0, "torso_pitch": 6.0, "torso_roll": 0.0,
-            "head_yaw": 10.0, "head_pitch": -3.0,
-            "arm_r_out": -6.0, "arm_r_fwd": 12.0, "arm_r_yaw": 0.0, "elbow_r_flex": 20.0,
-            "arm_l_out": 4.0, "arm_l_fwd": 16.0, "arm_l_yaw": 0.0, "elbow_l_flex": 18.0,
+            "torso_yaw": -8.0, "torso_pitch": 6.0, "torso_roll": 0.0,
+            "head_yaw": 8.0, "head_pitch": -3.0,
+            "arm_r_out": -4.0, "arm_r_fwd": 22.0, "arm_r_yaw": 0.0, "elbow_r_flex": 34.0,
+            "arm_l_out": 4.0, "arm_l_fwd": 24.0, "arm_l_yaw": 0.0, "elbow_l_flex": 34.0,
             "thigh_r_fwd": 14.0, "knee_r_bend": 18.0, "thigh_r_out": -2.0,
             "thigh_l_fwd": -10.0, "knee_l_bend": 16.0, "thigh_l_out": -2.0,
             "root_z": 0.0, "bob_y": -0.02,
-            "sword_pitch": -10.0, "sword_yaw": 0.0, "sword_roll": 0.0,
+            "sword_pitch": -26.0, "sword_yaw": 0.0, "sword_roll": 0.0,
         }
         windup = {
             "root_yaw": root_yaw,
-            "torso_yaw": 44.0, "torso_pitch": -12.0, "torso_roll": -8.0,
-            "head_yaw": -38.0, "head_pitch": 6.0,
-            "arm_r_out": 10.0, "arm_r_fwd": 46.0, "arm_r_yaw": -20.0, "elbow_r_flex": 34.0,
-            "arm_l_out": 52.0, "arm_l_fwd": -68.0, "arm_l_yaw": 26.0, "elbow_l_flex": 42.0,
-            "thigh_r_fwd": 22.0, "knee_r_bend": 26.0, "thigh_r_out": 0.0,
-            "thigh_l_fwd": -20.0, "knee_l_bend": 22.0, "thigh_l_out": 0.0,
-            "root_z": -0.10, "bob_y": -0.04,
-            "sword_pitch": -52.0, "sword_yaw": -20.0, "sword_roll": 25.0,
+            "torso_yaw": 38.0, "torso_pitch": -12.0, "torso_roll": -8.0,
+            "head_yaw": -34.0, "head_pitch": 6.0,
+            "arm_r_out": 8.0, "arm_r_fwd": 44.0, "arm_r_yaw": -16.0, "elbow_r_flex": 38.0,
+            "arm_l_out": 24.0, "arm_l_fwd": 134.0, "arm_l_yaw": 18.0, "elbow_l_flex": 52.0,
+            "thigh_r_fwd": 22.0, "knee_r_bend": 24.0, "thigh_r_out": 0.0,
+            "thigh_l_fwd": -18.0, "knee_l_bend": 22.0, "thigh_l_out": 0.0,
+            "root_z": -0.08, "bob_y": -0.03,
+            "sword_pitch": -44.0, "sword_yaw": -14.0, "sword_roll": 22.0,
         }
-        strike = {
+        mid_cleave = {
             "root_yaw": root_yaw,
-            "torso_yaw": -42.0, "torso_pitch": 18.0, "torso_roll": 8.0,
-            "head_yaw": 38.0, "head_pitch": -8.0,
-            "arm_r_out": 14.0, "arm_r_fwd": -38.0, "arm_r_yaw": 12.0, "elbow_r_flex": 25.0,
-            "arm_l_out": 8.0, "arm_l_fwd": 78.0, "arm_l_yaw": -10.0, "elbow_l_flex": 6.0,
+            "torso_yaw": -10.0, "torso_pitch": 10.0, "torso_roll": 4.0,
+            "head_yaw": 10.0, "head_pitch": -4.0,
+            "arm_r_out": 6.0, "arm_r_fwd": -6.0, "arm_r_yaw": 4.0, "elbow_r_flex": 28.0,
+            "arm_l_out": 6.0, "arm_l_fwd": 72.0, "arm_l_yaw": -10.0, "elbow_l_flex": 14.0,
+            "thigh_r_fwd": -4.0, "knee_r_bend": 18.0, "thigh_r_out": 0.0,
+            "thigh_l_fwd": 18.0, "knee_l_bend": 24.0, "thigh_l_out": 0.0,
+            "root_z": 0.08, "bob_y": -0.04,
+            "sword_pitch": 14.0, "sword_yaw": -12.0, "sword_roll": -10.0,
+        }
+        follow = {
+            "root_yaw": root_yaw,
+            "torso_yaw": -38.0, "torso_pitch": 20.0, "torso_roll": 8.0,
+            "head_yaw": 34.0, "head_pitch": -8.0,
+            "arm_r_out": 12.0, "arm_r_fwd": -32.0, "arm_r_yaw": 12.0, "elbow_r_flex": 26.0,
+            "arm_l_out": -20.0, "arm_l_fwd": 18.0, "arm_l_yaw": -28.0, "elbow_l_flex": 16.0,
             "thigh_r_fwd": -18.0, "knee_r_bend": 14.0, "thigh_r_out": 0.0,
             "thigh_l_fwd": 32.0, "knee_l_bend": 30.0, "thigh_l_out": 0.0,
             "root_z": 0.16, "bob_y": -0.06,
-            "sword_pitch": 44.0, "sword_yaw": -18.0, "sword_roll": -25.0,
+            "sword_pitch": 46.0, "sword_yaw": -22.0, "sword_roll": -26.0,
         }
 
         def lerp_d(a, b, t):
             return {k: a[k] + (b[k] - a[k]) * t for k in a}
 
-        if u < 0.12:
-            return base
-        if u < 0.46:
-            return lerp_d(base, windup, _ease_in_out((u - 0.12) / 0.34))
-        if u < 0.56:
-            return lerp_d(windup, strike, _ease_out_cubic((u - 0.46) / 0.10))
-        if u < 0.70:
-            return lerp_d(strike, base, 0.08 * ((u - 0.56) / 0.14))
-        return lerp_d(lerp_d(strike, base, 0.08), base, _ease_in_out((u - 0.70) / 0.30))
+        if u < 0.10:
+            return guard
+        if u < 0.44:
+            return lerp_d(guard, windup, _ease_in_out((u - 0.10) / 0.34))
+        if u < 0.53:
+            return lerp_d(windup, mid_cleave, _ease_out_cubic((u - 0.44) / 0.09))
+        if u < 0.63:
+            return lerp_d(mid_cleave, follow, _ease_out_cubic((u - 0.53) / 0.10))
+        if u < 0.74:
+            return lerp_d(follow, guard, 0.06 * ((u - 0.63) / 0.11))
+        return lerp_d(lerp_d(follow, guard, 0.06), guard, _ease_in_out((u - 0.74) / 0.26))
     if clip == "recoil":
         t = _ease_out_cubic(u / 0.28) if u < 0.28 else (1.0 - _ease_in_out((u - 0.28) / 0.72))
         return {
@@ -251,7 +266,7 @@ def sample_clip_pose(clip: str, u: float, root_yaw: float = 0.0) -> dict[str, fl
             "thigh_r_fwd": 10.0 * t, "knee_r_bend": 12.0 + 18.0 * t,
             "thigh_l_fwd": -12.0 * t, "knee_l_bend": 10.0 + 16.0 * t,
             "root_z": -0.10 * t, "bob_y": -0.04 * t,
-            "sword_pitch": -25.0 * t,
+            "sword_pitch": -34.0 - 16.0 * t,
         }
     if clip == "turn360":
         return sample_clip_pose("walk", (u * 2.0) % 1.0, root_yaw=root_yaw + 360.0 * u)
@@ -467,28 +482,29 @@ def _warp_weapon_pm(
     return _over_premultiplied(canvas_pm, np.asarray(warped, dtype=np.float32))
 
 
-def render_pose(
+def evaluate_pose_frame(
     bank: OrbitViewBank,
-    pose_params: dict[str, float],
+    pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
     *,
     cam_az_deg: float = 0.0,
     size: int = 320,
     ortho_pad: float = 1.18,
     prev_choices: dict[str, int] | None = None,
-    weapon: tuple[Image.Image, tuple[float, float]] | None = None,
-) -> tuple[Image.Image, dict[str, int], tuple[float, float]]:
-    """Render one transparent straight-alpha RGBA frame from the view bank.
+    include_weapon: bool = False,
+) -> dict[str, Any]:
+    """Evaluate one 3D pose from camera azimuth `cam_az_deg` into 2D bone transforms, 24-angle slot picks, and 3D Z-order.
 
-    Returns `(rgba_image, active_part_frames, foot_anchor_xy)`.
+    Shared by BOTH offline sprite-sheet baking (`render_pose`) and live runtime Catchlight compilation (`build_orbit_clm`).
     """
     cam = make_ortho_camera(cam_az_deg, bank.pitch_deg, bank.target, bank.ortho_scale * ortho_pad)
     v_to_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
-    j_pose, part_R, sword_3d = pose_skeleton_3d(bank.rest_joints, pose_params)
+    j_pose, part_R, sword_3d = pose_state
     anchors_pose = part_anchors_3d(j_pose)
     canvas_scale = (size / bank.size) / ortho_pad
 
-    draw_items = []
+    raw_items: list[tuple[float, str, dict[str, Any]]] = []
     new_choices: dict[str, int] = {}
+    parts_out: dict[str, dict[str, Any]] = {}
     for p in ORBIT_PARTS:
         pa, pb, _ = anchors_pose[p]
         ax, ay, az = project_point(pa, cam, size)
@@ -505,46 +521,135 @@ def render_pose(
         prev_f = prev_choices.get(p) if prev_choices else None
         entry, flip_x = bank.select_best(p, d_live, prev_frame=prev_f)
         new_choices[p] = int(entry["frame"])
-        draw_items.append((mid_z, "part", p, entry, flip_x, (ax, ay), (bx, by)))
 
-    if weapon is not None:
+        dst_ang = math.atan2(by - ay, bx - ax)
+        dst_len = math.hypot(bx - ax, by - ay)
+        limits = (0.96, 1.04) if p in ("torso", "head") else (0.76, 1.22)
+        s_along = dst_len / max(float(entry["length_px"]) * canvas_scale, 4.0)
+        s_along = max(limits[0], min(limits[1], s_along))
+        src_part = (
+            p[:-2] + ("_l" if p.endswith("_r") else "_r")
+            if flip_x and p.endswith(("_r", "_l"))
+            else p
+        )
+        rec = {
+            "part": p,
+            "src_part": src_part,
+            "entry": entry,
+            "frame": int(entry["frame"]),
+            "flip_x": bool(flip_x),
+            "anchor_px": (ax, ay),
+            "tip_px": (bx, by),
+            "dst_ang": dst_ang,
+            "dst_len": dst_len,
+            "s_along": s_along,
+            "limits": limits,
+            "mid_z": mid_z,
+        }
+        parts_out[p] = rec
+        raw_items.append((mid_z, p, rec))
+
+    weapon_out: dict[str, Any] | None = None
+    if include_weapon:
         grip = sword_3d["grip"]
+        tip = grip + sword_3d["dir"] * sword_3d["len"]
         mid_b = grip + sword_3d["dir"] * (0.35 * sword_3d["len"])
-        _, _, zg = project_point(grip, cam, size)
+        gx, gy, zg = project_point(grip, cam, size)
+        tx, ty, _ = project_point(tip, cam, size)
         _, _, zm = project_point(mid_b, cam, size)
-        draw_items.append((0.65 * zg + 0.35 * zm - 0.01, "weapon", "weapon", None, False, None, None))
+        w_z = 0.65 * zg + 0.35 * zm - 0.01
+        w_ang = math.atan2(ty - gy, tx - gx)
+        proj_len = math.hypot(tx - gx, ty - gy)
+        px_per_m = size / float(cam["ortho_scale"])
+        full_blade_px = sword_3d["len"] * px_per_m
+        fore = max(0.24, min(1.15, proj_len / max(full_blade_px, 1.0)))
+        flat_vis = abs(float(np.dot(sword_3d["flat"], v_to_cam)))
+        width_scale = 0.42 + 0.58 * flat_vis
+        weapon_out = {
+            "grip_px": (gx, gy),
+            "ang": w_ang,
+            "full_blade_px": full_blade_px,
+            "fore": fore,
+            "width_scale": width_scale,
+            "mid_z": w_z,
+        }
+        raw_items.append((w_z, "weapon", weapon_out))
 
-    draw_items.sort(key=lambda it: it[0])
-    canvas_pm = np.zeros((size, size, 4), dtype=np.float32)
-    for _, kind, p, entry, flip_x, a_px, b_px in draw_items:
-        if kind == "weapon" and weapon is not None:
-            canvas_pm = _warp_weapon_pm(canvas_pm, weapon[0], weapon[1], sword_3d, cam, size)
-        else:
-            sprite_pm = bank.images[entry["_img_key"]]
-            ax, ay = a_px
-            bx, by = b_px
-            dst_ang = math.atan2(by - ay, bx - ax)
-            dst_len = math.hypot(bx - ax, by - ay)
-            limits = (0.96, 1.04) if p in ("torso", "head") else (0.76, 1.22)
-            canvas_pm = _warp_part_pm(
-                canvas_pm, sprite_pm, tuple(entry["anchor_local"]), float(entry["angle_rad"]),
-                float(entry["length_px"]), (ax, ay), dst_ang, dst_len, canvas_scale, limits, flip_x=flip_x,
-            )
+    raw_items.sort(key=lambda it: it[0])
+    for rank, (_, key, rec) in enumerate(raw_items):
+        rec["z_rank"] = float(rank)
 
-    # Unpremultiply cleanly to straight RGBA
-    a = canvas_pm[..., 3:4]
-    safe_a = np.where(a > 1e-3, a, 1.0)
-    rgb = np.where(a > 1e-3, canvas_pm[..., :3] * (255.0 / safe_a), 0.0)
-    out = np.concatenate([rgb, a], axis=-1).clip(0, 255).astype(np.uint8)
-
-    # Footpoint anchor: midpoint between ground projection of rest feet
     feet_3d = np.array([
         0.5 * (bank.rest_joints["r_ankle"][0] + bank.rest_joints["l_ankle"][0]),
         0.0,
         0.5 * (bank.rest_joints["r_ankle"][2] + bank.rest_joints["l_ankle"][2]),
     ], dtype=np.float64)
     fx, fy, _ = project_point(feet_3d, cam, size)
-    return Image.fromarray(out, "RGBA"), new_choices, (fx, fy)
+
+    return {
+        "cam": cam,
+        "canvas_scale": canvas_scale,
+        "parts": parts_out,
+        "weapon": weapon_out,
+        "sword_3d": sword_3d,
+        "draw_order": [k for _, k, _ in raw_items],
+        "choices": new_choices,
+        "foot_anchor": (fx, fy),
+    }
+
+
+def render_pose(
+    bank: OrbitViewBank,
+    pose_params: dict[str, float] | tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
+    *,
+    cam_az_deg: float = 0.0,
+    size: int = 320,
+    ortho_pad: float = 1.18,
+    prev_choices: dict[str, int] | None = None,
+    weapon: tuple[Image.Image, tuple[float, float]] | None = None,
+) -> tuple[Image.Image, dict[str, int], tuple[float, float]]:
+    """Render one transparent straight-alpha RGBA frame from the view bank.
+
+    `pose_params` may be either a procedural FK parameter dict or a pre-posed `(j_pose, part_R, sword_3d)`
+    tuple (for example from `orbit_mocap.load_mocap_clip`).
+    """
+    pose_state = pose_skeleton_3d(bank.rest_joints, pose_params) if isinstance(pose_params, dict) else pose_params
+    ev = evaluate_pose_frame(
+        bank,
+        pose_state,
+        cam_az_deg=cam_az_deg,
+        size=size,
+        ortho_pad=ortho_pad,
+        prev_choices=prev_choices,
+        include_weapon=weapon is not None,
+    )
+    canvas_pm = np.zeros((size, size, 4), dtype=np.float32)
+    for key in ev["draw_order"]:
+        if key == "weapon" and weapon is not None:
+            canvas_pm = _warp_weapon_pm(canvas_pm, weapon[0], weapon[1], ev["sword_3d"], ev["cam"], size)
+        else:
+            rec = ev["parts"][key]
+            entry = rec["entry"]
+            sprite_pm = bank.images[entry["_img_key"]]
+            canvas_pm = _warp_part_pm(
+                canvas_pm,
+                sprite_pm,
+                tuple(entry["anchor_local"]),
+                float(entry["angle_rad"]),
+                float(entry["length_px"]),
+                rec["anchor_px"],
+                rec["dst_ang"],
+                rec["dst_len"],
+                ev["canvas_scale"],
+                rec["limits"],
+                flip_x=rec["flip_x"],
+            )
+
+    a = canvas_pm[..., 3:4]
+    safe_a = np.where(a > 1e-3, a, 1.0)
+    rgb = np.where(a > 1e-3, canvas_pm[..., :3] * (255.0 / safe_a), 0.0)
+    out = np.concatenate([rgb, a], axis=-1).clip(0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGBA"), ev["choices"], ev["foot_anchor"]
 
 
 # --- Sprite-Sheet Packing & Baking -----------------------------------------------------------
@@ -562,12 +667,15 @@ def bake_orbit_sheet(
     outfit_parts: tuple[str, ...] = OUTFIT_DEFAULT_PARTS,
     head_bank: Path | None = None,
     weapon_path: Path | None = None,
+    weapon_hand: str = "l",
+    mocap_path: Path | None = None,
+    mocap_clip: str | None = None,
     out_dir: Path | None = None,
     preview_mp4: Path | None = None,
 ) -> dict[str, Any]:
     """Bake an orbit view-bank animation into standard `puppet-studio` transparent RGBA sprite sheet + JSON-Hash."""
-    if clip not in CLIPS:
-        raise ValueError(f"Unknown clip {clip!r}; expected one of {CLIPS}")
+    if mocap_path is None and clip not in CLIPS:
+        raise ValueError(f"Unknown clip {clip!r}; expected one of {CLIPS} (or pass --mocap <file.glb>)")
     b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
     overrides: dict[str, Path] = {}
     if outfit_bank is not None:
@@ -581,9 +689,28 @@ def bake_orbit_sheet(
     bank = OrbitViewBank(b_dir, overrides=overrides or None)
     weapon = load_weapon_sprite(weapon_path) if weapon_path is not None else None
 
-    spec_def = CLIP_DEFAULTS[clip]
-    n_frames = frames_count or int(spec_def["frames"])
-    use_fps = fps or int(spec_def["fps"])
+    mocap_poses: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]] | None = None
+    if mocap_path is not None:
+        from .orbit_mocap import load_mocap_clip
+
+        mocap_poses, mocap_fps, resolved_mc = load_mocap_clip(
+            mocap_path,
+            bank.rest_joints,
+            clip_name=mocap_clip,
+            frames_count=frames_count,
+            fps=fps or 16,
+            weapon_hand=weapon_hand,
+        )
+        n_frames = len(mocap_poses)
+        use_fps = fps or mocap_fps
+        is_loop = any(tok in resolved_mc.lower() for tok in ("walk", "idle", "run", "strafe", "loop"))
+        clip_label = clip if clip and clip != "walk" else resolved_mc.lower().replace(" ", "_")
+    else:
+        spec_def = CLIP_DEFAULTS[clip]
+        n_frames = frames_count or int(spec_def["frames"])
+        use_fps = fps or int(spec_def["fps"])
+        is_loop = bool(spec_def["loop"])
+        clip_label = clip
 
     if facing == "all8":
         facings_to_render = list(zip(FACING_NAMES, FACING_YAWS))
@@ -599,9 +726,13 @@ def bake_orbit_sheet(
     for fname, az in facings_to_render:
         prev: dict[str, int] = {}
         for fi in range(n_frames):
-            u = fi / float(n_frames)
-            pose = sample_clip_pose(clip, u)
-            im, prev, anchor = render_pose(bank, pose, cam_az_deg=az, size=render_sz, prev_choices=prev, weapon=weapon)
+            if mocap_poses is not None:
+                pose_in: Any = mocap_poses[fi]
+            else:
+                u = fi / float(n_frames)
+                pose_in = sample_clip_pose(clip, u)
+                pose_in["weapon_hand"] = weapon_hand
+            im, prev, anchor = render_pose(bank, pose_in, cam_az_deg=az, size=render_sz, prev_choices=prev, weapon=weapon)
             raw_frames.append((fname, fi, im, anchor))
 
     # Tight union bbox across all rendered frames
@@ -622,7 +753,7 @@ def bake_orbit_sheet(
     fh = height
 
     # Shelf-pack uniform grid into `sheet.png` + `sheet.json` + `frames/`
-    target_dir = out_dir or (char_dir / "baked" / f"orbit_{clip}_{facing}")
+    target_dir = out_dir or (char_dir / "baked" / f"orbit_{clip_label}_{facing}")
     if target_dir.exists():
         shutil.rmtree(target_dir)
     frames_out = target_dir / "frames"
@@ -639,7 +770,7 @@ def bake_orbit_sheet(
 
     for idx, (fname, fi, im, (fx, fy)) in enumerate(raw_frames):
         cropped = im.crop((x0, y0, x1, y1)).resize((fw, fh), Image.LANCZOS)
-        frame_name = f"{char_dir.name}/{clip}_{fname}/f_{fi:04d}.png"
+        frame_name = f"{char_dir.name}/{clip_label}_{fname}/f_{fi:04d}.png"
         cropped.save(frames_out / f"f_{idx:04d}.png")
         col, row = idx % cols, idx // cols
         sheet.alpha_composite(cropped, (col * fw, row * fh))
@@ -662,7 +793,7 @@ def bake_orbit_sheet(
         }
         tp_frames[frame_name] = frame_entry
         manifest_frames.append(frame_entry)
-        clip_key = f"{clip}_{fname}" if facing == "all8" else clip
+        clip_key = f"{clip_label}_{fname}" if facing == "all8" else clip_label
         clip_ranges.setdefault(clip_key, []).append(idx)
         per_facing_frames.setdefault(fname, []).append((fi, cropped, ax_norm, ay_norm))
 
@@ -681,10 +812,10 @@ def bake_orbit_sheet(
     manifest = {
         "spec": "puppet-orbit-sheet/1",
         "character": char_dir.name,
-        "clip": clip,
+        "clip": clip_label,
         "facing": facing,
         "fps": use_fps,
-        "loop": bool(spec_def["loop"]),
+        "loop": is_loop,
         "frame_size": [fw, fh],
         "columns": cols,
         "rows": rows,
@@ -692,7 +823,7 @@ def bake_orbit_sheet(
         "anchor": anchor_px,
         "frames": manifest_frames,
         "animations": {
-            k: {"frames": v, "fps": use_fps, "loop": bool(spec_def["loop"])}
+            k: {"frames": v, "fps": use_fps, "loop": is_loop}
             for k, v in clip_ranges.items()
         },
         "overrides": {k: str(v) for k, v in overrides.items()},
@@ -704,7 +835,7 @@ def bake_orbit_sheet(
     per_facing_dirs: list[str] = []
     if facing == "all8" and out_dir is None:
         for fname, items in per_facing_frames.items():
-            fdir = char_dir / "baked" / f"{clip}_{fname}"
+            fdir = char_dir / "baked" / f"{clip_label}_{fname}"
             if fdir.exists():
                 shutil.rmtree(fdir)
             fdir.mkdir(parents=True)
@@ -726,9 +857,9 @@ def bake_orbit_sheet(
             f_sheet.save(fdir / "sheet.png")
             (fdir / "sheet-manifest.json").write_text(json.dumps({
                 "spec": "puppet-orbit-sheet/1",
-                "clip": f"{clip}_{fname}",
+                "clip": f"{clip_label}_{fname}",
                 "fps": use_fps,
-                "loop": bool(spec_def["loop"]),
+                "loop": is_loop,
                 "frame_size": [fw, fh],
                 "frames": f_frames,
             }, indent=2) + "\n")

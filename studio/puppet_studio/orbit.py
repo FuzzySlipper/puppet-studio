@@ -937,31 +937,334 @@ def entry_anchor_attached(entry: dict[str, Any], margin_px: float = 2.0) -> bool
     return (-margin_px <= ax <= bw + margin_px) and (-margin_px <= ay <= bh + margin_px)
 
 
-# --- Step 4: Rung 1 Single Multi-Facing Catchlight `.clm` (`facing` param 0..7) --------------
+# --- Step 4: Runtime 24-Angle View-Bank + Dynamic ZOrder Multi-Facing `.clm` -----------------
 
-def build_orbit_clm(char_dir: Path, *, bank_dir: Path | None = None) -> dict[str, Any]:
-    """Compile ONE Catchlight `.clm` (`build/orbit.clm`) holding all 8 unmirrored orbit facings.
+def _aligned_bone_mesh(
+    bw: float,
+    bh: float,
+    anchor_x: float,
+    anchor_y: float,
+    src_ang_ydown: float,
+    canvas_scale: float,
+    *,
+    flip_x: bool = False,
+    cols: int = 2,
+    rows: int = 2,
+) -> dict[str, Any]:
+    """Build a bone-aligned CCW grid mesh in Y-up Catchlight units with origin at the joint anchor and +X along the bone.
 
-    Switched by a `facing` parameter (`0..7` -> `s, sw, w, nw, n, ne, e, se`), using the same
-    piecewise `Opacity` binding mechanism as `wardrobe.py`, with 3D-projected `walk` motion
-    computed per facing from the template's 3D skeleton.
+    When `flip_x=True`, UVs are horizontally flipped (`u -> 1 - u`) while keeping positive CCW
+    vertex winding, so mirrored limb slots reuse the opposite limb's texture with zero triangle folds.
     """
+    ax_eff = (bw - anchor_x) if flip_x else anchor_x
+    src_ang_eff = (math.pi - src_ang_ydown) if flip_x else src_ang_ydown
+    # Pixel Y-down angle -> Y-up angle is `-src_ang_eff`; rotating by `-src_ang_yup = +src_ang_eff` aligns bone to +X.
+    ca, sa = math.cos(src_ang_eff), math.sin(src_ang_eff)
+
+    verts: list[float] = []
+    uvs: list[float] = []
+    for r in range(rows):
+        v = r / (rows - 1)
+        py = v * bh
+        ly = -(py - anchor_y) * canvas_scale
+        for c in range(cols):
+            u = c / (cols - 1)
+            px = u * bw
+            lx = (px - ax_eff) * canvas_scale
+            vx = ca * lx - sa * ly
+            vy = sa * lx + ca * ly
+            verts.extend([round(vx, 3), round(vy, 3)])
+            uvs.extend([round(1.0 - u if flip_x else u, 6), round(v, 6)])
+
+    indices: list[int] = []
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            i0 = r * cols + c
+            i1 = i0 + 1
+            i2 = i0 + cols
+            i3 = i2 + 1
+            indices.extend([i0, i2, i1, i1, i2, i3])
+    return {"verts": verts, "uvs": uvs, "indices": {"U16": indices}, "origin": [0.0, 0.0]}
+
+
+def _binding_2d(
+    param_x: str,
+    param_y: str,
+    node_id: str,
+    target: str,
+    xs: list[float],
+    ys: list[float],
+    grid_yx: list[list[float]],
+    *,
+    interpolate_mode: str = "Linear",
+) -> dict[str, Any]:
+    """Build a Catchlight 2D scalar binding (`cells` sorted by `(y, x)` for deterministic bytes)."""
+    cells = [
+        {"x": ix, "y": iy, "value": round(float(grid_yx[iy][ix]), 5)}
+        for iy in range(len(ys))
+        for ix in range(len(xs))
+    ]
+    return {
+        "params": [param_x, param_y],
+        "key_positions": [xs, ys],
+        "node": node_id,
+        "interpolate_mode": interpolate_mode,
+        "values": {target: {"cells": cells}},
+    }
+
+
+def _binding_2d_stepped_compact(
+    param_x: str,
+    param_y: str,
+    node_id: str,
+    target: str,
+    n_x: int,
+    n_y: int,
+    grid_yx: list[list[float]],
+) -> dict[str, Any]:
+    """Build a compact 2D `Stepped` binding keeping only Y transition frames at `(cf - 0.5) / (n_y - 1)`.
+
+    Shrinks sparse `Opacity` and `ZOrder` grids by ~10-20x while guaranteeing exact integer-frame
+    lookups with a full +-0.5 frame tolerance and midpoint switching during sub-frame playback.
+    """
+    denom_x = max(1, n_x - 1)
+    denom_y = max(1, n_y - 1)
+    # X keys: 0.0, then (i - 0.5)/denom_x for i=1..n_x-1, plus 1.0 (duplicates last facing)
+    xs = [0.0] + [round((i - 0.5) / denom_x, 6) for i in range(1, n_x)] + [1.0]
+    x_map = list(range(n_x)) + [n_x - 1]
+
+    # Y keys: always start at 0.0 (frame 0); emit (cf - 0.5)/denom_y only when ANY facing changes value
+    ys: list[float] = [0.0]
+    y_rows: list[list[float]] = [grid_yx[0]]
+    for cf in range(1, n_y):
+        if any(abs(grid_yx[cf][fi] - y_rows[-1][fi]) > 1e-5 for fi in range(n_x)):
+            ys.append(round((cf - 0.5) / denom_y, 6))
+            y_rows.append(grid_yx[cf])
+    if ys[-1] < 1.0:
+        ys.append(1.0)
+        y_rows.append(y_rows[-1])
+
+    cells = [
+        {"x": ix, "y": iy, "value": round(float(y_rows[iy][x_map[ix]]), 5)}
+        for iy in range(len(ys))
+        for ix in range(len(xs))
+    ]
+    return {
+        "params": [param_x, param_y],
+        "key_positions": [xs, ys],
+        "node": node_id,
+        "interpolate_mode": "Stepped",
+        "values": {target: {"cells": cells}},
+    }
+
+
+def _binding_1d_steps(param: str, node_id: str, target: str, values: list[float], *, interpolate_mode: str = "Nearest") -> dict[str, Any]:
+    denom = max(1, len(values) - 1)
+    xs = [round(i / denom, 6) for i in range(len(values))]
+    return {
+        "params": [param],
+        "key_positions": [xs],
+        "node": node_id,
+        "interpolate_mode": interpolate_mode,
+        "values": {
+            target: {
+                "cells": [{"x": i, "y": 0, "value": round(float(v), 5)} for i, v in enumerate(values)]
+            }
+        },
+    }
+
+
+def _wrap_angle(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def build_orbit_clm(
+    char_dir: Path,
+    *,
+    bank_dir: Path | None = None,
+    clips: list[str] | None = None,
+    outfits: list[tuple[str, Path]] | None = None,
+    heads: list[tuple[str, Path]] | None = None,
+    weapon_path: Path | None = None,
+    weapon_hand: str = "l",
+    mocaps: list[tuple[str, Path, str | None, str | None]] | None = None,
+    tex_size: int = 384,
+    frames_overrides: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Compile ONE runtime Catchlight `.clm` (`build/orbit.clm`) with full 24-angle bone-local view switching & dynamic 3D ZOrder.
+
+    Parameters exposed on the compiled `.clm`:
+      - `facing` (`0..7` -> `s, sw, w, nw, n, ne, e, se`): held by the host for unmirrored 8-dir rendering.
+      - `clip_frame` (`0..N-1`): driven by Catchlight clips (`idle`, `walk`, `attack`, `recoil`, `turn360`, plus any `--mocap`).
+      - `outfit` (`0=base`, `1..K`): optional live modular armor swaps compiled from shared-guide banks (`--outfit`).
+      - `head` (`0=base`, `1..M`): optional live modular head swaps compiled from shared-guide banks (`--head`).
+      - `weapon` (`0=off`, `1=on`, default `1`): optional 3D-oriented weapon (`--weapon`) sorted dynamically in 3D depth.
+
+    Only the 10 active parts (+ weapon) have `opacity > 0` on any frame; Catchlight culls all `opacity == 0`
+    view slots before drawing, and textures are downscaled to `tex_size` (default `384px` full canvas -> ~3–4 MB VRAM).
+    """
+    from .orbit_bake import (
+        CLIP_DEFAULTS,
+        OUTFIT_DEFAULT_PARTS,
+        OrbitViewBank,
+        evaluate_pose_frame,
+        pose_skeleton_3d,
+        sample_clip_pose,
+    )
+    from .segment import border_chroma_key, key_green_pockets
+
     b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
-    manifest = json.loads((b_dir / "manifest.json").read_text())
-    g_dir = Path(manifest["guide_dir"])
-    cam_doc = json.loads((g_dir / "cameras.json").read_text())
-    cam_by_f = {int(c["frame"]): c for c in cam_doc["cameras"]}
-    joints = {k: np.array(v, dtype=np.float64) for k, v in cam_doc["joints_m"].items()}
-    anchors = part_anchors_3d(joints)
-    w = int(manifest["size"])
+    base_bank = OrbitViewBank(b_dir)
+    bank_size = base_bank.size
 
-    # Load template skeleton for 3D walk_turns (fallback to lineup-front if guide came from a custom template)
-    template = load_template(cam_doc.get("template_id") or "lineup-front")
-    base_skel = template["skeleton"]
+    # Resolve modular outfit and head banks
+    def _resolve_bank_dir(p: Path) -> Path:
+        cand = p / ORBIT_DIR / "bank"
+        return cand if cand.exists() else p
 
+    outfit_banks: list[tuple[str, OrbitViewBank, Path]] = []
+    for oname, opath in (outfits or []):
+        ob_dir = _resolve_bank_dir(opath)
+        outfit_banks.append((oname, OrbitViewBank(ob_dir), ob_dir))
+
+    head_banks: list[tuple[str, OrbitViewBank, Path]] = []
+    for hname, hpath in (heads or []):
+        hb_dir = _resolve_bank_dir(hpath)
+        head_banks.append((hname, OrbitViewBank(hb_dir), hb_dir))
+
+    # Build clip timeline: list of (clip_name, fps, list_of_pose_states)
+    requested_clips = list(clips) if clips is not None else ["idle", "walk", "attack", "recoil", "turn360"]
+    clip_defs: list[tuple[str, int, list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]]]] = []
+    for cname in requested_clips:
+        if cname not in CLIP_DEFAULTS:
+            raise ValueError(f"Unknown built-in orbit clip {cname!r}; expected one of {tuple(CLIP_DEFAULTS)}")
+        cdef = CLIP_DEFAULTS[cname]
+        nf = (frames_overrides or {}).get(cname, int(cdef["frames"]))
+        fps = int(cdef["fps"])
+        poses = []
+        for fi in range(nf):
+            params_f = sample_clip_pose(cname, fi / float(nf))
+            params_f["weapon_hand"] = weapon_hand
+            poses.append(pose_skeleton_3d(base_bank.rest_joints, params_f))
+        clip_defs.append((cname, fps, poses))
+
+    if mocaps:
+        from .orbit_mocap import load_mocap_clip
+
+        for mc_name, mc_path, mc_clip, mc_hand in mocaps:
+            nf_override = (frames_overrides or {}).get(mc_name)
+            mposes, mfps, _ = load_mocap_clip(
+                mc_path,
+                base_bank.rest_joints,
+                clip_name=mc_clip,
+                frames_count=nf_override,
+                fps=16,
+                weapon_hand=mc_hand or weapon_hand,
+            )
+            clip_defs.append((mc_name, mfps, mposes))
+
+    world_size = 1000
+    ortho_pad = 1.24
+    n_facings = len(FACING_NAMES)
+    total_frames = sum(len(poses) for _, _, poses in clip_defs)
+    if total_frames < 2:
+        raise ValueError("build_orbit_clm requires at least 2 total animation frames.")
+
+    # Evaluate every (facing, clip_frame) using the exact same 3D evaluator as `orbit bake`
+    clip_ranges: list[tuple[str, int, int, int]] = []  # (name, fps, start_f, length)
+    eval_grid: list[list[dict[str, Any]]] = [[None] * n_facings for _ in range(total_frames)]  # type: ignore[list-item]
+    used_slots: dict[str, set[tuple[str, int, bool]]] = {p: set() for p in ORBIT_PARTS}
+
+    cursor = 0
+    for cname, fps, poses in clip_defs:
+        n_f = len(poses)
+        clip_ranges.append((cname, fps, cursor, n_f))
+        for fi, az in enumerate(FACING_YAWS):
+            prev: dict[str, int] = {}
+            for k, pose_state in enumerate(poses):
+                ev = evaluate_pose_frame(
+                    base_bank,
+                    pose_state,
+                    cam_az_deg=az,
+                    size=world_size,
+                    ortho_pad=ortho_pad,
+                    prev_choices=prev,
+                    include_weapon=weapon_path is not None,
+                )
+                prev = ev["choices"]
+                eval_grid[cursor + k][fi] = ev
+                for p in ORBIT_PARTS:
+                    rec = ev["parts"][p]
+                    used_slots[p].add((rec["src_part"], rec["frame"], rec["flip_x"]))
+        cursor += n_f
+
+    # Prepare downscaled straight-RGBA textures in `build/orbit-tex/`
     build_dir = char_dir / "build"
-    build_dir.mkdir(parents=True, exist_ok=True)
+    tex_dir = build_dir / "orbit-tex"
+    if tex_dir.exists():
+        shutil.rmtree(tex_dir)
+    tex_dir.mkdir(parents=True)
+
+    tex_scale = min(1.0, float(tex_size) / float(max(1, bank_size)))
     textures: list[dict[str, Any]] = []
+    saved_tex: dict[tuple[str, str, int], str] = {}
+    decoded_vram_bytes = 0
+
+    def ensure_part_texture(variant_key: str, src_dir: Path, src_part: str, entry: dict[str, Any]) -> str:
+        nonlocal decoded_vram_bytes
+        f_num = int(entry["frame"])
+        tkey = (variant_key, src_part, f_num)
+        if tkey in saved_tex:
+            return saved_tex[tkey]
+        tex_id = f"tex_{variant_key}_{src_part}_f{f_num:02d}"
+        rel_name = f"{variant_key}_{src_part}_f{f_num:02d}.png"
+        im = Image.open(src_dir / entry["file"]).convert("RGBA")
+        nw = max(2, int(round(im.width * tex_scale)))
+        nh = max(2, int(round(im.height * tex_scale)))
+        if nw != im.width or nh != im.height:
+            im = im.resize((nw, nh), Image.LANCZOS)
+        im.save(tex_dir / rel_name)
+        decoded_vram_bytes += nw * nh * 4
+        textures.append({"id": tex_id, "file": rel_name, "alpha": "Straight"})
+        saved_tex[tkey] = tex_id
+        return tex_id
+
+    # Lookup helper: find matching `(src_part, frame)` entry in a variant bank (fallback to nearest frame)
+    def lookup_variant_entry(vbank: OrbitViewBank, src_part: str, frame_num: int) -> dict[str, Any]:
+        entries = vbank.entries[src_part]
+        for e in entries:
+            if int(e["frame"]) == frame_num:
+                return e
+        return min(entries, key=lambda e: abs(int(e["frame"]) - frame_num))
+
+    # Prepare optional weapon texture (straight RGBA, chroma-keyed)
+    weapon_meta: dict[str, Any] | None = None
+    if weapon_path is not None:
+        raw_w = Image.open(weapon_path).convert("RGBA")
+        keyed_w = key_green_pockets(border_chroma_key(raw_w), edge_px=2)
+        arr_w = np.asarray(keyed_w)
+        ys_w, xs_w = np.nonzero(arr_w[..., 3] > 20)
+        if len(ys_w) == 0:
+            raise ValueError(f"Weapon image {weapon_path} is empty after chroma-keying.")
+        wx0, wx1 = int(xs_w.min()), int(xs_w.max()) + 1
+        wy0, wy1 = int(ys_w.min()), int(ys_w.max()) + 1
+        w_crop = keyed_w.crop((wx0, wy0, wx1, wy1))
+        grip_u = (0.5 * raw_w.width - wx0) / w_crop.width
+        grip_v = (0.81 * raw_w.height - wy0) / w_crop.height
+        w_nw = max(2, int(round(w_crop.width * min(1.0, max(tex_scale, 0.45)))))
+        w_nh = max(2, int(round(w_crop.height * min(1.0, max(tex_scale, 0.45)))))
+        w_out = w_crop.resize((w_nw, w_nh), Image.LANCZOS)
+        w_out.save(tex_dir / "weapon.png")
+        decoded_vram_bytes += w_nw * w_nh * 4
+        textures.append({"id": "tex_weapon", "file": "weapon.png", "alpha": "Straight"})
+        weapon_meta = {
+            "crop_w": float(w_crop.width),
+            "crop_h": float(w_crop.height),
+            "grip_u": grip_u,
+            "grip_v": grip_v,
+        }
+
+    # Assemble nodes & bindings
     nodes: list[dict[str, Any]] = [
         {
             "id": "root",
@@ -975,23 +1278,22 @@ def build_orbit_clm(char_dir: Path, *, bank_dir: Path | None = None) -> dict[str
         }
     ]
     bindings: list[dict[str, Any]] = []
+    xs_facing = [round(i / max(1, n_facings - 1), 6) for i in range(n_facings)]
+    ys_frames = [round(i / max(1, total_frames - 1), 6) for i in range(total_frames)]
 
-    def img_to_world(x: float, y: float) -> tuple[float, float]:
-        return (x - w / 2.0, w - y)
-
-    def make_group(nid: str, parent: str, tx: float = 0.0, ty: float = 0.0) -> dict[str, Any]:
+    def make_group(nid: str, parent: str) -> dict[str, Any]:
         return {
             "id": nid, "parent": parent, "name": nid, "enabled": True, "z_order": 0.0,
-            "transform": _default_transform(tx, ty), "lock_to_root": False, "kind": "Group",
+            "transform": _default_transform(), "lock_to_root": False, "kind": "Group",
         }
 
-    def make_part(nid: str, parent: str, tex_id: str, pw: float, ph: float, tx: float, ty: float, z: float) -> dict[str, Any]:
+    def make_part_mesh(nid: str, parent: str, tex_id: str, mesh: dict[str, Any]) -> dict[str, Any]:
         return {
-            "id": nid, "parent": parent, "name": nid, "enabled": True, "z_order": z,
-            "transform": _default_transform(tx, ty), "lock_to_root": False,
+            "id": nid, "parent": parent, "name": nid, "enabled": True, "z_order": 0.0,
+            "transform": _default_transform(), "lock_to_root": False,
             "kind": {
                 "Part": {
-                    "mesh": _grid_mesh(pw, ph, 4, 4),
+                    "mesh": mesh,
                     "albedo": tex_id,
                     "opacity": 1.0,
                     "blend_mode": "Normal",
@@ -1004,118 +1306,177 @@ def build_orbit_clm(char_dir: Path, *, bank_dir: Path | None = None) -> dict[str
             },
         }
 
-    facing_items = list(manifest["facing_frames"].items())
-    n_facings = len(facing_items)
-    # Build one facing subtree per direction; opacity switches cleanly on `facing` = 0 .. n_facings-1
-    part_by_frame = {
-        p: {int(e["frame"]): e for e in manifest["parts"][p]}
-        for p in ORBIT_PARTS
-    }
+    # Track world bounds across all facings & clips for clean viewport rect
+    min_x, max_x, min_y, max_y = 1e9, -1e9, 1e9, -1e9
+    canvas_scale = (world_size / float(bank_size)) / ortho_pad
+    has_outfits = len(outfit_banks) > 0
+    has_heads = len(head_banks) > 0
 
-    for idx, (fname, f_id) in enumerate(facing_items):
-        cam = cam_by_f[int(f_id)]
-        f_root = f"facing_{fname}"
-        nodes.append(make_group(f_root, "root"))
+    for p in ORBIT_PARTS:
+        p_group = f"{p}_p"
+        nodes.append(make_group(p_group, "root"))
 
-        # Project all 3D joints and exact part anchors for this facing
-        proj = {k: project_point(v, cam, w) for k, v in joints.items()}
-        world = {k: img_to_world(v[0], v[1]) for k, v in proj.items()}
-        anchor_world = {
-            p: img_to_world(*project_point(anchors[p][0], cam, w)[:2])
-            for p in ORBIT_PARTS
-        }
+        tx_grid = [[0.0] * n_facings for _ in range(total_frames)]
+        ty_grid = [[0.0] * n_facings for _ in range(total_frames)]
+        rz_grid = [[0.0] * n_facings for _ in range(total_frames)]
+        sx_grid = [[1.0] * n_facings for _ in range(total_frames)]
+        z_grid = [[0.0] * n_facings for _ in range(total_frames)]
 
-        # Compute depth-sorted z_order for this facing from actual 3D midpoint depths
-        depths: dict[str, float] = {}
-        for p in ORBIT_PARTS:
-            pa, pb, _ = anchors[p]
-            _, _, da = project_point(pa, cam, w)
-            _, _, db = project_point(pb, cam, w)
-            depths[p] = 0.5 * (da + db) + (0.04 if p == "head" else 0.0)
-        z_rank = {p: float(rank) for rank, p in enumerate(sorted(ORBIT_PARTS, key=lambda k: depths[k]))}
+        for _, _, start_f, n_f in clip_ranges:
+            for fi in range(n_facings):
+                prev_rz: float | None = None
+                for k in range(n_f):
+                    cf = start_f + k
+                    ev = eval_grid[cf][fi]
+                    rec = ev["parts"][p]
+                    fx, fy = ev["foot_anchor"]
+                    ax, ay = rec["anchor_px"]
+                    bx, by = rec["tip_px"]
+                    wx, wy = ax - fx, fy - ay
+                    tx_grid[cf][fi] = wx
+                    ty_grid[cf][fi] = wy
+                    rz = -rec["dst_ang"]
+                    if prev_rz is not None:
+                        rz = prev_rz + _wrap_angle(rz - prev_rz)
+                    prev_rz = rz
+                    rz_grid[cf][fi] = rz
+                    sx_grid[cf][fi] = rec["s_along"]
+                    z_grid[cf][fi] = rec["z_rank"]
+                    # Track rough extents around both endpoints
+                    for ex, ey in ((wx, wy), (bx - fx, fy - by)):
+                        min_x, max_x = min(min_x, ex), max(max_x, ex)
+                        min_y, max_y = min(min_y, ey), max(max_y, ey)
 
-        # Build joint pivots for this facing using the exact same proximal anchors as `build_bank`
-        pelvis_w = anchor_world["torso"]
-        ua_r_w = anchor_world["upperarm_r"]
-        ua_l_w = anchor_world["upperarm_l"]
-        pivots_def = {
-            "torso": (f"{f_root}__torso_p", f_root, pelvis_w[0], pelvis_w[1]),
-            "head": (f"{f_root}__head_p", f"{f_root}__torso_p", anchor_world["head"][0] - pelvis_w[0], anchor_world["head"][1] - pelvis_w[1]),
-            "upperarm_r": (f"{f_root}__arm_r_p", f"{f_root}__torso_p", ua_r_w[0] - pelvis_w[0], ua_r_w[1] - pelvis_w[1]),
-            "forearm_r": (f"{f_root}__forearm_r_p", f"{f_root}__arm_r_p", world["r_elbow"][0] - ua_r_w[0], world["r_elbow"][1] - ua_r_w[1]),
-            "upperarm_l": (f"{f_root}__arm_l_p", f"{f_root}__torso_p", ua_l_w[0] - pelvis_w[0], ua_l_w[1] - pelvis_w[1]),
-            "forearm_l": (f"{f_root}__forearm_l_p", f"{f_root}__arm_l_p", world["l_elbow"][0] - ua_l_w[0], world["l_elbow"][1] - ua_l_w[1]),
-            "thigh_r": (f"{f_root}__thigh_r_p", f_root, world["r_hip"][0], world["r_hip"][1]),
-            "shin_r": (f"{f_root}__shin_r_p", f"{f_root}__thigh_r_p", world["r_knee"][0] - world["r_hip"][0], world["r_knee"][1] - world["r_hip"][1]),
-            "thigh_l": (f"{f_root}__thigh_l_p", f_root, world["l_hip"][0], world["l_hip"][1]),
-            "shin_l": (f"{f_root}__shin_l_p", f"{f_root}__thigh_l_p", world["l_knee"][0] - world["l_hip"][0], world["l_knee"][1] - world["l_hip"][1]),
-        }
+        bindings.append(_binding_2d("facing", "clip_frame", p_group, "TransformTX", xs_facing, ys_frames, tx_grid, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", p_group, "TransformTY", xs_facing, ys_frames, ty_grid, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", p_group, "TransformRZ", xs_facing, ys_frames, rz_grid, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", p_group, "TransformSX", xs_facing, ys_frames, sx_grid, interpolate_mode="Linear"))
+        bindings.append(_binding_2d_stepped_compact("facing", "clip_frame", p_group, "ZOrder", n_facings, total_frames, z_grid))
 
-        def _clm_entry_ok(pname: str, ent: dict[str, Any] | None) -> bool:
-            if ent is None:
-                return False
-            if pname in ("torso", "head"):
-                return True
-            if ent["visibility"] < 0.45:
-                return False
-            if pname.startswith(("shin_", "forearm_")):
-                return entry_anchor_attached(ent, margin_px=2.0)
-            if pname.startswith("thigh_"):
-                return entry_anchor_attached(ent, margin_px=4.0)
-            return True
+        # Decide which variants exist for this part (base + optional outfits / heads)
+        variants: list[tuple[str, OrbitViewBank, Path, str | None, int, int]] = []
+        if has_outfits and p in OUTFIT_DEFAULT_PARTS:
+            n_v = 1 + len(outfit_banks)
+            variants.append(("base", base_bank, b_dir, "outfit", 0, n_v))
+            for oi, (oname, obank, ob_dir) in enumerate(outfit_banks, start=1):
+                variants.append((f"outfit_{oname}", obank, ob_dir, "outfit", oi, n_v))
+        elif has_heads and p == "head":
+            n_v = 1 + len(head_banks)
+            variants.append(("base", base_bank, b_dir, "head", 0, n_v))
+            for hi, (hname, hbank, hb_dir) in enumerate(head_banks, start=1):
+                variants.append((f"head_{hname}", hbank, hb_dir, "head", hi, n_v))
+        else:
+            variants.append(("base", base_bank, b_dir, None, 0, 1))
 
-        for p in ORBIT_PARTS:
-            pid_node, parent_id, ptx, pty = pivots_def[p]
-            nodes.append(make_group(pid_node, parent_id, ptx, pty))
-            # Pick this facing's part if unoccluded & joint-attached, else closest clean view from bank
-            entry = part_by_frame[p].get(int(f_id))
-            if not _clm_entry_ok(p, entry):
-                cands = [e for e in manifest["parts"][p] if _clm_entry_ok(p, e)] or [
-                    e for e in manifest["parts"][p] if e["visibility"] >= 0.35
-                ] or manifest["parts"][p]
-                if not cands:
-                    continue
-                v_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
-                rest_f = bone_local_frame(*anchors[p])
-                d_live = rest_f @ v_cam
-                entry = max(cands, key=lambda e: float(np.dot(d_live, np.asarray(e["local_view"], dtype=np.float64))))
+        # Emit each actually-used view slot once per variant
+        slots_sorted = sorted(used_slots[p])
+        for slot_idx, (src_part, f_num, flip_x) in enumerate(slots_sorted):
+            op_grid = [
+                [
+                    1.0 if (
+                        eval_grid[cf][fi]["parts"][p]["src_part"] == src_part
+                        and eval_grid[cf][fi]["parts"][p]["frame"] == f_num
+                        and eval_grid[cf][fi]["parts"][p]["flip_x"] == flip_x
+                    ) else 0.0
+                    for fi in range(n_facings)
+                ]
+                for cf in range(total_frames)
+            ]
+            for vkey, vbank, vdir, vparam, vidx, vcount in variants:
+                ventry = lookup_variant_entry(vbank, src_part, f_num)
+                tex_id = ensure_part_texture(vkey, vdir, src_part, ventry)
+                _, _, bw, bh = ventry["bbox"]
+                al_x, al_y = ventry["anchor_local"]
+                mesh = _aligned_bone_mesh(
+                    float(bw), float(bh), float(al_x), float(al_y),
+                    float(ventry["angle_rad"]), canvas_scale, flip_x=flip_x,
+                )
+                nid = f"{p}__{vkey}__s{slot_idx}"
+                nodes.append(make_part_mesh(nid, p_group, tex_id, mesh))
+                bindings.append(_binding_2d_stepped_compact("facing", "clip_frame", nid, "Opacity", n_facings, total_frames, op_grid))
+                if vparam is not None:
+                    v_steps = [1.0 if i == vidx else 0.0 for i in range(vcount)]
+                    bindings.append(_binding_1d_steps(vparam, nid, "Opacity", v_steps, interpolate_mode="Nearest"))
 
-            bx, by, bw, bh = entry["bbox"]
-            tex_id = f"tex_{f_root}_{p}"
-            textures.append({"id": tex_id, "file": entry["file"], "alpha": "Straight"})
-            # Align entry's anchor_local onto this facing's joint world position
-            al_x, al_y = entry["anchor_local"]
-            # Crop center offset from anchor in Y-up world coordinates
-            cx_off = (bw / 2.0) - al_x
-            cy_off = al_y - (bh / 2.0)
-            part_node_id = f"{f_root}__{p}"
-            nodes.append(make_part(part_node_id, pid_node, tex_id, float(bw), float(bh), cx_off, cy_off, z_rank[p]))
-            bindings.append(_opacity_steps("facing", part_node_id, idx, max(1, n_facings - 1)))
+    # Optional 3D-oriented weapon with dynamic ZOrder + foreshortening
+    if weapon_meta is not None:
+        w_group = "weapon_p"
+        nodes.append(make_group(w_group, "root"))
+        ref_w = eval_grid[0][0]["weapon"]
+        full_blade_px = float(ref_w["full_blade_px"])
+        src_gx = weapon_meta["grip_u"] * weapon_meta["crop_w"]
+        src_gy = weapon_meta["grip_v"] * weapon_meta["crop_h"]
+        w_base_scale = full_blade_px / max(src_gy, 10.0)
+        # In weapon PNG, blade points straight UP (pixel angle = -pi/2)
+        w_mesh = _aligned_bone_mesh(
+            weapon_meta["crop_w"], weapon_meta["crop_h"],
+            src_gx, src_gy, -math.pi / 2.0, w_base_scale, flip_x=False,
+        )
+        nodes.append(make_part_mesh("weapon_blade", w_group, "tex_weapon", w_mesh))
 
-        # Bind 3D walk cycle projected for this facing's exact yaw!
-        yaw_deg = float(cam["azimuth_deg"])
-        turns = walk_turns(skeleton_facing(base_skel, yaw_deg))
-        bone_to_pivot = {
-            "arm_r": f"{f_root}__arm_r_p", "forearm_r": f"{f_root}__forearm_r_p",
-            "arm_l": f"{f_root}__arm_l_p", "forearm_l": f"{f_root}__forearm_l_p",
-            "thigh_r": f"{f_root}__thigh_r_p", "shin_r": f"{f_root}__shin_r_p",
-            "thigh_l": f"{f_root}__thigh_l_p", "shin_l": f"{f_root}__shin_l_p",
-        }
-        for bname, pnode in bone_to_pivot.items():
-            bindings.append(_scalar_binding_1d("walk", pnode, "TransformRZ", turns[bname]))
-            if any(abs(v - 1.0) > 1e-3 for v in turns[f"{bname}:length"]):
-                bindings.append(_scalar_binding_1d("walk", pnode, "TransformSY", turns[f"{bname}:length"]))
-        bindings.append(_scalar_binding_1d("walk", f_root, "TransformTY", [-b for b in turns["bob"]]))
+        w_tx = [[0.0] * n_facings for _ in range(total_frames)]
+        w_ty = [[0.0] * n_facings for _ in range(total_frames)]
+        w_rz = [[0.0] * n_facings for _ in range(total_frames)]
+        w_sx = [[1.0] * n_facings for _ in range(total_frames)]
+        w_sy = [[1.0] * n_facings for _ in range(total_frames)]
+        w_z = [[0.0] * n_facings for _ in range(total_frames)]
+        for _, _, start_f, n_f in clip_ranges:
+            for fi in range(n_facings):
+                prev_rz = None
+                for k in range(n_f):
+                    cf = start_f + k
+                    ev = eval_grid[cf][fi]
+                    wrec = ev["weapon"]
+                    fx, fy = ev["foot_anchor"]
+                    gx, gy = wrec["grip_px"]
+                    w_tx[cf][fi] = gx - fx
+                    w_ty[cf][fi] = fy - gy
+                    rz = -wrec["ang"]
+                    if prev_rz is not None:
+                        rz = prev_rz + _wrap_angle(rz - prev_rz)
+                    prev_rz = rz
+                    w_rz[cf][fi] = rz
+                    w_sx[cf][fi] = wrec["fore"]
+                    w_sy[cf][fi] = wrec["width_scale"]
+                    w_z[cf][fi] = wrec["z_rank"]
+                    min_x = min(min_x, gx - fx - full_blade_px)
+                    max_x = max(max_x, gx - fx + full_blade_px)
+                    min_y = min(min_y, fy - gy - full_blade_px * 0.4)
+                    max_y = max(max_y, fy - gy + full_blade_px)
 
-    params = [
-        {"id": "facing", "name": "facing", "min": 0.0, "max": float(max(0, n_facings - 1)), "default": 0.0},
-        {"id": "breath", "name": "breath", "min": -1.0, "max": 1.0, "default": 0.0},
-        {"id": "sway", "name": "sway", "min": -1.0, "max": 1.0, "default": 0.0},
-        {"id": "windup", "name": "windup", "min": 0.0, "max": 1.0, "default": 0.0},
-        {"id": "attack", "name": "attack", "min": 0.0, "max": 1.0, "default": 0.0},
-        {"id": "recoil", "name": "recoil", "min": 0.0, "max": 1.0, "default": 0.0},
-        {"id": "walk", "name": "walk", "min": 0.0, "max": 1.0, "default": 0.0},
+        bindings.append(_binding_2d("facing", "clip_frame", w_group, "TransformTX", xs_facing, ys_frames, w_tx, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", w_group, "TransformTY", xs_facing, ys_frames, w_ty, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", w_group, "TransformRZ", xs_facing, ys_frames, w_rz, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", w_group, "TransformSX", xs_facing, ys_frames, w_sx, interpolate_mode="Linear"))
+        bindings.append(_binding_2d("facing", "clip_frame", w_group, "TransformSY", xs_facing, ys_frames, w_sy, interpolate_mode="Linear"))
+        bindings.append(_binding_2d_stepped_compact("facing", "clip_frame", w_group, "ZOrder", n_facings, total_frames, w_z))
+        bindings.append(_binding_1d_steps("weapon", "weapon_blade", "Opacity", [0.0, 1.0], interpolate_mode="Nearest"))
+
+    params: list[dict[str, Any]] = [
+        {"id": "facing", "name": "facing", "min": 0.0, "max": float(max(1, n_facings - 1)), "default": 0.0},
+        {"id": "clip_frame", "name": "clip_frame", "min": 0.0, "max": float(max(1, total_frames - 1)), "default": 0.0},
     ]
+    if has_outfits:
+        params.append({"id": "outfit", "name": "outfit", "min": 0.0, "max": float(len(outfit_banks)), "default": 0.0})
+    if has_heads:
+        params.append({"id": "head", "name": "head", "min": 0.0, "max": float(len(head_banks)), "default": 0.0})
+    if weapon_meta is not None:
+        params.append({"id": "weapon", "name": "weapon", "min": 0.0, "max": 1.0, "default": 1.0})
+
+    animations: list[dict[str, Any]] = []
+    for cname, fps, start_f, n_f in clip_ranges:
+        animations.append({
+            "name": cname,
+            "timestep": round(1.0 / fps, 6),
+            "length": n_f,
+            "lanes": [
+                {
+                    "param": "clip_frame",
+                    "interpolation": "Linear",
+                    "keyframes": [{"frame": k, "value": float(start_f + k)} for k in range(n_f)],
+                }
+            ],
+        })
 
     spec = {
         "spec": "puppet-spec/1",
@@ -1127,28 +1488,48 @@ def build_orbit_clm(char_dir: Path, *, bank_dir: Path | None = None) -> dict[str
             "bindings": bindings,
             "welds": [],
         },
-        "animations": _build_clips(12, walk=True),
+        "animations": animations,
     }
+
+    half_w = int(math.ceil(max(abs(min_x), abs(max_x)) + 260.0))
+    y0_rect = int(math.floor(min(-140.0, min_y - 140.0)))
+    y1_rect = int(math.ceil(max_y + 260.0))
+    rect = f"-{half_w},{y0_rect},{half_w * 2},{y1_rect - y0_rect}"
 
     spec_path = build_dir / "orbit.spec.json"
     clm_path = build_dir / "orbit.clm"
-    spec_path.write_text(json.dumps(spec, indent=2) + "\n")
-    rect = f"-{w // 2},0,{w},{w}"
+    spec_path.write_text(json.dumps(spec, indent=1) + "\n")
     out, _ = _run_core([
         "compile",
         "--spec", str(spec_path),
-        "--images", str(b_dir),
+        "--images", str(tex_dir),
         "--out", str(clm_path),
         "--report", str(build_dir / "orbit-build-report.json"),
         "--rect", rect,
-        "--allow-folds",
     ])
-    choices = {"facing": [name for name, _ in facing_items]}
+    choices: dict[str, Any] = {
+        "facing": list(FACING_NAMES),
+        "clips": [c[0] for c in clip_ranges],
+        "rect": rect,
+    }
+    if has_outfits:
+        choices["outfit"] = ["base"] + [name for name, _, _ in outfit_banks]
+    if has_heads:
+        choices["head"] = ["base"] + [name for name, _, _ in head_banks]
+    if weapon_meta is not None:
+        choices["weapon"] = ["none", "equipped"]
     (build_dir / "orbit-choices.json").write_text(json.dumps(choices, indent=2) + "\n")
     return {
         "status": "ok",
         "clm": str(clm_path),
+        "clm_bytes": clm_path.stat().st_size,
+        "decoded_vram_mb": round(decoded_vram_bytes / (1024 * 1024), 2),
+        "texture_count": len(textures),
         "facings": choices["facing"],
+        "clips": choices["clips"],
+        "outfits": choices.get("outfit", ["base"]),
+        "heads": choices.get("head", ["base"]),
+        "rect": rect,
         "compile": json.loads(out),
     }
 

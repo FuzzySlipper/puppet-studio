@@ -255,11 +255,13 @@ baking, zero Blender):
   pixel-registered modular outfits and heads; `orbit wardrobe` wraps this per wardrobe item).
 - `puppet-studio orbit bank <char>`: cuts a 24-angle 3D-depth-aware part view bank with analytical
   self-occlusion filtering.
-- `puppet-studio orbit build <char>`: compiles one multi-facing `build/orbit.clm` switched by a
-  `facing` parameter (`0..7`: `s, sw, w, nw, n, ne, e, se`).
-- `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8`: bakes bone-local
-  directional view-bank animations with dynamic 3D Z-order (and optional `--outfit-bank`,
-  `--head-bank`, `--weapon`) directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
+- `puppet-studio orbit build <char> [--outfit name=dir] [--head name=dir] [--weapon png] [--mocap name=file.glb[:clip[:r|l]]] [--tex-size 384]`:
+  compiles one runtime 24-angle Catchlight `build/orbit.clm` with live bone-local view switching,
+  dynamic 3D `ZOrder`, `facing` (`0..7`), modular `outfit`/`head` swaps, 3D `weapon` toggle, and
+  built-in + retargeted glTF/GLB mocap clips (only the 10 visible parts draw; inactive slots are culled).
+- `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8 [--mocap file.glb]`: bakes
+  bone-local directional view-bank animations with dynamic 3D Z-order (and optional `--outfit-bank`,
+  `--head-bank`, `--weapon`, `--mocap`) directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
 
 Not yet: wiring multi-facing walkers directly into Rusty Tales' live `overhead` area renderer.
 
