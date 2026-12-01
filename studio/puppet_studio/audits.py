@@ -52,6 +52,11 @@ LIMBS = [
     ("upperarm_l", "l_shoulder", "l_elbow", 1.0),
     ("forearm_r", "r_elbow", "r_wrist", 1.32),
     ("forearm_l", "l_elbow", "l_wrist", 1.32),
+    # Legs, when a template cuts them into parts (shins run on past the ankle to the foot).
+    ("thigh_r", "r_hip", "r_knee", 1.0),
+    ("thigh_l", "l_hip", "l_knee", 1.0),
+    ("shin_r", "r_knee", "r_ankle", 1.18),
+    ("shin_l", "l_knee", "l_ankle", 1.18),
 ]
 
 
@@ -122,7 +127,7 @@ def run_audits(char_dir: Path, labels: np.ndarray | None = None, painted_body: n
         touching = mask & body_edge
         if painted_body is not None:
             touching &= ~painted_body
-        if part.startswith("upperarm"):
+        if part.startswith(("upperarm", "thigh")):
             touching &= np.hypot(xx - a[0], yy - a[1]) > SHOULDER_HINGE * length
         contact = int(touching.sum())
         ratio = contact / max(length, 1.0)

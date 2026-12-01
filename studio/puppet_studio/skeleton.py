@@ -36,6 +36,9 @@ SKELETON_JOINTS = (
 )
 ARM_BONES = (("arm_r", "r_shoulder", "r_elbow"), ("forearm_r", "r_elbow", "r_wrist"),
              ("arm_l", "l_shoulder", "l_elbow"), ("forearm_l", "l_elbow", "l_wrist"))
+# Legs, for templates that cut them into parts ("legs": "parts"); the rig's leg pivots turn them.
+LEG_BONES = (("thigh_r", "r_hip", "r_knee"), ("shin_r", "r_knee", "r_ankle"),
+             ("thigh_l", "l_hip", "l_knee"), ("shin_l", "l_knee", "l_ankle"))
 
 Vec = tuple[float, float, float]
 
@@ -104,14 +107,16 @@ def pose_json(skeleton: dict[str, Any]) -> dict[str, Any]:
 
 
 def rest_directions(skeleton: dict[str, Any]) -> dict[str, float]:
-    """Which way each arm bone points in the rest pose, on screen (radians, counter-clockwise
-    from screen right, y up). The rig turns the arms as measured on the painting to these, so
-    the rest pose holds however the painting spread them."""
+    """Which way each arm bone (and leg bone, when the rest pose places the legs) points in the
+    rest pose, on screen (radians, counter-clockwise from screen right, y up). The rig turns
+    the limbs as measured on the painting to these, so the rest pose holds however the painting
+    spread them."""
     if "rest" not in skeleton:
         return {}
     rest = project(skeleton, "rest")
+    bones = ARM_BONES + (LEG_BONES if any(j in skeleton["rest"] for _, a, b in LEG_BONES for j in (a, b)) else ())
     out = {}
-    for bone, a, b in ARM_BONES:
+    for bone, a, b in bones:
         out[bone] = round(math.atan2(-(rest[b][1] - rest[a][1]), rest[b][0] - rest[a][0]), 4)
     return out
 

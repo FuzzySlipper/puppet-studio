@@ -208,6 +208,91 @@ def offset_part_node(base_node: dict[str, Any], base_rect: dict[str, Any], rect:
     return node
 
 
+def _two_bone(hip: tuple[float, float], target: tuple[float, float], l1: float, l2: float,
+              bend: float) -> tuple[float, float]:
+    """The knee for a leg from `hip` reaching `target` (world, y up), bent to the side `bend`
+    says (the sign of the rest knee's turn); a target out of reach straightens the leg toward it."""
+    dx, dy = target[0] - hip[0], target[1] - hip[1]
+    d = math.hypot(dx, dy)
+    if d < 1e-6:
+        return hip[0], hip[1] - l1
+    if d >= l1 + l2 or d <= abs(l1 - l2):
+        return hip[0] + dx / d * l1, hip[1] + dy / d * l1
+    a = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+    h = math.sqrt(max(l1 * l1 - a * a, 0.0))
+    mx, my = hip[0] + dx / d * a, hip[1] + dy / d * a
+    side = 1.0 if bend >= 0 else -1.0
+    return mx - side * dy / d * h, my + side * dx / d * h
+
+
+def _angle(a: tuple[float, float], b: tuple[float, float]) -> float:
+    return math.atan2(b[1] - a[1], b[0] - a[0])
+
+
+def _wrap(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def _leg_rig(legs, j, img_to_world, part_center_world, parts_meta, rest_pose, motion, body_moves,
+             make_group_node, make_part_node, z_of, tint):
+    """Nodes and bindings for legs cut into parts: a pivot at each hip (on the root, moved with
+    the body) and knee, turned into the rest pose (`rest_pose` thigh/shin directions), and
+    turned back as the body moves so the feet stay where they stand. Returns the nodes, the
+    bindings and how far to lift the figure so its lowest foot stays on the painted ground."""
+    nodes, bindings = [], []
+    geometry = {}
+    for side in legs:
+        hip, knee, ankle = (img_to_world(j[f"{side}_{n}"]) for n in ("hip", "knee", "ankle"))
+        l1, l2 = math.dist(hip, knee), math.dist(knee, ankle)
+        thigh_turn = _wrap(rest_pose[f"thigh_{side}"] - _angle(hip, knee)) if f"thigh_{side}" in rest_pose else 0.0
+        thigh_dir = _angle(hip, knee) + thigh_turn
+        rest_knee = (hip[0] + l1 * math.cos(thigh_dir), hip[1] + l1 * math.sin(thigh_dir))
+        shin_dir = rest_pose.get(f"shin_{side}", _angle(knee, ankle) + thigh_turn)
+        shin_turn = _wrap(shin_dir - _angle(knee, ankle) - thigh_turn)
+        rest_ankle = (rest_knee[0] + l2 * math.cos(shin_dir), rest_knee[1] + l2 * math.sin(shin_dir))
+        geometry[side] = (hip, knee, ankle, l1, l2, thigh_turn, shin_turn, rest_knee, rest_ankle)
+    painted_low = min(geometry[s][2][1] for s in legs)
+    rest_low = min(geometry[s][8][1] for s in legs)
+    lift = round(painted_low - rest_low, 3)
+
+    for side in legs:
+        hip, knee, ankle, l1, l2, thigh_turn, shin_turn, rest_knee, rest_ankle = geometry[side]
+        pivot, shin_pivot = f"leg_{side}_pivot", f"shin_{side}_pivot"
+        thigh_c, shin_c = part_center_world(parts_meta[f"thigh_{side}"]), part_center_world(parts_meta[f"shin_{side}"])
+        nodes += [
+            make_group_node(pivot, "root", hip[0], hip[1], rz=thigh_turn),
+            make_part_node(f"thigh_{side}", pivot, f"tex_thigh_{side}", float(parts_meta[f"thigh_{side}"]["w"]),
+                           float(parts_meta[f"thigh_{side}"]["h"]), thigh_c[0] - hip[0], thigh_c[1] - hip[1],
+                           z_of(f"thigh_{side}", PART_Z[f"thigh_{side}"]), part_tint=tint),
+            make_group_node(shin_pivot, pivot, knee[0] - hip[0], knee[1] - hip[1], rz=shin_turn),
+            make_part_node(f"shin_{side}", shin_pivot, f"tex_shin_{side}", float(parts_meta[f"shin_{side}"]["w"]),
+                           float(parts_meta[f"shin_{side}"]["h"]), shin_c[0] - knee[0], shin_c[1] - knee[1],
+                           z_of(f"shin_{side}", PART_Z[f"shin_{side}"]), part_tint=tint, rows=6),
+        ]
+        rest_thigh = _angle(hip, rest_knee)
+        rest_bend = _wrap(_angle(rest_knee, rest_ankle) - rest_thigh)
+        for param, fns in motion.items():
+            moves, thigh_turns, shin_turns = [], [], []
+            for fn in fns:
+                dx, dy = body_moves(fn, hip) if fn else (0.0, 0.0)
+                moved = (hip[0] + dx, hip[1] + dy)
+                k = _two_bone(moved, rest_ankle, l1, l2, -rest_bend)
+                thigh = _wrap(_angle(moved, k) - rest_thigh)
+                bend = _wrap(_angle(k, rest_ankle) - _angle(moved, k))
+                moves.append((round(dx, 4), round(dy, 4)))
+                thigh_turns.append(round(thigh, 5))
+                shin_turns.append(round(_wrap(bend - rest_bend), 5))
+            if not any(m != (0.0, 0.0) for m in moves):
+                continue
+            bindings += [
+                _scalar_binding_1d(param, pivot, "TransformTX", [m[0] for m in moves]),
+                _scalar_binding_1d(param, pivot, "TransformTY", [m[1] for m in moves]),
+                _scalar_binding_1d(param, pivot, "TransformRZ", thigh_turns),
+                _scalar_binding_1d(param, shin_pivot, "TransformRZ", shin_turns),
+            ]
+    return nodes, bindings, lift
+
+
 def build_puppet_spec(
     char_dir: Path,
     char_cfg: dict[str, Any],
@@ -245,6 +330,11 @@ def build_puppet_spec(
         if pname == "head" and head_ov:
             continue
         textures.append({"id": f"tex_{pname}", "file": f"{pname}.png", "alpha": "Straight"})
+    # Legs cut into parts (a template with "legs": "parts"), else part of body_legs.
+    legs = [side for side in ("r", "l") if not parts_meta.get(f"thigh_{side}", {"empty": True})["empty"]]
+    for side in legs:
+        for pname in (f"thigh_{side}", f"shin_{side}"):
+            textures.append({"id": f"tex_{pname}", "file": f"{pname}.png", "alpha": "Straight"})
 
     # Head override (swappable head PNG copied/referenced in parts/)
     head_w, head_h = float(parts_meta["head"]["w"]), float(parts_meta["head"]["h"])
@@ -519,28 +609,33 @@ def build_puppet_spec(
     mirror = -1.0 if facing == "left" else 1.0
 
     zero_cage = [0.0] * (n_cage * 2)
-    br_lo = cage_delta(lambda vx, vy, wb, wu: (-vx * 0.014 * wu, -8.5 * wu * scale_amp))
-    br_hi = cage_delta(lambda vx, vy, wb, wu: (vx * 0.022 * wu, 11.0 * wu * scale_amp))
-    sw_lo = cage_delta(lambda vx, vy, wb, wu: (-16.0 * wb * scale_amp, 0.0))
-    sw_hi = cage_delta(lambda vx, vy, wb, wu: (16.0 * wb * scale_amp, 0.0))
+    # The body's motion: for each parameter key, how a point of the body moves.
+    motion = {
+        "breath": [lambda vx, vy, wb, wu: (-vx * 0.014 * wu, -8.5 * wu * scale_amp), None,
+                   lambda vx, vy, wb, wu: (vx * 0.022 * wu, 11.0 * wu * scale_amp)],
+        "sway": [lambda vx, vy, wb, wu: (-16.0 * wb * scale_amp, 0.0), None,
+                 lambda vx, vy, wb, wu: (16.0 * wb * scale_amp, 0.0)],
+    }
     if facing == "viewer":
         # Draw up and back, then drop the shoulders toward the camera; the root's scale does the rest.
-        wu_hi = cage_delta(lambda vx, vy, wb, wu: (0.0, 8.0 * wu * scale_amp))
-        at_hi = cage_delta(lambda vx, vy, wb, wu: (0.0, -12.0 * wu * scale_amp))
-        rc_hi = cage_delta(lambda vx, vy, wb, wu: (0.0, 10.0 * wu * scale_amp))
+        motion["windup"] = [None, lambda vx, vy, wb, wu: (0.0, 8.0 * wu * scale_amp)]
+        motion["attack"] = [None, lambda vx, vy, wb, wu: (0.0, -12.0 * wu * scale_amp)]
+        motion["recoil"] = [None, lambda vx, vy, wb, wu: (0.0, 10.0 * wu * scale_amp)]
     else:
-        wu_hi = cage_delta(
-            lambda vx, vy, wb, wu: (mirror * (-34.0 * wb - 10.0 * wu) * scale_amp, -16.0 * wb * scale_amp)
-        )
-        at_hi = cage_delta(
-            lambda vx, vy, wb, wu: (
-                mirror * (44.0 * wb + 14.0 * wu) * scale_amp,
-                (-10.0 * wb + 8.0 * wu) * scale_amp,
-            )
-        )
-        rc_hi = cage_delta(
-            lambda vx, vy, wb, wu: (mirror * (-44.0 * wb - 12.0 * wu) * scale_amp, -24.0 * wb * scale_amp)
-        )
+        motion["windup"] = [None, lambda vx, vy, wb, wu: (mirror * (-34.0 * wb - 10.0 * wu) * scale_amp, -16.0 * wb * scale_amp)]
+        motion["attack"] = [None, lambda vx, vy, wb, wu: (mirror * (44.0 * wb + 14.0 * wu) * scale_amp,
+                                                          (-10.0 * wb + 8.0 * wu) * scale_amp)]
+        motion["recoil"] = [None, lambda vx, vy, wb, wu: (mirror * (-44.0 * wb - 12.0 * wu) * scale_amp, -24.0 * wb * scale_amp)]
+    br_lo, _, br_hi = [cage_delta(f) if f else zero_cage for f in motion["breath"]]
+    sw_lo, _, sw_hi = [cage_delta(f) if f else zero_cage for f in motion["sway"]]
+    wu_hi = cage_delta(motion["windup"][1])
+    at_hi = cage_delta(motion["attack"][1])
+    rc_hi = cage_delta(motion["recoil"][1])
+
+    def body_moves(fn, point: tuple[float, float]) -> tuple[float, float]:
+        """How far the body's motion `fn` moves a point of the body (world coordinates)."""
+        vx, vy = point
+        return fn(vx, vy, _smoothstep(ankle_y + 20.0, hip_y + 20.0, vy), _smoothstep(hip_y - 30.0, neck_w[1], vy))
 
     def rz(param: str, node: str, values: list[float]) -> dict[str, Any]:
         """A rotation binding, mirrored for a left-facing figure."""
@@ -593,9 +688,20 @@ def build_puppet_spec(
             bindings.append(_scalar_binding_1d(param, "root", "TransformSY", [1.0, s_hi]))
             bindings.append(_scalar_binding_1d(param, "root", "TransformTY", [0.0, round(ankle_y * (1.0 - s_hi), 3)]))
 
+    if legs:
+        leg_nodes, leg_bindings, lift = _leg_rig(
+            legs, j, img_to_world, part_center_world, parts_meta, char_cfg.get("rest_pose", {}),
+            motion, body_moves, make_group_node, make_part_node, z_of, tint)
+        nodes.extend(leg_nodes)
+        bindings.extend(leg_bindings)
+        if lift:
+            # Legs posed into the rest stance can stand taller or shorter than painted: lift the
+            # whole figure so its lowest foot stays on the painted ground.
+            nodes[0]["transform"] = _default_transform(0.0, lift)
+
     # Underlays (segment.backfill_parts): each on its part's pivot, behind what hides it at rest.
     by_id = {n["id"]: n for n in nodes}
-    for pname in PART_NAMES:
+    for pname in PART_NAMES + [f"{part}_{side}" for side in legs for part in ("thigh", "shin")]:
         under = parts_meta.get(f"{pname}{UNDERLAY}")
         if not under or (pname == "head" and head_ov):
             continue

@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import PART_ID_TO_NAME, PART_NAME_TO_ID, PART_NAMES, PART_Z
+from . import ALL_PARTS, LEG_PARTS, PART_ID_TO_NAME, PART_NAME_TO_ID, PART_NAMES, PART_Z
 
 
 def lerp(a: list[float], b: list[float], t: float) -> list[float]:
@@ -147,10 +147,10 @@ def _dist_to_segment(
     return np.sqrt(dx * dx + dy * dy)
 
 
-def segment_from_pose(rgba: Image.Image, pose_json: dict[str, Any]) -> np.ndarray:
-    """Compute initial uint8 label map (`0` = transparent background, `1..6` = PART_NAMES)
-    from pose skeleton bone capsules.
-    """
+def segment_from_pose(rgba: Image.Image, pose_json: dict[str, Any], legs: bool = False) -> np.ndarray:
+    """Compute initial uint8 label map (`0` = transparent background, `1..6` = PART_NAMES,
+    `7..10` = LEG_PARTS when `legs`) from pose skeleton bone capsules. Without `legs` the
+    legs belong to body_legs."""
     arr = np.array(rgba.convert("RGBA"))
     h, w, _ = arr.shape
     fg = arr[:, :, 3] > 20
@@ -167,24 +167,18 @@ def segment_from_pose(rgba: Image.Image, pose_json: dict[str, Any]) -> np.ndarra
         _dist_to_segment(xx, yy, j["neck"][0], j["neck"][1] - 12, head_top[0], head_top[1])
         * 0.85
     )
-    d_body = np.minimum.reduce(
-        [
-            _dist_to_segment(xx, yy, j["neck"][0], j["neck"][1], hip_mid[0], hip_mid[1])
-            * 0.72,
-            _dist_to_segment(
-                xx, yy, j["r_shoulder"][0], j["r_shoulder"][1], j["l_shoulder"][0], j["l_shoulder"][1]
-            )
-            * 0.90,
-            _dist_to_segment(xx, yy, j["r_hip"][0], j["r_hip"][1], j["r_knee"][0], j["r_knee"][1])
-            * 0.80,
-            _dist_to_segment(xx, yy, j["r_knee"][0], j["r_knee"][1], j["r_ankle"][0], j["r_ankle"][1])
-            * 0.80,
-            _dist_to_segment(xx, yy, j["l_hip"][0], j["l_hip"][1], j["l_knee"][0], j["l_knee"][1])
-            * 0.80,
-            _dist_to_segment(xx, yy, j["l_knee"][0], j["l_knee"][1], j["l_ankle"][0], j["l_ankle"][1])
-            * 0.80,
-        ]
-    )
+    torso = [
+        _dist_to_segment(xx, yy, j["neck"][0], j["neck"][1], hip_mid[0], hip_mid[1]) * 0.72,
+        _dist_to_segment(xx, yy, j["r_shoulder"][0], j["r_shoulder"][1], j["l_shoulder"][0], j["l_shoulder"][1]) * 0.90,
+    ]
+    leg_bones = []
+    for side in ("r", "l"):
+        hip, knee, ankle = j[f"{side}_hip"], j[f"{side}_knee"], j[f"{side}_ankle"]
+        # The shin runs on past the ankle to take the foot.
+        foot = lerp(knee, ankle, 1.18) if legs else ankle
+        leg_bones.append(_dist_to_segment(xx, yy, hip[0], hip[1], knee[0], knee[1]) * 0.80)
+        leg_bones.append(_dist_to_segment(xx, yy, knee[0], knee[1], foot[0], foot[1]) * 0.80)
+    d_body = np.minimum.reduce(torso if legs else torso + leg_bones)
     d_ua_r = (
         _dist_to_segment(
             xx, yy, j["r_shoulder"][0], j["r_shoulder"][1], j["r_elbow"][0], j["r_elbow"][1]
@@ -210,8 +204,8 @@ def segment_from_pose(rgba: Image.Image, pose_json: dict[str, Any]) -> np.ndarra
         * 0.92
     )
 
-    stack = np.stack([d_body, d_head, d_ua_r, d_fa_r, d_ua_l, d_fa_l], axis=0)
-    raw_idx = np.argmin(stack, axis=0)  # 0..5
+    stack = np.stack([d_body, d_head, d_ua_r, d_fa_r, d_ua_l, d_fa_l] + (leg_bones if legs else []), axis=0)
+    raw_idx = np.argmin(stack, axis=0)  # 0..5 (0..9 with legs: thigh_r, shin_r, thigh_l, shin_l)
     labels = np.zeros((h, w), dtype=np.uint8)
     labels[fg] = (raw_idx[fg] + 1).astype(np.uint8)
     return labels
@@ -259,7 +253,7 @@ def audit_label_map(labels: np.ndarray, min_orphan_px: int = 12) -> list[dict[st
     """
     h, w = labels.shape
     orphans: list[dict[str, Any]] = []
-    for pname in PART_NAMES:
+    for pname in ALL_PARTS:
         pid = PART_NAME_TO_ID[pname]
         comps = _connected_components_4(labels == pid)
         if len(comps) <= 1:
@@ -299,7 +293,7 @@ def auto_heal_orphans(labels: np.ndarray, max_heal_px: int = 2500) -> tuple[np.n
     healed = labels.copy()
     h, w = healed.shape
     changed = 0
-    for pname in PART_NAMES:
+    for pname in ALL_PARTS:
         pid = PART_NAME_TO_ID[pname]
         comps = _connected_components_4(healed == pid)
         if len(comps) <= 1:
@@ -397,6 +391,10 @@ PART_BONES = {
     "forearm_r": ("r_elbow", "r_wrist"),
     "upperarm_l": ("l_shoulder", "l_elbow"),
     "forearm_l": ("l_elbow", "l_wrist"),
+    "thigh_r": ("r_hip", "r_knee"),
+    "shin_r": ("r_knee", "r_ankle"),
+    "thigh_l": ("l_hip", "l_knee"),
+    "shin_l": ("l_knee", "l_ankle"),
 }
 
 
@@ -515,13 +513,13 @@ def backfill_parts(
     they paint, in their colours, and a thin seam past its cut, smeared; one without keeps the smear."""
     z = dict(PART_Z)
     z.update({k: float(v) for k, v in (z_order or {}).items() if k in z})
-    painted = {name: labels == PART_NAME_TO_ID[name] for name in PART_NAMES}
+    painted = {name: labels == PART_NAME_TO_ID[name] for name in ALL_PARTS}
     opaque = arr[..., 3] >= OPAQUE
     arm = _arm_length(joints, labels.shape[0])
     fills: dict[str, dict[str, Any]] = {}
-    for part in PART_NAMES:
+    for part in ALL_PARTS:
         own = painted[part]
-        others = [q for q in PART_NAMES if q != part and painted[q].any()]
+        others = [q for q in ALL_PARTS if q != part and painted[q].any()]
         if not own.any() or not others:
             continue
         layer = (seethrough or {}).get(part)
@@ -588,8 +586,9 @@ def crop_parts_from_labels(
         return ((xx - pt[0]) ** 2 + (yy - pt[1]) ** 2) <= r * r
 
     masks: dict[str, np.ndarray] = {
-        name: (labels == PART_NAME_TO_ID[name]) for name in PART_NAMES
+        name: (labels == PART_NAME_TO_ID[name]) for name in ALL_PARTS
     }
+    leg_parts = [name for name in LEG_PARTS if masks[name].any()]
     fg = labels > 0
 
     # Subtle joint underfill: never pulls disconnected foreign islands, only overlaps
@@ -607,6 +606,12 @@ def crop_parts_from_labels(
     masks["forearm_r"] = masks["forearm_r"] | (fg & circle_mask(j["r_elbow"], 18))
     masks["forearm_l"] = masks["forearm_l"] | (fg & circle_mask(j["l_elbow"], 18))
     masks["head"] = masks["head"] | (fg & circle_mask(j["neck"], 18))
+    if leg_parts:
+        # Legs as parts overlap the body at the hips and each other at the knees, like the arms.
+        masks["body_legs"] = masks["body_legs"] | (fg & (circle_mask(j["r_hip"], 26) | circle_mask(j["l_hip"], 26)))
+        for side in ("r", "l"):
+            masks[f"thigh_{side}"] = masks[f"thigh_{side}"] | (fg & circle_mask(j[f"{side}_knee"], 24))
+            masks[f"shin_{side}"] = masks[f"shin_{side}"] | (fg & circle_mask(j[f"{side}_knee"], 20))
 
     fills = backfill_parts(arr, labels, masks, j, z_order, seethrough) if backfill else {}
 
@@ -617,7 +622,7 @@ def crop_parts_from_labels(
         return image
 
     meta: dict[str, dict[str, Any]] = {}
-    for pname in PART_NAMES:
+    for pname in PART_NAMES + leg_parts:
         m = masks[pname]
         image = arr
         fill = fills.get(pname)

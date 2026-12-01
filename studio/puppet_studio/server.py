@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from . import PART_COLORS, PART_NAMES
+from . import ALL_PARTS, PART_COLORS
 from .pipeline import (
     add_review_flag,
     apply_mask_brush_edit,
@@ -98,7 +98,7 @@ def make_handler(workspace_dir: Path):
                 self._send_json(
                     {
                         "workspace": str(ws),
-                        "part_names": PART_NAMES,
+                        "part_names": ALL_PARTS,
                         "part_colors": PART_COLORS,
                         "characters": list_workspace_characters(ws),
                     }

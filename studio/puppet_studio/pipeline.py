@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import CORE_BIN, PART_NAMES
+from . import CORE_BIN, LEG_PARTS, PART_NAMES
 from .segment import (
     apply_brush_strokes,
     audit_label_map,
@@ -199,8 +199,14 @@ def init_character(
 def segment_character(rgba: Image.Image, pose: dict[str, Any], template: str | None,
                       layers: list[dict[str, Any]] | None = None) -> np.ndarray:
     """Part labels cut from the pose, the arms along See-through `layers` when there are some,
-    with the template's body zones (wings, capes) given to the body."""
-    labels = segment_from_pose(rgba, pose)
+    with the template's body zones (wings, capes) given to the body. A template with
+    `"legs": "parts"` cuts the legs into parts of their own (the rig poses them)."""
+    legs = False
+    if template:
+        from .templates import load_template
+
+        legs = load_template(template).get("legs") == "parts"
+    labels = segment_from_pose(rgba, pose, legs=legs)
     if layers:
         from .seethrough import limb_cut
 
@@ -260,6 +266,7 @@ def build_character(
         labels, garments = seethrough.body_garments(layers, labels, pose["joints"])
         layer_fills, layer_parts = seethrough.part_fills(layers, labels)
     parts_meta = crop_parts_from_labels(rgba, labels, pose, parts_dir, z_order=cfg.get("z_order"), seethrough=layer_fills)
+    leg_parts = [part for part in LEG_PARTS if part in parts_meta]
     render_label_overlay(rgba, labels).save(char_dir / "label_overlay.png")
     orphans = audit_label_map(labels)
 
@@ -383,7 +390,7 @@ def build_character(
     }
     if layer_parts is not None:
         audit["backfill"] = {"from": "seethrough", "layers": layer_parts,
-                             "smeared": [part for part in PART_NAMES if part not in layer_fills],
+                             "smeared": [part for part in PART_NAMES + leg_parts if part not in layer_fills],
                              "body_garments": garments}
     if audit["bake"]:
         audit["bake"] = {k: v for k, v in audit["bake"].items() if k not in ("elapsed_s", "timings_s")}

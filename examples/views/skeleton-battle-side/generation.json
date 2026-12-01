@@ -3,8 +3,8 @@
   "name": "Skeleton warrior (battle-side)",
   "template": {
     "id": "battle-side",
-    "template_sha": "9c60f4cf61c002c5",
-    "pose_sha": "faace7431e7a2cca"
+    "template_sha": "c3b9322fa73e3032",
+    "pose_sha": "2e27c5b858279a13"
   },
   "style": {
     "id": "retro-dark-fantasy",
@@ -41,7 +41,7 @@
     "forearm": "#c8bea0",
     "pauldron": "#625242"
   },
-  "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands full-body figure facing left, turned nearly side-on with the chest a little toward the viewer, as seen from the side in a turn-based battle, caught mid-stride in a dynamic running pose, both arms stretched out level at shoulder height, the near arm reaching straight forward and the far arm straight back, so both whole arms are clearly visible and away from the body, front foot forward and back foot behind, both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border crisp dark ink outlines, rich matte gouache shading",
+  "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands full-body figure running toward the left, seen nearly from the side with the chest a little toward the viewer, in a dynamic sprinting pose: the near arm swung forward with the elbow bent and the fist raised, the far arm swung back behind the body, the front knee forward and the back leg stretched out behind, both arms and both legs clearly visible and apart from each other and from the body, both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border crisp dark ink outlines, rich matte gouache shading",
   "host": "192.168.1.20:8188",
   "candidates": {
     "1001": "candidates/seed-1001.png",
@@ -53,7 +53,13 @@
     "1007": "candidates/seed-1007.png",
     "1008": "candidates/seed-1008.png",
     "1009": "candidates/seed-1009.png",
-    "1010": "candidates/seed-1010.png"
+    "1010": "candidates/seed-1010.png",
+    "1011": "candidates/seed-1011.png",
+    "1012": "candidates/seed-1012.png",
+    "1013": "candidates/seed-1013.png",
+    "1014": "candidates/seed-1014.png",
+    "1015": "candidates/seed-1015.png",
+    "1016": "candidates/seed-1016.png"
   },
   "weapon": {
     "kind": "sword",
@@ -201,6 +207,79 @@
             "PS11_JOINT_UNMEASURED"
           ],
           "orphan_islands": 0
+        }
+      }
+    },
+    {
+      "round": 3,
+      "template": {
+        "id": "battle-side",
+        "template_sha": "c3b9322fa73e3032",
+        "pose_sha": "2e27c5b858279a13"
+      },
+      "from": null,
+      "strength": null,
+      "denoise": 0.7,
+      "subject": "undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands",
+      "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands full-body figure running toward the left, seen nearly from the side with the chest a little toward the viewer, in a dynamic sprinting pose: the near arm swung forward with the elbow bent and the fist raised, the far arm swung back behind the body, the front knee forward and the back leg stretched out behind, both arms and both legs clearly visible and apart from each other and from the body, both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border crisp dark ink outlines, rich matte gouache shading",
+      "seeds": [
+        1011,
+        1012,
+        1013,
+        1014,
+        1015,
+        1016
+      ],
+      "note": "Painted as a sprint like your reference (arms bent, one forward one back; front knee up, back leg stretched behind), so all four limbs are painted whole. The legs are now parts of their own: the rough rig on the right turns arms and legs into a planted fighting stance, and keeps the feet planted while it lunges.",
+      "audits": {
+        "1011": {
+          "status": "warn",
+          "warnings": [
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1012": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 1
+        },
+        "1013": {
+          "status": "warn",
+          "warnings": [
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1014": {
+          "status": "warn",
+          "warnings": [
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1015": {
+          "status": "warn",
+          "warnings": [
+            "PS09_LIMB_BLEED"
+          ],
+          "orphan_islands": 0
+        },
+        "1016": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 3
         }
       }
     }

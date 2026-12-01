@@ -45,14 +45,24 @@ a skeleton, write its `pose.json` again with `puppet-studio templates --write-po
 ## Paint wide, pose narrow
 
 Whatever a painting hides, the rig has to invent when that part moves. So a side-view
-figure is painted with both arms stretched out level, one forward and one back, where
-nothing hides them, and the rig turns the arms into the fighting stance it stands in
-(the skeleton's `rest` pose; the rig keeps it in `character.json` `rest_pose`, as the
-direction each arm bone points). The far arm swings down behind the body, which hides it the
-way a painting would. The painting looks like a runner, not a fighter: judge the rig preview
-beside it. This only works when the arms swing across the picture, so these templates turn
-the figure nearly side-on (75°). In a three-quarter view, arms swung forward and back would
-cross the chest.
+figure is painted mid-sprint: the near arm swung forward with the elbow bent, the far arm
+swung back, the front knee up and the back leg stretched out behind. Nothing hides any of
+the four limbs, and a sprint is a pose the image model knows well, so it paints it
+naturally (an earlier version held the arms straight out level and came out stiff). The
+legs are cut into parts of their own (template `"legs": "parts"`: thigh and shin on each
+side), and the rig turns arms and legs into the fighting stance it stands in: the
+skeleton's `rest` pose, kept in `character.json` `rest_pose` as the direction each bone
+points. The far limbs swing behind the body, which hides them the way a painting would.
+Judge the rig preview beside each draft, not the painting.
+
+The rest stance keeps the knees bent. The rig lifts or lowers the whole figure so its
+lowest foot stands on the painted ground, and as the body winds up and lunges, the hips
+move and each leg turns at hip and knee to keep its foot where it stands. A nearly
+straight leg couldn't follow the hips, so the bend is what keeps the feet planted.
+
+This only works when the limbs swing across the picture, so these templates turn the figure
+nearly side-on (75°). In a three-quarter view, limbs swung forward and back would cross the
+chest.
 
 Seen side-on, the pose detector sometimes calls the near arm the far one; measuring swaps
 left and right back when that matches the template better (`sides_swapped` in
@@ -170,10 +180,12 @@ battles.
   forward, recoil back. This is what puppets do best.
 - **Silhouette.** The weapon and front hand break the outline toward the enemy; the back
   is a clean curve.
-- **Puppet.** `battle-side` (`facing: left`), painted wide and posed narrow (above). It
-  faces left because puppet-studio puts the weapon in the figure's left hand, which faces
-  the viewer when the figure faces left. The motion is mirrored to lunge left. Use
-  `backfill: seethrough`: the near upper arm crosses the chest where it meets the shoulder.
+- **Puppet.** `battle-side` (`facing: left`), painted as a sprint and posed into a stance
+  (above), with its legs as parts. It faces left because puppet-studio puts the weapon in
+  the figure's left hand, which faces the viewer when the figure faces left. The motion is
+  mirrored to lunge left. Use `backfill: seethrough`: limbs turned into the stance uncover
+  body that the sprint covered, and armour or cloth cut into a limb (a pauldron on a raised
+  arm) goes back to the body only with See-through's layers.
 - **Export.** Marked as facing left; the game mirrors the foes' ranks to face right.
 
 ## Tactical grid
@@ -185,7 +197,7 @@ side-on combat figures with two facings, left and right, in the same way.
 
 - Use `tactical-side`: the side-battle pose seen from 35° above, so the tops of the head and
   shoulders show and the legs are shorter, and the figure sits on the tilted floor instead
-  of floating over it. Painted wide and posed narrow like `battle-side`.
+  of floating over it. Painted as a sprint and posed into a stance like `battle-side`.
 - At grid size the silhouette matters more than detail: a clear stance and a weapon that
   sticks out.
 

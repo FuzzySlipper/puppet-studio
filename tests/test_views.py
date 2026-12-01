@@ -80,9 +80,9 @@ class TestViewTemplates(unittest.TestCase):
         image = np.array(render_mannequin(template))
         p = skeleton.project(template["skeleton"])
         # Where the far upper arm leaves the shoulder it is behind the chest, which hides it.
-        x, y = [round(p["r_shoulder"][i] + (p["r_elbow"][i] - p["r_shoulder"][i]) * 0.3) for i in (0, 1)]
         torso = [int(template["colours"]["torso"][i:i + 2], 16) for i in (1, 3, 5)]
-        self.assertEqual(image[y, x].tolist(), torso)
+        along = [[round(p["r_shoulder"][i] + (p["r_elbow"][i] - p["r_shoulder"][i]) * t / 20) for i in (0, 1)] for t in range(1, 10)]
+        self.assertIn(torso, [image[y, x].tolist() for x, y in along])
 
     def test_the_rig_turns_arms_painted_any_way_to_the_rest_directions(self):
         directions = skeleton.rest_directions(load_template("battle-side")["skeleton"])
@@ -155,3 +155,87 @@ class TestFacingMotion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLegParts(unittest.TestCase):
+    def test_a_legs_template_cuts_each_leg_into_thigh_and_shin(self):
+        from PIL import Image
+        from puppet_studio import PART_NAME_TO_ID
+        from puppet_studio.segment import segment_from_pose
+
+        rgba = Image.open(HERO / "source_rgba.png")
+        pose = json.loads((HERO / "pose.json").read_text())
+        plain = segment_from_pose(rgba, pose)
+        legs = segment_from_pose(rgba, pose, legs=True)
+        self.assertFalse(np.isin(plain, [7, 8, 9, 10]).any(), "without legs they stay body_legs")
+        for part in ("thigh_r", "shin_r", "thigh_l", "shin_l"):
+            self.assertTrue((legs == PART_NAME_TO_ID[part]).any(), part)
+        # Only body pixels became legs: the head and arms are cut as before.
+        changed = plain != legs
+        self.assertTrue((plain[changed] == PART_NAME_TO_ID["body_legs"]).all())
+
+    def test_the_knee_solve_keeps_both_bone_lengths_and_bends_the_asked_way(self):
+        from puppet_studio.spec_builder import _two_bone
+
+        hip, ankle = (0.0, 100.0), (30.0, -150.0)
+        for bend in (1.0, -1.0):
+            knee = _two_bone(hip, ankle, 140.0, 130.0, bend)
+            self.assertAlmostEqual(math.dist(hip, knee), 140.0, places=6)
+            self.assertAlmostEqual(math.dist(knee, ankle), 130.0, places=6)
+            cross = (ankle[0] - hip[0]) * (knee[1] - hip[1]) - (ankle[1] - hip[1]) * (knee[0] - hip[0])
+            self.assertEqual(math.copysign(1.0, cross), bend)
+        straight = _two_bone(hip, (0.0, -400.0), 140.0, 130.0, 1.0)
+        self.assertAlmostEqual(math.dist(hip, straight), 140.0, places=6)
+
+
+@unittest.skipUnless(shutil.which("cargo") or (REPO_ROOT / "target/release").exists(), "needs the core build")
+class TestLegRig(unittest.TestCase):
+    def test_the_feet_stay_planted_while_the_body_lunges(self):
+        from PIL import Image
+        from puppet_studio.segment import segment_from_pose
+
+        directions = skeleton.rest_directions(load_template("battle-side")["skeleton"])
+        with tempfile.TemporaryDirectory() as tmp:
+            char = Path(tmp) / "hero"
+            shutil.copytree(HERO, char, ignore=shutil.ignore_patterns("build", "baked", "parts", "label_overlay.png"))
+            pose = json.loads((char / "pose.json").read_text())
+            labels = segment_from_pose(Image.open(char / "source_rgba.png"), pose, legs=True)
+            Image.fromarray(labels).save(char / "part_labels.png")
+            cfg = json.loads((char / "character.json").read_text())
+            cfg.update({"facing": "left", "rest_pose": directions})
+            (char / "character.json").write_text(json.dumps(cfg))
+            build_character(char, bake=False)
+            spec = json.loads((char / "build" / "puppet.spec.json").read_text())
+
+        nodes = {n["id"]: n for n in spec["structure"]["nodes"]}
+        w, h = pose["size"]
+        world = {k: (v[0] - w / 2, h - v[1]) for k, v in pose["joints"].items()}
+        for side in ("r", "l"):
+            leg, shin = nodes[f"leg_{side}_pivot"], nodes[f"shin_{side}_pivot"]
+            self.assertEqual(leg["parent"], "root")
+            hip, knee, ankle = world[f"{side}_hip"], world[f"{side}_knee"], world[f"{side}_ankle"]
+
+            def foot(param_key: int) -> tuple[float, float]:
+                def bound(node, variant):
+                    v = values_at(spec, "attack", node, variant)
+                    return v[param_key] if v else 0.0
+                t1 = leg["transform"]["rotation"][2] + bound(f"leg_{side}_pivot", "TransformRZ")
+                t2 = shin["transform"]["rotation"][2] + bound(f"shin_{side}_pivot", "TransformRZ")
+                hx = hip[0] + bound(f"leg_{side}_pivot", "TransformTX")
+                hy = hip[1] + bound(f"leg_{side}_pivot", "TransformTY")
+                kx, ky = rotate(knee[0] - hip[0], knee[1] - hip[1], t1)
+                ax, ay = rotate(ankle[0] - knee[0], ankle[1] - knee[1], t1 + t2)
+                return hx + kx + ax, hy + ky + ay
+
+            rest, lunge = foot(0), foot(1)
+            self.assertNotEqual(values_at(spec, "attack", f"leg_{side}_pivot", "TransformTX")[1], 0.0, "the hip moves")
+            self.assertAlmostEqual(rest[0], lunge[0], delta=1.0)
+            self.assertAlmostEqual(rest[1], lunge[1], delta=1.0)
+
+
+def values_at(spec: dict, param: str, node: str, variant: str) -> list[float] | None:
+    return values(spec, param, node, variant)
+
+
+def rotate(x: float, y: float, a: float) -> tuple[float, float]:
+    return x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)

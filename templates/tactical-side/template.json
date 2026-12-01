@@ -1,13 +1,13 @@
 {
   "id": "tactical-side",
   "view": "tactical grid (docs/views.md)",
-  "description": "The battle-side figure (painted wide, posed narrow, facing left) seen from above at 35 degrees, as on a Gold Box-style tactical grid whose camera looks down at the floor: the tops of the head and shoulders show and the legs are shorter. The game mirrors it to face right.",
+  "description": "The battle-side figure seen from above at 35 degrees, as on a Gold Box-style tactical grid: Painted wide and posed narrow: the painting is a sprint (near arm, the weapon hand, swung forward with the fist raised; far arm back; front knee forward, back leg stretched behind), so both arms and both legs are painted whole and apart; the legs are cut into parts of their own (legs: parts), and the rig turns arms and legs into a planted fighting stance (skeleton rest pose), far limbs behind the body. The game mirrors it to face right; it lunges left.",
   "size": [
     768,
     1024
   ],
   "facing": "left",
-  "prompt": "full-body figure facing left, turned nearly side-on with the chest a little toward the viewer, seen from above at a high angle looking down on it, as on a tactical battle map, caught mid-stride in a dynamic running pose, both arms stretched out level at shoulder height, the near arm reaching straight forward and the far arm straight back, so both whole arms are clearly visible and away from the body, front foot forward and back foot behind, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
+  "prompt": "full-body figure running toward the left, seen from above at a high angle looking down on it, seen nearly from the side with the chest a little toward the viewer, in a dynamic sprinting pose: the near arm swung forward with the elbow bent and the fist raised, the far arm swung back behind the body, the front knee forward and the back leg stretched out behind, both arms and both legs clearly visible and apart from each other and from the body, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
   "colours": {
     "head": "#b88668",
     "skin": "#c48c6c",
@@ -67,7 +67,7 @@
       "head": [
         0,
         786,
-        14
+        16
       ],
       "neck": [
         0,
@@ -80,14 +80,14 @@
         0
       ],
       "l_elbow": [
-        94,
-        676,
-        136
+        92,
+        646,
+        132
       ],
       "l_wrist": [
         90,
-        700,
-        258
+        762,
+        162
       ],
       "r_shoulder": [
         -90,
@@ -95,14 +95,14 @@
         0
       ],
       "r_elbow": [
-        -94,
-        674,
-        -136
+        -92,
+        562,
+        -104
       ],
       "r_wrist": [
         -90,
-        702,
-        -258
+        482,
+        -206
       ],
       "r_hip": [
         -48,
@@ -110,19 +110,19 @@
         6
       ],
       "r_knee": [
-        -52,
-        214,
-        120
+        -50,
+        222,
+        150
       ],
       "r_ankle": [
-        -56,
-        22,
-        88
+        -52,
+        24,
+        136
       ],
       "r_toe": [
         -56,
         8,
-        146
+        192
       ],
       "l_hip": [
         48,
@@ -130,19 +130,19 @@
         -6
       ],
       "l_knee": [
-        52,
-        206,
-        -70
+        50,
+        192,
+        -110
       ],
       "l_ankle": [
-        56,
-        26,
-        -186
+        52,
+        62,
+        -238
       ],
       "l_toe": [
-        56,
-        8,
-        -130
+        52,
+        18,
+        -206
       ]
     },
     "rest": {
@@ -165,8 +165,29 @@
         -92,
         452,
         46
+      ],
+      "r_knee": [
+        -50,
+        226,
+        116
+      ],
+      "r_ankle": [
+        -52,
+        58,
+        72
+      ],
+      "l_knee": [
+        50,
+        218,
+        -4
+      ],
+      "l_ankle": [
+        52,
+        62,
+        -110
       ]
     }
   },
-  "denoise": 0.68
+  "denoise": 0.7,
+  "legs": "parts"
 }

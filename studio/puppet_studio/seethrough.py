@@ -33,7 +33,7 @@ from PIL import Image
 
 from PIL import ImageDraw, ImageFilter
 
-from . import PART_NAME_TO_ID, PART_NAMES, comfy
+from . import ALL_PARTS, LEG_PARTS, PART_NAME_TO_ID, PART_NAMES, comfy
 from .audits import _dilate3
 
 FOLDER = "seethrough"
@@ -198,7 +198,7 @@ def _assign(layers: list[dict[str, Any]], labels: np.ndarray) -> tuple[list[np.n
     for index, (layer, mask) in enumerate(zip(layers, solid)):  # nearest first: a layer's visible pixels are those nothing nearer covers
         visible = mask & (front < 0)
         front[visible] = index
-        counts = {part: int((visible & (labels == PART_NAME_TO_ID[part])).sum()) for part in PART_NAMES}
+        counts = {part: int((visible & (labels == PART_NAME_TO_ID[part])).sum()) for part in ALL_PARTS}
         total = sum(counts.values())
         assigned[layer["name"]] = [part for part, n in counts.items()
                                    if total and n >= MIN_PIXELS and n >= SHARE * total]
@@ -304,7 +304,7 @@ def body_garments(layers: list[dict[str, Any]], labels: np.ndarray,
     reach = ALONG_BODY * _arm_length(joints, labels.shape[0])
     out = labels.copy()
     moved: dict[str, dict[str, int]] = {}
-    for part in LIMBS:
+    for part in (*LIMBS, *LEG_PARTS):  # a cape over a leg goes back to the body like a tabard over an arm
         limb = labels == PART_NAME_TO_ID[part]
         if not limb.any():
             continue
@@ -332,7 +332,7 @@ def part_fills(layers: list[dict[str, Any]], labels: np.ndarray) -> tuple[dict[s
 
     h, w = labels.shape
     fills: dict[str, dict[str, np.ndarray]] = {
-        part: {"rgb": np.zeros((h, w, 3), dtype=np.float32), "mask": np.zeros((h, w), dtype=bool)} for part in PART_NAMES
+        part: {"rgb": np.zeros((h, w, 3), dtype=np.float32), "mask": np.zeros((h, w), dtype=bool)} for part in ALL_PARTS
     }
     # Farthest first, so a nearer layer of the same part paints over a farther one.
     for layer, mask in reversed(list(zip(layers, solid))):

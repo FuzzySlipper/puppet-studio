@@ -85,8 +85,9 @@ needs for where it is shown, which template paints it, and plain words for the a
   (right, left or viewer) decides which way the rig moves (a viewer-facing foe looms toward the
   camera) and exports. View templates keep their pose as a 3D `skeleton` seen from the template's
   `view` (yaw, pitch); `pose.json` and the mannequin are its projection (`templates --write-pose ID`),
-  and a skeleton's `rest` pose lets a figure be painted with its arms spread and stand narrower in
-  the rig. `lineup-front` faces the viewer (first-person lineups); `battle-side` faces left nearly
+  and a skeleton's `rest` pose lets a figure be painted with its limbs spread (a sprint) and stand
+  in a stance in the rig. A template with `"legs": "parts"` cuts each leg into thigh and shin, which
+  the rig turns at hip and knee, keeping the feet planted as the body moves. `lineup-front` faces the viewer (first-person lineups); `battle-side` faces left nearly
   side-on (side-view battles); `tactical-side` is that pose seen from 35° above (tactical grids). `humanoid-armsclear` holds both arms clear of the body
   (no unpainted body behind a moving arm, but a rigging pose in game);
   `beast-crouched-winged` raises wings behind the shoulders. `templates/weapons.json` holds weapon
