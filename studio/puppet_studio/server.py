@@ -25,6 +25,7 @@ from .pipeline import (
     set_flag_resolved,
     update_character_controls,
 )
+from .generate import drafts_summary, note_round, review_draft
 from .wardrobe import WARDROBE_FILE, bake_look, bake_looks, load_wardrobe, looks
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
@@ -104,6 +105,10 @@ def make_handler(workspace_dir: Path):
                 )
                 return
 
+            if path == "/api/drafts":
+                self._send_json({"workspace": str(ws), "characters": list_drafts(ws)})
+                return
+
             # Serve character media: /media/<char_id>/<rel_path>
             if path.startswith("/media/"):
                 rest = path[len("/media/") :]
@@ -149,6 +154,9 @@ def make_handler(workspace_dir: Path):
                 return
             cid, action = segs[0], segs[1]
             cdir = _safe_child(ws, cid)
+            if action in ("draft", "round-note"):
+                self._review_drafts(cdir, cid, action, body)
+                return
             is_wardrobe = cdir is not None and (cdir / WARDROBE_FILE).exists()
             if cdir is None or not ((cdir / "character.json").exists() or is_wardrobe):
                 self._send_json({"error": f"unknown character '{cid}'"}, 404)
@@ -222,7 +230,33 @@ def make_handler(workspace_dir: Path):
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 500)
 
+        def _review_drafts(self, cdir: Path | None, cid: str, action: str, body: dict[str, Any]) -> None:
+            """Patch's verdicts on the review page: a draft's mark, note or pick, or a round's note."""
+            if cdir is None or not (cdir / "generation.json").exists():
+                self._send_json({"error": f"'{cid}' has no drafts (generation.json)"}, 404)
+                return
+            try:
+                if action == "draft":
+                    review = review_draft(
+                        cdir, int(body["seed"]),
+                        mark=body.get("mark"), note=body.get("note"), chosen=body.get("chosen"),
+                    )
+                else:
+                    review = note_round(cdir, int(body["round"]), str(body.get("note", "")))
+            except (KeyError, ValueError) as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True, "review": review})
+
     return StudioHandler
+
+
+def list_drafts(ws: Path) -> list[dict[str, Any]]:
+    """Every character with drafts; those waiting for Patch's pick come first."""
+    out = [drafts_summary(sub) for sub in sorted(ws.iterdir()) if (sub / "generation.json").is_file()]
+    out = [c for c in out if c["rounds"]]
+    out.sort(key=lambda c: c["settled"])
+    return out
 
 
 def create_server(workspace_dir: Path, host: str = "127.0.0.1", port: int = 8975) -> ThreadingHTTPServer:

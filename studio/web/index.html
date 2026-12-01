@@ -12,6 +12,10 @@
       <span class="dot"></span>
       <strong>Puppet Studio</strong>
       <span id="ws-path" class="muted"></span>
+      <div class="seg" id="view-group">
+        <button data-view="wall" class="active" title="Built puppets looping at game scale">Triage Wall</button>
+        <button data-view="drafts" title="Rounds of drafts to mark and pick from">Drafts</button>
+      </div>
     </div>
     <div class="topbar-actions">
       <div class="seg" id="scale-group" title="Preview display height">
@@ -43,6 +47,16 @@
       <div id="wall-summary" class="summary-pills"></div>
     </div>
     <div id="wall-grid" class="wall-grid"></div>
+  </main>
+
+  <main id="drafts-view" class="drafts-view hidden">
+    <div class="wall-intro">
+      <div>
+        <h2>Drafts</h2>
+        <p class="muted">Each round is an agent's rough drafts: the painting and a rough rig of it moving. Mark drafts Good, Maybe or Bad (hover and press 1, 2 or 3), leave notes, and Pick the one to follow (P); the agent's next round starts from your pick. Nothing here reaches a module until a draft is built and exported.</p>
+      </div>
+    </div>
+    <div id="drafts-list"></div>
   </main>
 
   <main id="inspector-view" class="inspector-view hidden">
@@ -163,5 +177,6 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/studio.js"></script>
+  <script src="/drafts.js"></script>
 </body>
 </html>

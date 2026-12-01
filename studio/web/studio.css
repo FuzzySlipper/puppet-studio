@@ -288,3 +288,37 @@ select, input[type="text"] {
   z-index: 99;
   box-shadow: 0 6px 24px rgba(0,0,0,0.5);
 }
+
+/* --- Drafts ------------------------------------------------------------------------------ */
+:root { --draft-h: 300px; }
+.drafts-view { padding: 16px 20px 40px; }
+.draft-char { margin: 0 0 28px; }
+.draft-char h2 { font-size: 16px; display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.round { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 0 0 10px; }
+details.round > summary { cursor: pointer; color: var(--muted); }
+details.round[open] > summary { margin-bottom: 10px; }
+.round-head { margin: 0 0 10px; }
+.round-agent-note { margin-top: 4px; }
+.round-subject { margin-top: 2px; }
+.draft-grid { display: flex; flex-wrap: wrap; gap: 12px; }
+.draft-card { background: var(--panel2); border: 2px solid var(--border); border-radius: 8px; overflow: hidden; }
+.draft-card.chosen { border-color: var(--accent); box-shadow: 0 0 0 2px #4ecdc455; }
+.draft-card.dim .draft-stage { opacity: 0.45; }
+.draft-stage { display: flex; gap: 2px; background: var(--stage-bg); height: var(--draft-h); }
+.draft-stage img { height: 100%; display: block; }
+.draft-stage .draft-anim { padding: 8px 6px 0; height: calc(100% - 8px); }
+.draft-missing { width: 120px; display: flex; align-items: center; justify-content: center; }
+.draft-foot { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.draft-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.marks button.active.good { background: #143527; color: var(--ok); }
+.marks button.active.maybe { background: #3b2d12; color: var(--warn); }
+.marks button.active.bad { background: #3e191d; color: var(--err); }
+.draft-note, .round-note {
+  width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; font: inherit;
+}
+.round-note { margin-top: 10px; resize: vertical; }
+.settled-head { font-size: 13px; margin: 24px 0 8px; font-weight: normal; }
+details.settled { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 0 0 8px; }
+details.settled > summary { cursor: pointer; display: flex; gap: 10px; align-items: center; }
+details.settled[open] > summary { margin-bottom: 10px; }

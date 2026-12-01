@@ -24,18 +24,32 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
    `beast-crouched-winged` (crouched, wings behind the shoulders). A new body
    shape is a new template (below), not prompt tweaking.
 2. `generate <char-dir> --template T --style S --subject "what it is: body,
-   face, clothing" --colour REGION=#RRGGBB ... --seeds a,b,c [--weapon-kind
-   sword|greatsword|staff|axe --weapon-subject "..." --weapon-seeds d,e]`.
-   The subject says what it is; the template already says the pose and the
-   green ground, and closed fists when a weapon is asked for (open hands or
-   claws without one). Ask for close-fitting sleeves on robed figures.
-   Look at every candidate yourself.
-3. `pick <char-dir> --score [--weapon-seed N]` builds and audits every candidate
-   in scratch and ranks them (`candidates/score.json`). Prefer the top row unless
-   it looks wrong.
-4. `pick <char-dir> --seed N [--weapon-seed M] --prune` builds the chosen one:
-   weapon cut out with its grip point, joints and fist measured on the painting,
-   parts cut, `.clm` compiled, clips baked, audits run.
+   face, clothing" --colour REGION=#RRGGBB ... --count 6 --note "what this
+   round tries" [--weapon-kind sword|greatsword|staff|axe --weapon-subject
+   "..." --weapon-seeds d,e]` paints round 1 of drafts (`--seeds a,b,c` names
+   them instead; each draft has its own seed). The subject says what it is; the
+   template already says the pose and the green ground, and closed fists when
+   a weapon is asked for (open hands or claws without one). Ask for
+   close-fitting sleeves on robed figures. Each draft is also rigged roughly
+   (smear backfill, no GPU) and animated into `candidates/previews/` with its
+   audit, so it can be judged moving. Look at every draft yourself.
+3. Patch reviews drafts: `serve <workspace>` (in Rusty Tales, the Workbench's
+   Puppets tab) > Drafts. He marks drafts good/maybe/bad, notes on a draft and
+   on the round ("what should change next"), and picks one. Read it back with
+   `drafts <char-dir>` (JSON: rounds, marks, notes, `chosen`). Then paint the
+   next round over his pick: `generate <char-dir> --from chosen --strength S
+   --count 4 --note "..."`; the record's template, style, subject and colours
+   carry over (`--subject` changes what is asked for). Strength is how far a
+   round may move from the pick: 0.3 for close variations, 0.5 to change a
+   detail (hands, a hood), 0.7 to rethink it. Say in `--note` what you changed
+   in answer to his notes; the page shows it above the round. Repeat until he
+   is happy. With nobody reviewing, `pick <char-dir> --score` ranks the drafts
+   by the rig audits instead (`candidates/score.json`).
+4. `pick <char-dir> [--weapon-seed M] --prune` builds Patch's pick (or
+   `--seed N`): weapon cut out with its grip point, joints and fist measured on
+   the painting, parts cut, `.clm` compiled, clips baked, audits run. Pruning
+   deletes the other drafts; every round stays in `generation.json`, and
+   `generate --from-record` repaints them all, round by round.
 5. Read `audit.json` and `build/audit/sheet.png` (failing regions marked beside
    baked attack frames). Ship only status `ok`, or a warning written down where
    the character lives with the reason.
@@ -50,7 +64,7 @@ Art not made from a template (hand-drawn, imported, painted in a scene) starts
 with `init <char-dir> --source <png> --pose <pose.json> --measure`. A flat
 background colour is keyed off. A busy one needs `--cutout alphaanything
 --describe "the whole figure, with what it holds" --comfy HOST:PORT`, on a host
-with the AlphaAnything nodes (den-m5; wrap it in `art-tools usage run`).
+with the AlphaAnything nodes (den-m5 or the GPU lab, `art-tools resources`; wrap it in `art-tools usage run`).
 AlphaAnything redraws the figure as RGBA, and only its alpha is used, on the
 painting's own pixels. Compare `cutout/alphaanything.png` with
 `source_rgba.png`: a redrawn figure that drifted cuts in the wrong place.

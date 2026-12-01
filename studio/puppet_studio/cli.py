@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
                              "described figure out of a busy background on ComfyUI, keeping the painting's pixels (kept in cutout/)")
     p_init.add_argument("--describe", help="With --cutout alphaanything: the whole figure to keep, e.g. 'the armoured knight, "
                                            "including his sword, cape and both feet'")
-    p_init.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="With --cutout alphaanything: HOST:PORT of a ComfyUI with the AlphaAnything nodes (den-m5)")
+    p_init.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="With --cutout alphaanything: HOST:PORT of a ComfyUI with the AlphaAnything nodes (den-m5 or the GPU lab)")
     p_init.add_argument("--cutout-model", choices=["klein", "qwen"], default="klein",
                         help="klein (FLUX.2 Klein 9B, ~45 s) or qwen (Qwen-Image-Edit 2511, ~6 min; a second opinion)")
     p_init.add_argument("--cutout-seed", type=int, default=42)
@@ -56,7 +56,15 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--template", help="Template id (see `puppet-studio templates`)")
     p_gen.add_argument("--style", help="Style id in styles/ or a style JSON path")
     p_gen.add_argument("--subject", help="What the character is: body, face, clothing, armour")
-    p_gen.add_argument("--seeds", help="Comma-separated seeds, one candidate each")
+    p_gen.add_argument("--seeds", help="Comma-separated seeds, one draft each (each draft has its own seed)")
+    p_gen.add_argument("--count", type=int, default=None, help="Instead of --seeds: this many drafts on the next unused seeds")
+    p_gen.add_argument("--from", dest="made_from", default=None, metavar="SEED|chosen",
+                       help="Paint this round over a draft instead of the mannequin: its seed, or 'chosen' for the "
+                            "draft Patch picked on the review page. Template, style, subject and colours default to the record's.")
+    p_gen.add_argument("--strength", type=float, default=None,
+                       help=f"With --from: how far the round may move from that draft (0.3 close variations, 0.7 loose; default {0.5})")
+    p_gen.add_argument("--note", default=None, help="What this round tries (shown above it on the review page), e.g. 'hood up, arms lower, per your note'")
+    p_gen.add_argument("--no-preview", action="store_true", help="Skip rigging and animating each draft for the review page")
     p_gen.add_argument("--colour", action="append", default=[], metavar="REGION=#RRGGBB", help="Mannequin region colour hint (repeatable)")
     p_gen.add_argument("--name", default=None)
     p_gen.add_argument("--weapon-kind", default=None, help="sword, greatsword, staff or axe (templates/weapons.json)")
@@ -70,12 +78,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p_pick = sub.add_parser("pick", help="Build the rig from a generated candidate: init with the template pose, measure, build, audit")
     p_pick.add_argument("char_dir", type=Path)
-    p_pick.add_argument("--seed", type=int, default=None)
+    p_pick.add_argument("--seed", type=int, default=None, help="The draft to build (default: the one Patch picked on the review page)")
     p_pick.add_argument("--weapon-seed", type=int, default=None)
     p_pick.add_argument("--pivot", action="append", default=[], metavar="JOINT=X,Y",
                         help="Place a joint by hand (pose pixels), e.g. when PS11 says RTMW was unsure; kept in generation.json fixes")
     p_pick.add_argument("--prune", action="store_true", help="After picking, delete the candidates not picked (seeds stay in generation.json)")
     p_pick.add_argument("--score", action="store_true", help="Instead of picking, build and audit every candidate and rank them (candidates/score.json)")
+
+    p_drafts = sub.add_parser("drafts", help="Each round of drafts with Patch's marks, notes and pick from the review page (JSON)")
+    p_drafts.add_argument("char_dir", type=Path)
+    p_drafts.add_argument("--preview", action="store_true", help="First rig and animate drafts that have no preview yet (no GPU)")
 
     p_measure = sub.add_parser(
         "measure",
@@ -194,6 +206,34 @@ def main(argv: list[str] | None = None) -> int:
             record = regenerate_from_record(args.char_dir, args.comfy)
             print(json.dumps({"candidates": record["candidates"], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
             return 0
+        from .generate import FROM_STRENGTH, chosen_seed, next_seeds
+
+        record_path = args.char_dir / "generation.json"
+        record = json.loads(record_path.read_text()) if record_path.exists() else {}
+        made_from = None
+        if args.made_from is not None:
+            if not record:
+                parser.error(f"--from needs drafts to work from, and {args.char_dir} has no generation.json yet")
+            if args.made_from == "chosen":
+                made_from = chosen_seed(record)
+                if made_from is None:
+                    parser.error("--from chosen: no draft is picked on the review page yet (`puppet-studio drafts` shows the rounds)")
+            else:
+                made_from = int(args.made_from)
+            # A round from a draft keeps the record's template, style, subject and colours unless told otherwise.
+            args.template = args.template or record.get("template", {}).get("id")
+            args.subject = args.subject or record.get("subject")
+            style = args.style
+            if not style and record.get("style"):
+                style = str(args.char_dir / ".style.json")
+                Path(style).write_text(json.dumps(record["style"]))
+            args.style = style
+        elif args.strength is not None:
+            parser.error("--strength goes with --from")
+        if args.count is not None:
+            if args.seeds:
+                parser.error("pass --seeds or --count, not both")
+            args.seeds = ",".join(str(s) for s in next_seeds(record, args.count))
         missing = [f"--{n}" for n in ("template", "style", "subject", "seeds") if not getattr(args, n)]
         if missing:
             parser.error(f"generate needs {', '.join(missing)} (or --from-record)")
@@ -210,11 +250,30 @@ def main(argv: list[str] | None = None) -> int:
                 "colours": pairs(args.weapon_colour),
                 "seeds": [int(s) for s in args.weapon_seeds.split(",")] if args.weapon_seeds else seeds,
             }
-        record = generate_character(
-            args.char_dir, args.template, args.style, args.subject, seeds, args.comfy,
-            colours=pairs(args.colour), name=args.name, weapon=weapon,
-        )
-        print(json.dumps({"candidates": record["candidates"], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
+        colours = pairs(args.colour) if args.colour else (record.get("colours") if made_from is not None else {})
+        try:
+            record = generate_character(
+                args.char_dir, args.template, args.style, args.subject, seeds, args.comfy,
+                colours=colours, name=args.name, weapon=weapon,
+                made_from=made_from, strength=(args.strength if args.strength is not None else FROM_STRENGTH) if made_from is not None else None,
+                note=args.note, preview=not args.no_preview,
+            )
+        finally:
+            (args.char_dir / ".style.json").unlink(missing_ok=True)
+        from .generate import drafts_summary
+
+        summary = drafts_summary(args.char_dir)
+        print(json.dumps({"round": summary["rounds"][-1], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
+        return 0
+    if args.cmd == "drafts":
+        from .generate import drafts_summary, preview_drafts
+
+        if args.preview:
+            summary = drafts_summary(args.char_dir)
+            missing = [d["seed"] for r in summary["rounds"] for d in r["drafts"] if d["image"] and not d["preview"]]
+            if missing:
+                preview_drafts(args.char_dir, missing)
+        print(json.dumps(drafts_summary(args.char_dir), indent=2))
         return 0
     if args.cmd == "rebuild":
         from .generate import rebuild_character
@@ -229,7 +288,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(score_candidates(args.char_dir, args.weapon_seed), indent=2))
             return 0
         if args.seed is None:
-            parser.error("pick needs --seed (or --score to rank the candidates first)")
+            from .generate import chosen_seed
+
+            args.seed = chosen_seed(json.loads((args.char_dir / "generation.json").read_text()))
+            if args.seed is None:
+                parser.error("pick needs --seed, a draft picked on the review page (`puppet-studio serve`), or --score to rank the drafts")
         pivots = {}
         for item in args.pivot:
             joint, xy = item.split("=", 1)

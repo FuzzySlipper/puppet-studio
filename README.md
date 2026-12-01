@@ -25,6 +25,7 @@ Dual-licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT`, `LICENSE-APACHE`, 
    - **High-Leverage Monkey+Agent Web UI (`puppet-studio serve <workspace>`)** — embeddable in iframes (e.g. Rusty Tales Workbench in `rusty-goldbox`):
      - **Triage Wall**: Side-by-side looping animations at selectable target in-game scale (`144px` / `224px` / `360px`) with live audit pills.
        Wardrobes get one card each, with outfit and head pickers over the previews `wardrobe looks` bakes. The stage background is pickable (a loud colour for a moment shows stray or missing pixels; `B` flips back), and the inspector zooms with the wheel (middle-drag pans).
+     - **Drafts**: each round of an agent's drafts, the painting beside a rough rig of it moving, with its audit. A person marks drafts good/maybe/bad (hover, `1`/`2`/`3`), leaves notes on drafts and rounds, and picks one (`P`); they're saved in the character's `generation.json`, `drafts <char>` reads them back, and `generate --from chosen` paints the next round over the pick. Drafts stay in the character folder; only a built pick is exported. Open it at `#drafts`.
      - **Part-Mask Brush (Direct Fix)**: Swipe over misplaced pixels directly on `part_labels.png` (with dashed orphan-island highlights) → rebuilds `.clm` + animation in seconds, zero prose roundtrip.
      - **Pivot & Grip Nudge (Direct Fix)**: Drag joint pins or tweak weapon grip offset/rotation/z-order directly into `character.json` → immediate rebuild.
      - **Spatial Flag-for-Agent Pins**: Scrub to any bad frame, drag a bounding box around the problem pixels, pick a tag (`re-segment`, `grip-offset`, `seam-gap`, `inpaint-underfill`, `motion-arc`, `regen-art`), and save structured `review-flags.json` + auto-cropped zoomed PNG evidence for any harness agent.
@@ -40,14 +41,19 @@ cargo build --release -p puppet-studio-cli
 # 2. Once per machine: the pinned CPU venv `measure` runs RTMW whole-body in
 ./bin/puppet-studio setup-measure
 
-# 3. Generate a character from a template (needs a ComfyUI host), rank the candidates by the
-#    rig audits, then pick one into a measured, built, audited rig.
+# 3. Generate rounds of drafts from a template (needs a ComfyUI host); a person picks one on the
+#    review page (serve > Drafts), each round starts from the last pick, and the final pick is
+#    built into a measured, audited rig. Each draft is rigged roughly and animated for review.
 ./bin/puppet-studio templates                         # templates/<id>/ and styles/
 ./bin/puppet-studio generate my-workspace/ghoul --template humanoid-armsclear --style retro-dark-fantasy \
-    --subject "a gaunt grey ghoul in rags" --colour torso=#4a4a40 --seeds 1,2,3 \
+    --subject "a gaunt grey ghoul in rags" --colour torso=#4a4a40 --count 4 --note "first look" \
     --weapon-kind sword --weapon-subject "a chipped iron sword" --comfy HOST:PORT
-./bin/puppet-studio pick my-workspace/ghoul --score --weapon-seed 1        # candidates/score.json, best first
-./bin/puppet-studio pick my-workspace/ghoul --seed 2 --weapon-seed 1 --prune
+./bin/puppet-studio serve my-workspace                # http://127.0.0.1:8975/#drafts: mark, note, pick
+./bin/puppet-studio drafts my-workspace/ghoul         # the verdicts as JSON
+./bin/puppet-studio generate my-workspace/ghoul --from chosen --strength 0.5 --count 4 \
+    --note "hood up, per the note" --comfy HOST:PORT  # the next round, over the pick
+./bin/puppet-studio pick my-workspace/ghoul --weapon-seed 1 --prune  # build the pick
+./bin/puppet-studio pick my-workspace/ghoul --score --weapon-seed 1  # or rank drafts by the rig audits
 #    If an audit says RTMW was unsure of a joint (PS11), check the sheet and record the joint:
 ./bin/puppet-studio pick my-workspace/ghoul --seed 2 --weapon-seed 1 --pivot r_shoulder=316,469
 
@@ -55,7 +61,7 @@ cargo build --release -p puppet-studio-cli
 #    template pose with joints and a weapon grip measured on the painting.
 ./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json --measure
 #    Art on a busy background (not a flat colour): cut the figure out with AlphaAnything on a
-#    ComfyUI host that has it (den-m5). Only its alpha is used, on the painting's own pixels;
+#    ComfyUI host that has it (den-m5 or the GPU lab). Only its alpha is used, on the painting's own pixels;
 #    the generated layer and its settings are kept in cutout/ to compare against.
 ./bin/puppet-studio init my-workspace/hero --source hero.png --pose pose_hero.json --measure \
   --cutout alphaanything --describe "the knight, his whole body from helmet to boots" --comfy 192.168.1.24:8188

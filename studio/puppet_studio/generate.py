@@ -87,17 +87,44 @@ def generate_character(
     colours: dict[str, str] | None = None,
     name: str | None = None,
     weapon: dict[str, Any] | None = None,
+    made_from: int | None = None,
+    strength: float | None = None,
+    note: str | None = None,
+    preview: bool = False,
 ) -> dict[str, Any]:
-    """Paint one candidate per seed (and per weapon seed) and write generation.json."""
+    """Paint one round of drafts, one per seed (and per weapon seed), and record it in generation.json.
+
+    The first round paints over the template's mannequin. A round `made_from` a draft paints over
+    that draft's painting at `strength` (how far it may move away: 0.3 keeps it close, 0.7 loosely),
+    which is how a round follows the draft Patch picked on the review page.
+    """
     char_dir.mkdir(parents=True, exist_ok=True)
     template = load_template(template_id)
     style = load_style(style_name)
-    prompt = compose_prompt(template, style, subject, armed=weapon is not None)
     mannequin = char_dir / "mannequin.png"
     render_mannequin(template, colours).save(mannequin)
 
     record_path = char_dir / "generation.json"
     record = json.loads(record_path.read_text()) if record_path.exists() else {}
+    # A later round of an armed character keeps its fists without naming the weapon again.
+    prompt = compose_prompt(template, style, subject, armed=weapon is not None or bool(record.get("weapon")))
+    used = {s: r["round"] for r in rounds(record) for s in r["seeds"]}
+    for seed in seeds:
+        if seed in used:
+            raise ValueError(f"Seed {seed} already names a draft (round {used[seed]}) of {char_dir.name}; "
+                             "each draft has its own seed, so pass new ones or --count N.")
+    if made_from is not None and str(made_from) not in record.get("candidates", {}):
+        raise ValueError(f"{char_dir.name} has no draft painted with seed {made_from} "
+                         f"(pruned drafts come back with `generate {char_dir} --from-record`).")
+    round_entry = {
+        "round": len(rounds(record)) + 1,
+        "from": made_from,
+        "strength": strength if made_from is not None else None,
+        "subject": subject,
+        "prompt": prompt,
+        "seeds": list(seeds),
+        "note": note or "",
+    }
     record.update({
         "spec": "puppet-generation/1",
         "name": name or record.get("name") or char_dir.name,
@@ -109,13 +136,9 @@ def generate_character(
         "prompt": prompt,
         "host": host,
     })
-    candidates = record.setdefault("candidates", {})
-    remote = comfy.upload(host, mannequin)
-    for seed in seeds:
-        out = char_dir / "candidates" / f"seed-{seed}.png"
-        comfy.run(host, comfy.img2img_graph(style, remote, prompt, seed, float(style["denoise"])), out)
-        candidates[str(seed)] = str(out.relative_to(char_dir))
+    painted = paint_round(char_dir, record, round_entry, host)
 
+    weapon_block = None
     if weapon:
         silhouette, grip, _ = weapon_silhouette(weapon["kind"], weapon.get("colours"))
         path = char_dir / "weapon-silhouette.png"
@@ -123,10 +146,10 @@ def generate_character(
         spec_all = json.loads((TEMPLATES_DIR / "weapons.json").read_text())
         weapon_prompt = " ".join(p for p in (style.get("prefix", ""), spec_all["prompt"].format(subject=weapon["subject"]),
                                              style.get("suffix", "")) if p)
-        block = record.setdefault("weapon", {})
-        block.update({"kind": weapon["kind"], "subject": weapon["subject"], "colours": weapon.get("colours", {}),
-                      "prompt": weapon_prompt, "grip_canvas": [round(grip[0], 1), round(grip[1], 1)]})
-        weapon_candidates = block.setdefault("candidates", {})
+        weapon_block = dict(record.get("weapon", {}))
+        weapon_block.update({"kind": weapon["kind"], "subject": weapon["subject"], "colours": weapon.get("colours", {}),
+                             "prompt": weapon_prompt, "grip_canvas": [round(grip[0], 1), round(grip[1], 1)]})
+        weapon_candidates = weapon_block.setdefault("candidates", {})
         remote_w = comfy.upload(host, path)
         for seed in weapon.get("seeds", seeds):
             out = char_dir / "candidates" / f"weapon-seed-{seed}.png"
@@ -134,8 +157,242 @@ def generate_character(
                                                 float(style.get("weapon_denoise", style["denoise"]))), out)
             weapon_candidates[str(seed)] = str(out.relative_to(char_dir))
 
+    # Painting takes minutes; Patch may mark drafts on the review page meanwhile, so add this
+    # round to the record as it is now rather than writing back the copy read before painting.
+    fresh = json.loads(record_path.read_text()) if record_path.exists() else {}
+    fresh_rounds = rounds(fresh)
+    fresh.update({k: record[k] for k in ("spec", "name", "template", "style", "subject", "colours", "prompt", "host")})
+    fresh.setdefault("candidates", {}).update(painted)
+    if weapon_block is not None:
+        fresh["weapon"] = weapon_block
+    round_entry["round"] = len(fresh_rounds) + 1
+    fresh["rounds"] = fresh_rounds + [round_entry]
+    record_path.write_text(json.dumps(fresh, indent=2) + "\n")
+    if preview:
+        preview_drafts(char_dir, seeds)
+    return json.loads(record_path.read_text())
+
+
+def paint_round(char_dir: Path, record: dict[str, Any], round_entry: dict[str, Any], host: str) -> dict[str, str]:
+    """Paint a round's seeds over the mannequin (or the draft it is made from); returns seed -> painting."""
+    style = record["style"]
+    if round_entry.get("from") is None:
+        init, denoise = char_dir / "mannequin.png", float(style["denoise"])
+    else:
+        init = char_dir / record["candidates"][str(round_entry["from"])]
+        denoise = float(round_entry["strength"])
+    remote = comfy.upload(host, init)
+    painted = {}
+    for seed in round_entry["seeds"]:
+        out = char_dir / "candidates" / f"seed-{seed}.png"
+        comfy.run(host, comfy.img2img_graph(style, remote, round_entry["prompt"], seed, denoise), out)
+        painted[str(seed)] = str(out.relative_to(char_dir))
+    return painted
+
+
+# --- Draft rounds and their review -----------------------------------------------------------
+
+MARKS = ("good", "maybe", "bad")
+PREVIEW_DIR = "candidates/previews"
+PREVIEW_HEIGHT = 288
+FROM_STRENGTH = 0.5
+
+
+def rounds(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """The record's rounds of drafts, oldest first. A record from before rounds were kept is one
+    round of every seed it painted (kept and pruned)."""
+    if "rounds" in record:
+        return record["rounds"]
+    seeds = sorted({int(s) for s in record.get("candidates", {})} | set(record.get("pruned", {}).get("figure", [])))
+    if not seeds:
+        return []
+    return [{"round": 1, "from": None, "strength": None, "subject": record.get("subject", ""),
+             "prompt": record.get("prompt", ""), "seeds": seeds, "note": ""}]
+
+
+def next_seeds(record: dict[str, Any], count: int) -> list[int]:
+    """`count` seeds after every seed the record has used."""
+    used = [s for r in rounds(record) for s in r["seeds"]]
+    start = max(used) + 1 if used else 1001
+    return list(range(start, start + count))
+
+
+def chosen_seed(record: dict[str, Any]) -> int | None:
+    """The draft Patch picked most recently on the review page (newest round with a pick)."""
+    for entry in reversed(rounds(record)):
+        chosen = entry.get("review", {}).get("chosen")
+        if chosen is not None:
+            return int(chosen)
+    return None
+
+
+def _round_of(record: dict[str, Any], seed: int) -> dict[str, Any]:
+    for entry in rounds(record):
+        if seed in entry["seeds"]:
+            return entry
+    raise ValueError(f"No draft with seed {seed}")
+
+
+def review_draft(char_dir: Path, seed: int, mark: str | None = None, note: str | None = None,
+                 chosen: bool | None = None) -> dict[str, Any]:
+    """Record Patch's verdict on one draft: a mark (good/maybe/bad, "" clears it), a note, and
+    whether it is the round's pick (one per round). Returns the round's review."""
+    record_path = char_dir / "generation.json"
+    record = json.loads(record_path.read_text())
+    record["rounds"] = rounds(record)
+    entry = _round_of(record, seed)
+    review = entry.setdefault("review", {})
+    key = str(seed)
+    if mark is not None:
+        if mark and mark not in MARKS:
+            raise ValueError(f"A mark is one of {', '.join(MARKS)} (or empty to clear it), not '{mark}'")
+        marks = review.setdefault("marks", {})
+        if mark:
+            marks[key] = mark
+        else:
+            marks.pop(key, None)
+    if note is not None:
+        notes = review.setdefault("notes", {})
+        if note.strip():
+            notes[key] = note.strip()
+        else:
+            notes.pop(key, None)
+    if chosen is not None:
+        if chosen:
+            review["chosen"] = seed
+        elif review.get("chosen") == seed:
+            review["chosen"] = None
     record_path.write_text(json.dumps(record, indent=2) + "\n")
-    return record
+    return review
+
+
+def note_round(char_dir: Path, round_number: int, note: str) -> dict[str, Any]:
+    """Patch's note on a whole round: what the next round should change."""
+    record_path = char_dir / "generation.json"
+    record = json.loads(record_path.read_text())
+    record["rounds"] = rounds(record)
+    entry = next((r for r in record["rounds"] if r["round"] == round_number), None)
+    if entry is None:
+        raise ValueError(f"{char_dir.name} has no round {round_number}")
+    entry.setdefault("review", {})["note"] = note.strip()
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    return entry["review"]
+
+
+def drafts_summary(char_dir: Path) -> dict[str, Any]:
+    """Every round with its drafts and Patch's verdicts: what the review page shows and an agent reads back."""
+    record = json.loads((char_dir / "generation.json").read_text())
+    candidates = record.get("candidates", {})
+    picked_seed = (record.get("picked") or {}).get("seed")
+    out_rounds = []
+    for entry in rounds(record):
+        review = entry.get("review", {})
+        drafts = []
+        for seed in entry["seeds"]:
+            key = str(seed)
+            preview = char_dir / PREVIEW_DIR / f"seed-{seed}.webp"
+            image = candidates.get(key)
+            drafts.append({
+                "seed": seed,
+                # None once pruned (or never copied here): `generate --from-record` paints it again.
+                "image": image if image and (char_dir / image).is_file() else None,
+                "preview": str(preview.relative_to(char_dir)) if preview.exists() else None,
+                "audit": entry.get("audits", {}).get(key),
+                "mark": review.get("marks", {}).get(key),
+                "note": review.get("notes", {}).get(key, ""),
+                "chosen": review.get("chosen") == seed,
+            })
+        out_rounds.append({
+            "round": entry["round"],
+            "from": entry.get("from"),
+            "strength": entry.get("strength"),
+            "subject": entry.get("subject", ""),
+            "note": entry.get("note", ""),
+            "drafts": drafts,
+            "chosen": review.get("chosen"),
+            "review_note": review.get("note", ""),
+            "built": picked_seed if picked_seed in entry["seeds"] else None,
+        })
+    latest = out_rounds[-1] if out_rounds else None
+    return {
+        "id": char_dir.name,
+        "name": record.get("name", char_dir.name),
+        "template": record.get("template", {}).get("id"),
+        "rounds": out_rounds,
+        "chosen": chosen_seed(record),
+        "picked": picked_seed,
+        # Nothing waits on Patch once the newest round has a pick or a built rig.
+        "settled": latest is None or latest["chosen"] is not None or latest["built"] is not None,
+    }
+
+
+def _trial_build(char_dir: Path, seed: int, weapon_seed: int | None, smear: bool = False,
+                 frames_to: Path | None = None) -> dict[str, Any]:
+    """Build candidate `seed` in a scratch copy of the character (the folder is not changed) and
+    return its audit; with `frames_to`, keep its combat reel there as an animated preview."""
+    import shutil
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        trial = Path(tmp) / char_dir.name
+        trial.mkdir()
+        record = json.loads((char_dir / "generation.json").read_text())
+        if smear:
+            # A draft has no See-through layers yet: preview it with the smear backfill (no GPU).
+            record.get("fixes", {}).pop("backfill", None)
+        (trial / "generation.json").write_text(json.dumps(record))
+        shutil.copytree(char_dir / "candidates", trial / "candidates", ignore=shutil.ignore_patterns("previews"))
+        audit = pick_character(trial, seed, weapon_seed)
+        if frames_to is not None:
+            frames = sorted((trial / "baked" / "combat_reel" / "frames").glob("f_*.png"))
+            if frames:
+                save_preview(frames, frames_to, fps=int(audit.get("fps", 12) or 12))
+    return audit
+
+
+def save_preview(frames: list[Path], out: Path, fps: int = 12) -> None:
+    """An animated WebP of `frames`, PREVIEW_HEIGHT tall, cropped to what the figure ever covers."""
+    images = [Image.open(f).convert("RGBA") for f in frames]
+    box = None
+    for img in images:
+        b = img.getbbox()
+        if b:
+            box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3]))
+    if box is not None:
+        images = [img.crop(box) for img in images]
+    scale = PREVIEW_HEIGHT / images[0].height
+    size = (max(1, round(images[0].width * scale)), PREVIEW_HEIGHT)
+    images = [img.resize(size, Image.LANCZOS) for img in images]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    images[0].save(out, save_all=True, append_images=images[1:], duration=round(1000 / fps), loop=0,
+                   quality=80, method=4)
+
+
+def preview_drafts(char_dir: Path, seeds: list[int] | None = None) -> dict[str, Any]:
+    """Rig and animate each draft roughly (measured joints, smear backfill) so it can be judged
+    moving; keeps candidates/previews/seed-N.webp and each draft's audit in its round."""
+    record_path = char_dir / "generation.json"
+    record = json.loads(record_path.read_text())
+    weapon = record.get("weapon", {})
+    weapon_seed = (record.get("picked") or {}).get("weapon_seed")
+    if weapon_seed is None and weapon.get("candidates"):
+        weapon_seed = int(sorted(weapon["candidates"], key=int)[0])
+    todo = seeds if seeds is not None else [int(s) for s in record.get("candidates", {})]
+    audits = {}
+    for seed in todo:
+        audit = _trial_build(char_dir, seed, weapon_seed, smear=True,
+                             frames_to=char_dir / PREVIEW_DIR / f"seed-{seed}.webp")
+        audits[str(seed)] = {"status": audit["status"],
+                             "warnings": sorted(w.split(":")[0] for w in audit["assertions"]["warnings"]),
+                             "orphan_islands": len(audit.get("orphan_islands", []))}
+    record = json.loads(record_path.read_text())  # as it is now: Patch may have marked drafts meanwhile
+    record["rounds"] = rounds(record)
+    for entry in record["rounds"]:
+        for seed in entry["seeds"]:
+            if str(seed) in audits:
+                entry.setdefault("audits", {})[str(seed)] = audits[str(seed)]
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    return audits
 
 
 def cut_out_weapon(candidate: Path, grip_canvas: list[float], height: int, out: Path) -> dict[str, float]:
@@ -161,18 +418,10 @@ def score_candidates(char_dir: Path, weapon_seed: int | None = None) -> list[dic
     The character folder is not changed. Candidates rank by fewest rig warnings, then by the worst
     limb bleed share and limb contact ratio (lower is better).
     """
-    import shutil
-    import tempfile
-
     record = json.loads((char_dir / "generation.json").read_text())
     rows = []
     for seed in sorted(record["candidates"], key=int):
-        with tempfile.TemporaryDirectory() as tmp:
-            trial = Path(tmp) / char_dir.name
-            trial.mkdir()
-            shutil.copy(char_dir / "generation.json", trial / "generation.json")
-            shutil.copytree(char_dir / "candidates", trial / "candidates")
-            audit = pick_character(trial, int(seed), weapon_seed)
+        audit = _trial_build(char_dir, int(seed), weapon_seed)
         checks = audit.get("checks", {})
         codes = sorted(w.split(":")[0] for w in audit["assertions"]["warnings"])
         rows.append({
@@ -243,26 +492,39 @@ def rebuild_character(char_dir: Path) -> dict[str, Any]:
 
 
 def regenerate_from_record(char_dir: Path, host: str) -> dict[str, Any]:
-    """Paint every recorded seed again (kept and pruned) from generation.json's template, style, subject and colours."""
-    record = json.loads((char_dir / "generation.json").read_text())
-    pruned = record.get("pruned", {})
-    seeds = sorted({int(s) for s in record.get("candidates", {})} | set(pruned.get("figure", [])))
-    weapon = None
+    """Paint every recorded draft again (kept and pruned), round by round, from generation.json's
+    template, style, colours and each round's prompt. A round made from a draft is painted after it."""
+    record_path = char_dir / "generation.json"
+    record = json.loads(record_path.read_text())
+    template = load_template(record["template"]["id"])
+    style = record["style"]  # as recorded, even if styles/ has moved on
+    render_mannequin(template, record.get("colours")).save(char_dir / "mannequin.png")
+    record["rounds"] = rounds(record)
+    for entry in record["rounds"]:
+        # The prompt is composed again from the current template, so template fixes reach a repaint.
+        entry["prompt"] = compose_prompt(template, style, entry["subject"], armed=bool(record.get("weapon")))
+        record.setdefault("candidates", {}).update(paint_round(char_dir, record, entry, host))
+    if record["rounds"]:
+        record["prompt"] = record["rounds"][-1]["prompt"]
+
     if record.get("weapon"):
         block = record["weapon"]
-        weapon_seeds = sorted({int(s) for s in block.get("candidates", {})} | set(pruned.get("weapon", [])))
-        weapon = {"kind": block["kind"], "subject": block["subject"], "colours": block.get("colours", {}), "seeds": weapon_seeds}
-    style = record["style"]
-    style_path = char_dir / ".style.json"
-    style_path.write_text(json.dumps(style))  # the recorded style, even if styles/ has moved on
-    try:
-        result = generate_character(char_dir, record["template"]["id"], str(style_path), record["subject"], seeds, host,
-                                    colours=record.get("colours"), name=record.get("name"), weapon=weapon)
-    finally:
-        style_path.unlink(missing_ok=True)
-    result.pop("pruned", None)  # every seed is a candidate again
-    (char_dir / "generation.json").write_text(json.dumps(result, indent=2) + "\n")
-    return result
+        spec_all = json.loads((TEMPLATES_DIR / "weapons.json").read_text())
+        block["prompt"] = " ".join(p for p in (style.get("prefix", ""), spec_all["prompt"].format(subject=block["subject"]),
+                                               style.get("suffix", "")) if p)
+        silhouette, _, _ = weapon_silhouette(block["kind"], block.get("colours"))
+        path = char_dir / "weapon-silhouette.png"
+        silhouette.save(path)
+        remote_w = comfy.upload(host, path)
+        seeds = sorted({int(s) for s in block.get("candidates", {})} | set(record.get("pruned", {}).get("weapon", [])))
+        for seed in seeds:
+            out = char_dir / "candidates" / f"weapon-seed-{seed}.png"
+            comfy.run(host, comfy.img2img_graph(style, remote_w, block["prompt"], seed,
+                                                float(style.get("weapon_denoise", style["denoise"]))), out)
+            block.setdefault("candidates", {})[str(seed)] = str(out.relative_to(char_dir))
+    record.pop("pruned", None)  # every seed is a candidate again
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    return record
 
 
 def prune_candidates(char_dir: Path) -> list[str]:
