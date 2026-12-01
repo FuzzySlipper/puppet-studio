@@ -7,7 +7,9 @@
     ["bad", "Bad", "3"],
   ];
   // `touched`: characters Patch gave a verdict on here, which stay open when a pick settles them.
-  const drafts = { characters: [], hovered: null, bust: Date.now(), touched: new Set() };
+  // `saving`: one save at a time, in order, so two quick verdicts never race on the record.
+  const drafts = { characters: [], hovered: null, bust: Date.now(), touched: new Set(), saving: Promise.resolve() };
+  const NOTE_DELAY_MS = 700;
 
   function esc(text) {
     return String(text ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -97,7 +99,10 @@
             <div class="seg marks">${marks}</div>
             <button class="btn small pick ${d.chosen ? "primary" : ""}" title="Follow this draft: the next round starts from it (key P)">${d.chosen ? "★ Picked" : "Pick"}</button>
           </div>
-          <input class="draft-note" type="text" value="${esc(d.note)}" placeholder="Note on this draft (saved as you leave the box)" />
+          <div class="note-line">
+            <input class="draft-note" type="text" value="${esc(d.note)}" placeholder="Note on this draft (saved as you type)" />
+            <span class="saved muted small"></span>
+          </div>
         </div>
       </div>`;
   }
@@ -112,11 +117,17 @@
   }
 
   function roundHtml(c, round) {
+    const close = round.chosen != null
+      ? ""
+      : `<button class="btn small close-round" data-char="${esc(c.id)}" data-round="${round.round}"
+           title="${round.closed ? "Open this round again" : "None of these: the next round starts from the template again, following your notes"}">
+           ${round.closed ? "Reopen round" : "Close round without a pick"}</button>`;
     return `
       ${roundHead(round)}
       <div class="draft-grid">${round.drafts.map((d) => draftCard(c, round, d)).join("")}</div>
-      <textarea class="round-note" data-char="${esc(c.id)}" data-round="${round.round}" rows="2"
-        placeholder="What should the next round change? (saved as you leave the box)">${esc(round.review_note)}</textarea>`;
+      <textarea class="round-note" data-char="${esc(c.id)}" data-round="${round.round}" rows="3"
+        placeholder="What should the next round change? (saved as you type)">${esc(round.review_note)}</textarea>
+      <div class="round-foot"><span class="saved muted small"></span>${close}</div>`;
   }
 
   function render() {
@@ -128,7 +139,7 @@
     const waiting = drafts.characters.filter((c) => !c.settled);
     const settled = drafts.characters.filter((c) => c.settled);
     root.innerHTML = waiting.map(characterHtml).join("")
-      + (settled.length ? `<h3 class="muted settled-head">Settled: a draft is picked or built</h3>` : "")
+      + (settled.length ? `<h3 class="muted settled-head">Settled: a draft is picked or built, or the round is closed</h3>` : "")
       + settled.map((c) => `<details class="settled" id="drafts-${esc(c.id)}" ${drafts.touched.has(c.id) ? "open" : ""}><summary>${esc(c.name)} ${statusPill(c)}</summary>${characterHtml(c)}</details>`).join("");
     wire(root);
   }
@@ -137,6 +148,7 @@
     const latest = c.rounds[c.rounds.length - 1];
     if (latest.chosen != null) return `<span class="pill ok">picked ${latest.chosen}</span>`;
     if (latest.built != null) return `<span class="pill info">built from ${latest.built}</span>`;
+    if (latest.closed) return `<span class="pill info">closed without a pick</span>`;
     return `<span class="pill warn">waiting for your pick</span>`;
   }
 
@@ -144,6 +156,7 @@
     const bits = [`Round ${r.round}`];
     if (r.chosen != null) bits.push(`picked ${r.chosen}`);
     if (r.built != null) bits.push(`built from ${r.built}`);
+    if (r.closed) bits.push("closed without a pick");
     return bits.join(" · ");
   }
 
@@ -169,24 +182,39 @@
     return {};
   }
 
+  function save(url, payload) {
+    const run = drafts.saving.then(() => post(url, payload));
+    drafts.saving = run.catch(() => {});
+    return run;
+  }
+
+  function settle(c) {
+    const newest = c.rounds[c.rounds.length - 1];
+    c.settled = newest.chosen != null || newest.built != null || !!newest.closed;
+  }
+
+  // Copy a round's saved review into the page's own state, so a redraw shows what is saved.
+  function applyReview(c, r, review) {
+    r.chosen = review.chosen ?? null;
+    r.closed = !!review.closed;
+    r.review_note = review.note || "";
+    for (const d of r.drafts) {
+      d.mark = (review.marks || {})[String(d.seed)] || null;
+      d.note = (review.notes || {})[String(d.seed)] || "";
+      d.chosen = r.chosen === d.seed;
+    }
+    settle(c);
+  }
+
   async function verdict(card, payload) {
     const charId = card.dataset.char;
     const seed = Number(card.dataset.seed);
     drafts.touched.add(charId);
     try {
-      const { review } = await post(`/api/characters/${encodeURIComponent(charId)}/draft`, { seed, ...payload });
+      const { review } = await save(`/api/characters/${encodeURIComponent(charId)}/draft`, { seed, ...payload });
       const { c, r } = findDraft(charId, seed);
-      if (r) {
-        r.chosen = review.chosen ?? null;
-        const newest = c.rounds[c.rounds.length - 1];
-        c.settled = newest.chosen != null || newest.built != null;
-        for (const d of r.drafts) {
-          d.mark = (review.marks || {})[String(d.seed)] || null;
-          d.note = (review.notes || {})[String(d.seed)] || "";
-          d.chosen = r.chosen === d.seed;
-        }
-      }
-      if (payload.note === undefined) render(); // re-rendering while typing would drop the caret
+      if (r) applyReview(c, r, review);
+      render();
       if (payload.chosen) toast(`Picked ${c.name} draft ${seed}: the next round starts from it.`);
     } catch (err) {
       toast(String(err.message || err), true);
@@ -203,20 +231,78 @@
     verdict(card, { chosen: !(d && d.chosen) });
   }
 
+  /** A note box saves a moment after typing stops and when it loses focus; `keep` writes the
+   *  text into the page's state at once, so a redraw in between never empties the box. */
+  function wireNote(box, status, keep, send) {
+    let timer = null;
+    let sent = box.value;
+    const flush = async () => {
+      clearTimeout(timer);
+      timer = null;
+      if (box.value === sent) return;
+      const text = box.value;
+      sent = text;
+      status.textContent = "saving…";
+      try {
+        await send(text);
+        status.textContent = "saved";
+      } catch (err) {
+        sent = null;
+        status.textContent = "not saved";
+        toast(String(err.message || err), true);
+      }
+    };
+    box.addEventListener("input", () => {
+      keep(box.value);
+      status.textContent = "";
+      clearTimeout(timer);
+      timer = setTimeout(flush, NOTE_DELAY_MS);
+    });
+    box.addEventListener("blur", flush);
+  }
+
   function wire(root) {
     root.querySelectorAll(".draft-card").forEach((card) => {
       card.addEventListener("mouseenter", () => { drafts.hovered = card; });
       card.addEventListener("mouseleave", () => { if (drafts.hovered === card) drafts.hovered = null; });
       card.querySelectorAll("[data-mark]").forEach((b) => { b.onclick = () => setMark(card, b.dataset.mark); });
       card.querySelector(".pick").onclick = () => togglePick(card);
-      const note = card.querySelector(".draft-note");
-      note.onchange = () => verdict(card, { note: note.value });
+      const charId = card.dataset.char;
+      const seed = Number(card.dataset.seed);
+      wireNote(card.querySelector(".draft-note"), card.querySelector(".saved"),
+        (text) => { const { d } = findDraft(charId, seed); if (d) d.note = text; },
+        async (text) => {
+          drafts.touched.add(charId);
+          const { review } = await save(`/api/characters/${encodeURIComponent(charId)}/draft`, { seed, note: text });
+          const { c, r } = findDraft(charId, seed);
+          if (r) {
+            // Keep what is in the box now: more may have been typed while this saved.
+            const typed = r.drafts.find((x) => x.seed === seed)?.note;
+            applyReview(c, r, review);
+            const d = r.drafts.find((x) => x.seed === seed);
+            if (d && typed !== undefined) d.note = typed;
+          }
+        });
     });
     root.querySelectorAll(".round-note").forEach((box) => {
-      box.onchange = async () => {
+      const charId = box.dataset.char;
+      const number = Number(box.dataset.round);
+      const round = () => drafts.characters.find((x) => x.id === charId)?.rounds.find((x) => x.round === number);
+      wireNote(box, box.nextElementSibling.querySelector(".saved"),
+        (text) => { const r = round(); if (r) r.review_note = text; },
+        (text) => save(`/api/characters/${encodeURIComponent(charId)}/round-note`, { round: number, note: text }));
+    });
+    root.querySelectorAll(".close-round").forEach((b) => {
+      b.onclick = async () => {
+        const c = drafts.characters.find((x) => x.id === b.dataset.char);
+        const r = c?.rounds.find((x) => x.round === Number(b.dataset.round));
+        if (!r) return;
+        drafts.touched.add(c.id);
         try {
-          await post(`/api/characters/${encodeURIComponent(box.dataset.char)}/round-note`, { round: Number(box.dataset.round), note: box.value });
-          toast("Saved your note for the next round.");
+          const { review } = await save(`/api/characters/${encodeURIComponent(c.id)}/round-close`, { round: r.round, closed: !r.closed });
+          applyReview(c, r, review);
+          render();
+          toast(r.closed ? `Closed ${c.name} round ${r.round}: the next round starts from the template, following your notes.` : `Reopened ${c.name} round ${r.round}.`);
         } catch (err) {
           toast(String(err.message || err), true);
         }

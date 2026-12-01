@@ -99,6 +99,13 @@
           ],
           "orphan_islands": 0
         }
+      },
+      "review": {
+        "marks": {
+          "1002": "good"
+        },
+        "chosen": 1002,
+        "note": "pose is good but animations are terrible atm. Will be tricky to handle since the natural move is to attack towards the camera but that causes a shift in perspective that does kinda work against these parts. Not sure best practices there part of it could be doing animations that somehow sell the idea without a change in perspective or the rig c trick of actually having a different sprite for the relevant part (like the sword here if swinging toward the camera) and so it first skews the current to sell perspective and then switches sprite and then undoes it for recovery. One key will be how the motion is designed. The most awkward thing in these kind of animations is to have linear motion for the whole thing which leaves awkward frames exposed. I think the general idea is to have slow wind up and recovery but very fast motion. Humans are so good at filling in holes that often you barely need intermediate motion just selling the prep and recovery makes it look like fast motion."
       }
     }
   ]

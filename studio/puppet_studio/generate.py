@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +194,9 @@ def paint_round(char_dir: Path, record: dict[str, Any], round_entry: dict[str, A
 # --- Draft rounds and their review -----------------------------------------------------------
 
 MARKS = ("good", "maybe", "bad")
+# The review page saves verdicts from several request threads; each one reads, changes and
+# writes generation.json, so they take turns.
+RECORD_LOCK = threading.Lock()
 PREVIEW_DIR = "candidates/previews"
 PREVIEW_HEIGHT = 288
 FROM_STRENGTH = 0.5
@@ -237,6 +241,11 @@ def review_draft(char_dir: Path, seed: int, mark: str | None = None, note: str |
                  chosen: bool | None = None) -> dict[str, Any]:
     """Record Patch's verdict on one draft: a mark (good/maybe/bad, "" clears it), a note, and
     whether it is the round's pick (one per round). Returns the round's review."""
+    with RECORD_LOCK:
+        return _review_draft(char_dir, seed, mark, note, chosen)
+
+
+def _review_draft(char_dir: Path, seed: int, mark: str | None, note: str | None, chosen: bool | None) -> dict[str, Any]:
     record_path = char_dir / "generation.json"
     record = json.loads(record_path.read_text())
     record["rounds"] = rounds(record)
@@ -260,6 +269,7 @@ def review_draft(char_dir: Path, seed: int, mark: str | None = None, note: str |
     if chosen is not None:
         if chosen:
             review["chosen"] = seed
+            review.pop("closed", None)
         elif review.get("chosen") == seed:
             review["chosen"] = None
     record_path.write_text(json.dumps(record, indent=2) + "\n")
@@ -268,15 +278,38 @@ def review_draft(char_dir: Path, seed: int, mark: str | None = None, note: str |
 
 def note_round(char_dir: Path, round_number: int, note: str) -> dict[str, Any]:
     """Patch's note on a whole round: what the next round should change."""
-    record_path = char_dir / "generation.json"
-    record = json.loads(record_path.read_text())
-    record["rounds"] = rounds(record)
-    entry = next((r for r in record["rounds"] if r["round"] == round_number), None)
-    if entry is None:
-        raise ValueError(f"{char_dir.name} has no round {round_number}")
-    entry.setdefault("review", {})["note"] = note.strip()
-    record_path.write_text(json.dumps(record, indent=2) + "\n")
-    return entry["review"]
+    def change(review: dict[str, Any]) -> None:
+        if note.strip():
+            review["note"] = note.strip()
+        else:
+            review.pop("note", None)
+    return _change_round(char_dir, round_number, change)
+
+
+def close_round(char_dir: Path, round_number: int, closed: bool = True) -> dict[str, Any]:
+    """Patch is done with a round without picking any of it: the next round starts from the
+    template again, following the round's notes. A closed round can be opened again."""
+    def change(review: dict[str, Any]) -> None:
+        if closed:
+            if review.get("chosen") is not None:
+                raise ValueError(f"Round {round_number} has a pick ({review['chosen']}); unpick it to close the round without one")
+            review["closed"] = True
+        else:
+            review.pop("closed", None)
+    return _change_round(char_dir, round_number, change)
+
+
+def _change_round(char_dir: Path, round_number: int, change) -> dict[str, Any]:
+    with RECORD_LOCK:
+        record_path = char_dir / "generation.json"
+        record = json.loads(record_path.read_text())
+        record["rounds"] = rounds(record)
+        entry = next((r for r in record["rounds"] if r["round"] == round_number), None)
+        if entry is None:
+            raise ValueError(f"{char_dir.name} has no round {round_number}")
+        change(entry.setdefault("review", {}))
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+        return entry["review"]
 
 
 def drafts_summary(char_dir: Path) -> dict[str, Any]:
@@ -310,6 +343,7 @@ def drafts_summary(char_dir: Path) -> dict[str, Any]:
             "note": entry.get("note", ""),
             "drafts": drafts,
             "chosen": review.get("chosen"),
+            "closed": bool(review.get("closed")),
             "review_note": review.get("note", ""),
             "built": picked_seed if picked_seed in entry["seeds"] else None,
         })
@@ -321,8 +355,8 @@ def drafts_summary(char_dir: Path) -> dict[str, Any]:
         "rounds": out_rounds,
         "chosen": chosen_seed(record),
         "picked": picked_seed,
-        # Nothing waits on Patch once the newest round has a pick or a built rig.
-        "settled": latest is None or latest["chosen"] is not None or latest["built"] is not None,
+        # Nothing waits on Patch once the newest round has a pick, a built rig, or he closed it.
+        "settled": latest is None or latest["chosen"] is not None or latest["built"] is not None or latest["closed"],
     }
 
 

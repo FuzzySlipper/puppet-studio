@@ -25,7 +25,7 @@ from .pipeline import (
     set_flag_resolved,
     update_character_controls,
 )
-from .generate import drafts_summary, note_round, review_draft
+from .generate import close_round, drafts_summary, note_round, review_draft
 from .wardrobe import WARDROBE_FILE, bake_look, bake_looks, load_wardrobe, looks
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
@@ -154,7 +154,7 @@ def make_handler(workspace_dir: Path):
                 return
             cid, action = segs[0], segs[1]
             cdir = _safe_child(ws, cid)
-            if action in ("draft", "round-note"):
+            if action in ("draft", "round-note", "round-close"):
                 self._review_drafts(cdir, cid, action, body)
                 return
             is_wardrobe = cdir is not None and (cdir / WARDROBE_FILE).exists()
@@ -231,7 +231,7 @@ def make_handler(workspace_dir: Path):
                 self._send_json({"error": str(exc)}, 500)
 
         def _review_drafts(self, cdir: Path | None, cid: str, action: str, body: dict[str, Any]) -> None:
-            """Patch's verdicts on the review page: a draft's mark, note or pick, or a round's note."""
+            """Patch's verdicts on the review page: a draft's mark, note or pick; a round's note, or closing it."""
             if cdir is None or not (cdir / "generation.json").exists():
                 self._send_json({"error": f"'{cid}' has no drafts (generation.json)"}, 404)
                 return
@@ -241,8 +241,10 @@ def make_handler(workspace_dir: Path):
                         cdir, int(body["seed"]),
                         mark=body.get("mark"), note=body.get("note"), chosen=body.get("chosen"),
                     )
-                else:
+                elif action == "round-note":
                     review = note_round(cdir, int(body["round"]), str(body.get("note", "")))
+                else:
+                    review = close_round(cdir, int(body["round"]), bool(body.get("closed", True)))
             except (KeyError, ValueError) as exc:
                 self._send_json({"error": str(exc)}, 400)
                 return

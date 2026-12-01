@@ -100,6 +100,33 @@ class TestRounds(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "good, maybe, bad"):
             gen.review_draft(self.char, 1, mark="meh")
 
+    def test_verdicts_saved_at_the_same_moment_all_stay(self):
+        # A note saved as the box loses focus and a mark clicked elsewhere arrive together.
+        self.first_round(seeds=range(1, 13))
+        threads = [threading.Thread(target=gen.review_draft, args=(self.char, seed), kwargs={"note": f"note {seed}", "mark": "maybe"})
+                   for seed in range(1, 13)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        drafts = gen.drafts_summary(self.char)["rounds"][0]["drafts"]
+        self.assertEqual([d["note"] for d in drafts], [f"note {seed}" for seed in range(1, 13)])
+
+    def test_a_round_closes_without_a_pick_and_a_pick_opens_it_again(self):
+        self.first_round()
+        gen.note_round(self.char, 1, "none of these: arms both visible")
+        gen.close_round(self.char, 1)
+        summary = gen.drafts_summary(self.char)
+        self.assertTrue(summary["rounds"][0]["closed"])
+        self.assertTrue(summary["settled"], "nothing waits on Patch")
+        self.assertIsNone(summary["chosen"], "a closed round has nothing to follow")
+        gen.review_draft(self.char, 2, chosen=True)
+        self.assertFalse(gen.drafts_summary(self.char)["rounds"][0]["closed"])
+        with self.assertRaisesRegex(ValueError, "has a pick"):
+            gen.close_round(self.char, 1)
+        gen.note_round(self.char, 1, "")
+        self.assertEqual(gen.drafts_summary(self.char)["rounds"][0]["review_note"], "")
+
     def test_the_newest_round_with_a_pick_is_the_one_followed(self):
         self.first_round()
         gen.review_draft(self.char, 2, chosen=True)
@@ -174,6 +201,13 @@ class TestReviewPage(unittest.TestCase):
         summary = gen.drafts_summary(self.ws / "ghoul")
         self.assertEqual(summary["chosen"], 2)
         self.assertEqual(summary["rounds"][0]["review_note"], "more teeth")
+
+    def test_a_round_closes_from_the_page(self):
+        self.assertTrue(self.post("/api/characters/ghoul/round-close", {"round": 1})["review"]["closed"])
+        listing = json.loads(urllib.request.urlopen(self.base + "/api/drafts").read())
+        ghoul = next(c for c in listing["characters"] if c["id"] == "ghoul")
+        self.assertTrue(ghoul["settled"])
+        self.assertNotIn("closed", self.post("/api/characters/ghoul/round-close", {"round": 1, "closed": False})["review"])
 
     def test_bad_verdicts_say_what_is_wrong(self):
         self.assertIn("good, maybe, bad", self.post("/api/characters/ghoul/draft", {"seed": 2, "mark": "meh"})["error"])

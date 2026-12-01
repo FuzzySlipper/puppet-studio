@@ -41,7 +41,9 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
    audit, so it can be judged moving. Look at every draft yourself.
 3. Patch reviews drafts: `serve <workspace>` (in Rusty Tales, the Workbench's
    Puppets tab) > Drafts. He marks drafts good/maybe/bad, notes on a draft and
-   on the round ("what should change next"), and picks one. Read it back with
+   on the round ("what should change next"), and picks one, or closes the round
+   without a pick (`closed`: none of these; start the next round from the template,
+   following his round note). Read it back with
    `drafts <char-dir>` (JSON: rounds, marks, notes, `chosen`). Then paint the
    next round over his pick: `generate <char-dir> --from chosen --strength S
    --count 4 --note "..."`; the record's template, style, subject and colours

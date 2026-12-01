@@ -111,6 +111,15 @@
           ],
           "orphan_islands": 1
         }
+      },
+      "review": {
+        "marks": {
+          "1001": "bad",
+          "1002": "bad",
+          "1004": "bad",
+          "1003": "maybe"
+        },
+        "note": "1003 was the closest but maybe these should be generated in a kinda weird running man pose like Cactuar https://en.wikipedia.org/wiki/Cactuar so you get all of both arms? Then could slide them into a more neutral pose for idle. Might be hard to get the image gen to generate a weird pose like that though."
       }
     }
   ]
