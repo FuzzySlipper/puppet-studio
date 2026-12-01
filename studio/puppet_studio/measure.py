@@ -85,8 +85,41 @@ def grip_from_hand(hand: list[list[float]], floor: float = DEFAULT_FLOOR) -> dic
     }
 
 
+LIMB_SIDES = {"arms": ("shoulder", "elbow", "wrist"), "legs": ("hip", "knee", "ankle")}
+
+
+def match_sides(template: dict[str, Any], rtmw: dict[str, Any], floor: float = DEFAULT_FLOOR) -> tuple[dict[str, Any], list[str]]:
+    """RTMW's keypoints with left and right swapped for the arms or legs where that matches
+    the template's pose better. Seen near side-on, RTMW can call the near arm the far one; the
+    template says which is which (the weapon goes in the left hand)."""
+    t = template["joints"]
+    body = dict(rtmw["body"])
+    hands = dict(rtmw.get("hands", {}))
+    swapped = []
+    for limbs, names in LIMB_SIDES.items():
+        def cost(flip: bool) -> float:
+            total = 0.0
+            for name in names:
+                for side, other in (("l", "r"), ("r", "l")):
+                    measured = body.get(f"{other if flip else side}_{name}")
+                    if measured is None or measured[2] < floor or f"{side}_{name}" not in t:
+                        continue
+                    total += math.hypot(measured[0] - t[f"{side}_{name}"][0], measured[1] - t[f"{side}_{name}"][1])
+            return total
+        straight, flipped = cost(False), cost(True)
+        if flipped < 0.6 * straight:
+            for name in names:
+                body[f"l_{name}"], body[f"r_{name}"] = body.get(f"r_{name}"), body.get(f"l_{name}")
+            body = {k: v for k, v in body.items() if v is not None}
+            if limbs == "arms" and {"l", "r"} <= hands.keys():
+                hands["l"], hands["r"] = hands["r"], hands["l"]
+            swapped.append(limbs)
+    return {**rtmw, "body": body, "hands": hands}, swapped
+
+
 def measured_pose(template: dict[str, Any], rtmw: dict[str, Any], floor: float = DEFAULT_FLOOR) -> tuple[dict[str, Any], dict[str, Any]]:
     """The template pose with measured joints and grip, and a report of what changed."""
+    rtmw, swapped = match_sides(template, rtmw, floor)
     joints = {name: list(point) for name, point in template["joints"].items()}
     drift: dict[str, float] = {}
     kept: list[str] = []
@@ -119,6 +152,7 @@ def measured_pose(template: dict[str, Any], rtmw: dict[str, Any], floor: float =
         "drift_px": drift,
         "kept_template": kept,
         "max_drift_px": max(drift.values(), default=0.0),
+        **({"sides_swapped": swapped} if swapped else {}),
         "grip": grip,
         "hand_scores": {
             side: round(sum(p[2] for p in points) / len(points), 2) for side, points in rtmw["hands"].items()

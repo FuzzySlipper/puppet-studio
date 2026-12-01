@@ -67,6 +67,11 @@ def render_mannequin(template: dict[str, Any], colours: dict[str, Any] | None = 
             raise KeyError(f"'{name}' is not a region of template '{template['id']}'; regions: {', '.join(sorted(palette))}")
         palette[name] = parse_colour(c)
 
+    if "skeleton" in template:
+        from .skeleton import render
+
+        return render(template, palette)
+
     width, height = template["size"]
     image = Image.new("RGB", (width, height), GROUND)
     draw = ImageDraw.Draw(image)
@@ -77,20 +82,11 @@ def render_mannequin(template: dict[str, Any], colours: dict[str, Any] | None = 
         points = [tuple(p) for p in wing]
         draw.polygon(points, fill=palette["wing"], outline=OUTLINE, width=5)
 
-    # Feet point the way the figure faces, or splay out for one facing the viewer.
-    feet = template.get("feet", {"r": [1.0, 0.0], "l": [1.0, 0.0]})
     for side in ("r", "l"):
         _capsule(draw, j[f"{side}_hip"], j[f"{side}_knee"], w["thigh"], palette["thigh"])
         _capsule(draw, j[f"{side}_knee"], j[f"{side}_ankle"], w["shin"], palette["shin"])
-        dx, dy = feet[side]
-        ankle = j[f"{side}_ankle"]
-        foot = [ankle[0] + w["foot"] * dx, ankle[1] + 6 + w["foot"] * dy]
-        _capsule(draw, ankle, foot, w["shin"] * 0.8, palette["shin"])
-
-    # A far arm in a turned view goes behind the torso (template "arms_behind").
-    behind = template.get("arms_behind", [])
-    for side in behind:
-        _arm(draw, j, w, palette, side)
+        foot = [j[f"{side}_ankle"][0] + w["foot"], j[f"{side}_ankle"][1] + 6]
+        _capsule(draw, j[f"{side}_ankle"], foot, w["shin"] * 0.8, palette["shin"])
 
     rs, ls, rh, lh = j["r_shoulder"], j["l_shoulder"], j["r_hip"], j["l_hip"]
     torso = [(rs[0] - w["chest"], rs[1] - 8), (ls[0] + w["chest"], ls[1] - 8),
@@ -103,15 +99,13 @@ def render_mannequin(template: dict[str, Any], colours: dict[str, Any] | None = 
                  fill=palette["tabard"], outline=OUTLINE, width=4)
 
     _capsule(draw, j["neck"], _toward(j["neck"], j["nose"], 0.45), w["neck"], palette["skin"])
-    head_dx, head_dy = template.get("head_offset", [-8, -14])  # the head's centre from the nose
-    hx, hy = j["nose"][0] + head_dx, j["nose"][1] + head_dy
+    hx, hy = j["nose"][0] - 8, j["nose"][1] - 14
     rx, ry = w["head"]
     draw.ellipse([hx - rx - 4, hy - ry - 4, hx + rx + 4, hy + ry + 4], fill=OUTLINE)
     draw.ellipse([hx - rx, hy - ry, hx + rx, hy + ry], fill=palette["head"])
 
     for side in ("r", "l"):
-        if side not in behind:
-            _arm(draw, j, w, palette, side)
+        _arm(draw, j, w, palette, side)
     return image
 
 

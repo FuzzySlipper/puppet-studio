@@ -178,9 +178,17 @@ def init_character(
 
         cfg["template"] = template
         # Which way the figure faces sets which way it moves (spec_builder) and exports.
-        facing = load_template(template).get("facing", "right")
+        loaded = load_template(template)
+        facing = loaded.get("facing", "right")
         if facing != "right":
             cfg["facing"] = facing
+        # Painted with its arms spread, posed narrow: the rig turns the arms into the rest pose.
+        if "skeleton" in loaded:
+            from .skeleton import rest_directions
+
+            directions = rest_directions(loaded["skeleton"])
+            if directions:
+                cfg["rest_pose"] = directions
     if backfill and backfill != "smear":
         cfg["backfill"] = backfill
     save_character_config(char_dir, cfg)

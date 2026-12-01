@@ -1,13 +1,13 @@
 {
   "id": "battle-side",
   "view": "side-view battle (docs/views.md)",
-  "description": "Standing biped in three-quarter view facing left, in a fighting stance: near shoulder toward the viewer, front foot forward, knees bent; the near arm (the weapon hand, the figure's left) reaches forward in front of the body at waist height, the far arm hangs lower, partly behind the body. For side-view combat (JRPG / Darkest Dungeon) and Gold Box-style tactical figures; the game mirrors it to face right. Lunges to the left (facing left).",
+  "description": "Standing biped facing left, nearly side-on, painted wide and posed narrow: the painting spreads the near arm (the weapon hand, the figure's left) forward and the far arm back, both fully clear of the body, legs mid-stride, so every part of both arms is painted; the rig then turns the arms into a fighting stance (skeleton rest pose) with the far arm behind the body. For side-view combat (JRPG / Darkest Dungeon); the game mirrors it to face right. Lunges to the left (facing left).",
   "size": [
     768,
     1024
   ],
   "facing": "left",
-  "prompt": "full-body figure in three-quarter view facing left, as seen from the side in a turn-based battle, turned mostly toward the left with the near shoulder toward the viewer, knees bent in a fighting stance with the front foot forward and weight on the back foot, the near arm bent with its forearm held forward in front of the body at waist height, the far arm lower and partly hidden behind the body, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
+  "prompt": "full-body figure facing left, turned nearly side-on with the chest a little toward the viewer, as seen from the side in a turn-based battle, caught mid-stride in a dynamic running pose, both arms stretched out level at shoulder height, the near arm reaching straight forward and the far arm straight back, so both whole arms are clearly visible and away from the body, front foot forward and back foot behind, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
   "colours": {
     "head": "#b88668",
     "skin": "#c48c6c",
@@ -26,8 +26,8 @@
       70
     ],
     "neck": 20,
-    "chest": 28,
-    "waist": 20,
+    "chest": 34,
+    "waist": 22,
     "tabard": 170,
     "upperarm": 28,
     "forearm": 24,
@@ -37,20 +37,6 @@
     "shin": 32,
     "foot": 44
   },
-  "feet": {
-    "r": [
-      -1.0,
-      0.1
-    ],
-    "l": [
-      -0.9,
-      0.15
-    ]
-  },
-  "head_offset": [
-    26,
-    -12
-  ],
   "archetype": "melee",
   "weapon_hand": "l",
   "viewport": [
@@ -65,7 +51,122 @@
     "unarmed": "both hands open with long fingers or claws spread, empty hands holding nothing"
   },
   "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`.",
-  "arms_behind": [
-    "r"
-  ]
+  "skeleton": {
+    "view": {
+      "yaw": -75,
+      "pitch": 12
+    },
+    "canvas": [
+      768,
+      1024
+    ],
+    "ground_y": 930,
+    "head_radius": 64,
+    "torso_depth": 110,
+    "paint": {
+      "head": [
+        0,
+        786,
+        14
+      ],
+      "neck": [
+        0,
+        700,
+        8
+      ],
+      "l_shoulder": [
+        90,
+        655,
+        0
+      ],
+      "l_elbow": [
+        94,
+        676,
+        136
+      ],
+      "l_wrist": [
+        90,
+        700,
+        258
+      ],
+      "r_shoulder": [
+        -90,
+        655,
+        0
+      ],
+      "r_elbow": [
+        -94,
+        674,
+        -136
+      ],
+      "r_wrist": [
+        -90,
+        702,
+        -258
+      ],
+      "r_hip": [
+        -48,
+        390,
+        6
+      ],
+      "r_knee": [
+        -52,
+        214,
+        120
+      ],
+      "r_ankle": [
+        -56,
+        22,
+        88
+      ],
+      "r_toe": [
+        -56,
+        8,
+        146
+      ],
+      "l_hip": [
+        48,
+        390,
+        -6
+      ],
+      "l_knee": [
+        52,
+        206,
+        -70
+      ],
+      "l_ankle": [
+        56,
+        26,
+        -186
+      ],
+      "l_toe": [
+        56,
+        8,
+        -130
+      ]
+    },
+    "rest": {
+      "l_elbow": [
+        100,
+        540,
+        46
+      ],
+      "l_wrist": [
+        96,
+        470,
+        150
+      ],
+      "r_elbow": [
+        -96,
+        540,
+        -30
+      ],
+      "r_wrist": [
+        -92,
+        452,
+        46
+      ]
+    }
+  },
+  "denoise": 0.68
 }

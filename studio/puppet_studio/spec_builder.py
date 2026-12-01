@@ -12,6 +12,7 @@ from typing import Any
 from PIL import Image
 
 from . import PART_NAMES, PART_Z
+from .skeleton import rest_turns
 from .segment import UNDERLAY, lerp
 
 
@@ -228,6 +229,9 @@ def build_puppet_spec(
         return img_to_world([pm["x"] + pm["w"] / 2.0, pm["y"] + pm["h"] / 2.0])
 
     archetype = char_cfg.get("archetype", "melee")
+    # Painted wide, posed narrow: character.json `rest_pose` says which way each arm bone points
+    # at rest (from the template skeleton); the pivots turn the measured arms to it.
+    rest = rest_turns(char_cfg["rest_pose"], j) if char_cfg.get("rest_pose") else {}
     tint = char_cfg.get("tint", [1.0, 1.0, 1.0])
     z_ov = char_cfg.get("z_order", {})
 
@@ -394,7 +398,7 @@ def build_puppet_spec(
             rows=4,
             part_tint=[1.0, 1.0, 1.0],
         ),
-        make_group_node("arm_r_pivot", "body_cage", r_sho_w[0], r_sho_w[1]),
+        make_group_node("arm_r_pivot", "body_cage", r_sho_w[0], r_sho_w[1], rz=float(rest.get("arm_r", 0.0))),
         make_part_node(
             "upperarm_r",
             "arm_r_pivot",
@@ -406,7 +410,8 @@ def build_puppet_spec(
             z_of("upperarm_r", PART_Z["upperarm_r"]),
             part_tint=tint,
         ),
-        make_group_node("forearm_r_pivot", "arm_r_pivot", r_elb_w[0] - r_sho_w[0], r_elb_w[1] - r_sho_w[1]),
+        make_group_node("forearm_r_pivot", "arm_r_pivot", r_elb_w[0] - r_sho_w[0], r_elb_w[1] - r_sho_w[1],
+                        rz=float(rest.get("forearm_r", 0.0))),
         make_part_node(
             "forearm_r",
             "forearm_r_pivot",
@@ -418,7 +423,7 @@ def build_puppet_spec(
             z_of("forearm_r", PART_Z["forearm_r"]),
             part_tint=tint,
         ),
-        make_group_node("arm_l_pivot", "body_cage", l_sho_w[0], l_sho_w[1]),
+        make_group_node("arm_l_pivot", "body_cage", l_sho_w[0], l_sho_w[1], rz=float(rest.get("arm_l", 0.0))),
         make_part_node(
             "upperarm_l",
             "arm_l_pivot",
@@ -430,7 +435,8 @@ def build_puppet_spec(
             z_of("upperarm_l", PART_Z["upperarm_l"]),
             part_tint=tint,
         ),
-        make_group_node("forearm_l_pivot", "arm_l_pivot", l_elb_w[0] - l_sho_w[0], l_elb_w[1] - l_sho_w[1]),
+        make_group_node("forearm_l_pivot", "arm_l_pivot", l_elb_w[0] - l_sho_w[0], l_elb_w[1] - l_sho_w[1],
+                        rz=float(rest.get("forearm_l", 0.0))),
         make_part_node(
             "forearm_l",
             "forearm_l_pivot",

@@ -23,14 +23,40 @@ This page doesn't repeat it.
 | --- | --- | --- | --- |
 | First-person lineup: foes in front of the party (Wizardry, Dragon Quest) | `lineup-front` | the viewer | combat `"presentation": "first_person"` |
 | Side-view battle: two sides facing each other (Final Fantasy IV-VI, Darkest Dungeon) | `battle-side` | left (the game mirrors it) | `side_view` |
-| Tactical grid, seen from above at an angle (Gold Box) | `battle-side` | left (the game mirrors it) | `tactical` |
-| Walking around a map or town: overworld, overhead CRPG | not a puppet: needs 4 or 8 facings | | `overhead` areas |
+| Tactical grid, seen from above at an angle (Gold Box) | `tactical-side` | left (the game mirrors it) | `tactical` |
+| Walking around a map or town: overworld, overhead CRPG | not yet: needs 4 or 8 facings (planned) | | `overhead` areas |
 | Portrait | not a puppet: a still | | party cards |
 | A rig that must keep its arms clear of the body | `humanoid-armsclear`, `beast-crouched-winged` | right | any, as a fallback |
 
 `puppet-studio templates` lists them. A template's `facing` goes into the rig's
 `character.json` and decides which way it moves (below) and which way `tales puppet
 export-sheet` says the sheet faces.
+
+## One pose, any view: the 3D skeleton
+
+The view templates keep their pose as a 3D skeleton (`skeleton` in `template.json`), not as
+hand-placed 2D points. The template's `view` turns the figure (`yaw`: degrees toward screen
+right, so -75 faces left nearly side-on) and raises the camera (`pitch`: degrees looking down).
+Projecting the skeleton gives the template's `pose.json` and draws its mannequin back to
+front, so far limbs go behind the body. The same pose seen from higher up is a new view with
+the same proportions: `tactical-side` is `battle-side` with the camera at 35°. After changing
+a skeleton, write its `pose.json` again with `puppet-studio templates --write-pose <id>`.
+
+## Paint wide, pose narrow
+
+Whatever a painting hides, the rig has to invent when that part moves. So a side-view
+figure is painted with both arms stretched out level, one forward and one back, where
+nothing hides them, and the rig turns the arms into the fighting stance it stands in
+(the skeleton's `rest` pose; the rig keeps it in `character.json` `rest_pose`, as the
+direction each arm bone points). The far arm swings down behind the body, which hides it the
+way a painting would. The painting looks like a runner, not a fighter: judge the rig preview
+beside it. This only works when the arms swing across the picture, so these templates turn
+the figure nearly side-on (75°). In a three-quarter view, arms swung forward and back would
+cross the chest.
+
+Seen side-on, the pose detector sometimes calls the near arm the far one; measuring swaps
+left and right back when that matches the template better (`sides_swapped` in
+`measurement.json`).
 
 ## Words
 
@@ -135,8 +161,8 @@ battles.
 
 - **Camera.** Slightly above eye level: a little of the tops of the shoulders, the feet
   planted on a floor line.
-- **Facing.** Three-quarter, turned mostly toward the enemy, with the near shoulder toward
-  the viewer. Enough of the chest and face shows to read who it is.
+- **Facing.** Nearly side-on, turned toward the enemy with the chest a little toward the
+  viewer (75°). Enough of the face shows to read who it is.
 - **Rest pose.** A fighting stance: front foot forward, knees bent, weight on the back
   foot. The near arm holds the weapon hand forward at waist height; the far arm is lower,
   mostly hidden behind the body.
@@ -144,11 +170,10 @@ battles.
   forward, recoil back. This is what puppets do best.
 - **Silhouette.** The weapon and front hand break the outline toward the enemy; the back
   is a clean curve.
-- **Puppet.** `battle-side` (`facing: left`). It faces left because puppet-studio puts
-  the weapon in the figure's left hand, which faces the viewer when the figure faces
-  left. The motion is mirrored to lunge left. The far arm is mostly hidden, so the pose
-  detector often can't place its elbow or wrist (PS11). Check the sheet and record the
-  joint with `pick --pivot`. Use `backfill: seethrough`: the near arm crosses the body.
+- **Puppet.** `battle-side` (`facing: left`), painted wide and posed narrow (above). It
+  faces left because puppet-studio puts the weapon in the figure's left hand, which faces
+  the viewer when the figure faces left. The motion is mirrored to lunge left. Use
+  `backfill: seethrough`: the near upper arm crosses the chest where it meets the shoulder.
 - **Export.** Marked as facing left; the game mirrors the foes' ranks to face right.
 
 ## Tactical grid
@@ -158,18 +183,20 @@ with each figure standing upright on its cell and turned to face the camera. Eac
 faces the other, mirrored. Gold Box games (Pool of Radiance and its kin) drew small
 side-on combat figures with two facings, left and right, in the same way.
 
-- Use `battle-side`. At grid size the silhouette matters more than detail: a clear
-  stance and a weapon that sticks out.
-- A figure painted from slightly above sits better on a tilted floor. There's no template
-  for that yet; add "seen from slightly above" to the subject if a figure looks like it
-  floats.
+- Use `tactical-side`: the side-battle pose seen from 35° above, so the tops of the head and
+  shoulders show and the legs are shorter, and the figure sits on the tilted floor instead
+  of floating over it. Painted wide and posed narrow like `battle-side`.
+- At grid size the silhouette matters more than detail: a clear stance and a weapon that
+  sticks out.
 
-## Walking views: overworld and overhead CRPG (not puppets)
+## Walking views: overworld and overhead CRPG (not yet)
 
 A figure that walks around a map needs to face where it walks: 4 facings (front, back
 and side, mirrored for the other side) or 8 (with the diagonals). A puppet can't turn
-around, so each facing is its own picture or its own rig, and puppet-studio doesn't make
-these yet.
+around, so each facing needs its own painting. The plan, built on the 3D skeleton: one
+skeleton projected to each facing, all facings painted side by side in one image so they
+share a design, one puppet holding a set of parts per facing (switched like a wardrobe's
+outfits), and motion written once on the skeleton and played in every facing.
 
 - **JRPG overworld.** The camera looks steeply down at the map, but the figures are drawn
   nearly upright, about 2-3 heads tall, with a 2-4 frame walk per facing.
@@ -212,5 +239,6 @@ with its record:
 
 | View | Draft folder | Reference |
 | --- | --- | --- |
-| First-person lineup | `examples/views/skeleton-lineup-front/` | waiting for Patch's pick |
-| Side-view battle | `examples/views/skeleton-battle-side/` | waiting for Patch's pick |
+| First-person lineup | `examples/views/skeleton-lineup-front/` | draft 1002 picked (pose); motion still to redo |
+| Side-view battle | `examples/views/skeleton-battle-side/` | round 2 (painted wide) waiting for Patch's pick |
+| Tactical grid | `examples/views/skeleton-tactical-side/` | waiting for Patch's pick |

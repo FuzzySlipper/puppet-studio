@@ -21,14 +21,18 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
 
 1. Choose the view first: where will the figure be shown? `docs/views.md` says which
    view each place needs and why, with plain words for the art terms. First-person
-   lineup foes (they face the party): `lineup-front`. Side-view battles and tactical
-   grids: `battle-side`. Use `backfill: seethrough` with both (`seethrough <char>` after
+   lineup foes (they face the party): `lineup-front`. Side-view battles: `battle-side`;
+   tactical grids: `tactical-side` (the same pose seen from above). The side templates
+   are painted wide and posed narrow: the painting spreads both arms out level so
+   every part of them is painted, and the rig turns them into the stance (judge the rig
+   preview, not the painting's pose). Use `backfill: seethrough` with both (`seethrough <char>` after
    the pick), since their arms sit near the body. `humanoid-armsclear` and
    `beast-crouched-winged` hold the arms out from the body (a rigging pose that reads as
    a mannequin in game); keep them for figures that can't have See-through layers.
    `bin/puppet-studio templates` lists templates and styles. A new body shape or view is
    a new template (below), not prompt tweaking. A template's `facing` (right, left,
-   viewer) decides which way the rig moves and exports.
+   viewer) decides which way the rig moves and exports. View templates keep their pose
+   as a 3D skeleton; after changing one, `templates --write-pose <id>`.
 2. `generate <char-dir> --template T --style S --subject "what it is: body,
    face, clothing" --colour REGION=#RRGGBB ... --count 6 --note "what this
    round tries" [--weapon-kind sword|greatsword|staff|axe --weapon-subject

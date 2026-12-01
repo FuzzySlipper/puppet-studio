@@ -37,20 +37,6 @@
     "shin": 32,
     "foot": 44
   },
-  "feet": {
-    "r": [
-      -0.7,
-      0.55
-    ],
-    "l": [
-      0.7,
-      0.55
-    ]
-  },
-  "head_offset": [
-    0,
-    -14
-  ],
   "archetype": "melee",
   "weapon_hand": "l",
   "viewport": [
@@ -64,5 +50,100 @@
     "armed": "both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing",
     "unarmed": "both hands open with long fingers or claws spread, empty hands holding nothing"
   },
-  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`."
+  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`.",
+  "skeleton": {
+    "view": {
+      "yaw": 0,
+      "pitch": 4
+    },
+    "canvas": [
+      768,
+      1024
+    ],
+    "ground_y": 930,
+    "head_radius": 64,
+    "torso_depth": 110,
+    "paint": {
+      "head": [
+        0,
+        784,
+        4
+      ],
+      "neck": [
+        0,
+        700,
+        0
+      ],
+      "r_shoulder": [
+        -92,
+        656,
+        0
+      ],
+      "r_elbow": [
+        -162,
+        546,
+        30
+      ],
+      "r_wrist": [
+        -126,
+        454,
+        70
+      ],
+      "l_shoulder": [
+        92,
+        656,
+        0
+      ],
+      "l_elbow": [
+        162,
+        546,
+        30
+      ],
+      "l_wrist": [
+        126,
+        454,
+        70
+      ],
+      "r_hip": [
+        -50,
+        390,
+        0
+      ],
+      "r_knee": [
+        -82,
+        205,
+        14
+      ],
+      "r_ankle": [
+        -100,
+        22,
+        0
+      ],
+      "r_toe": [
+        -128,
+        8,
+        48
+      ],
+      "l_hip": [
+        50,
+        390,
+        0
+      ],
+      "l_knee": [
+        82,
+        205,
+        14
+      ],
+      "l_ankle": [
+        100,
+        22,
+        0
+      ],
+      "l_toe": [
+        128,
+        8,
+        48
+      ]
+    }
+  }
 }

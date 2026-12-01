@@ -1,0 +1,144 @@
+{
+  "spec": "puppet-generation/1",
+  "name": "Skeleton warrior (tactical-side)",
+  "template": {
+    "id": "tactical-side",
+    "template_sha": "3d4b9b4bd4298010",
+    "pose_sha": "55c6aea20610e375"
+  },
+  "style": {
+    "id": "retro-dark-fantasy",
+    "description": "1990s dark-fantasy CRPG pen-and-ink and gouache (the poselock-trio and Rusty Tales Wizardry Delve look). Krea 2 Turbo img2img over a template mannequin.",
+    "unet": "krea2_turbo_fp8_scaled.safetensors",
+    "clip": "qwen3vl_4b_fp8_scaled.safetensors",
+    "clip_type": "krea2",
+    "vae": "qwen_image_vae.safetensors",
+    "loras": [
+      [
+        "Retro_Dark_Fantasy_Illustration_krea2_3352765_epoch_8.safetensors",
+        0.75
+      ]
+    ],
+    "steps": 8,
+    "cfg": 1.0,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 0.8,
+    "weapon_denoise": 0.78,
+    "prefix": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands,",
+    "suffix": "crisp dark ink outlines, rich matte gouache shading"
+  },
+  "subject": "undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands",
+  "colours": {
+    "head": "#d8ceb0",
+    "skin": "#cec4a6",
+    "torso": "#363840",
+    "belt": "#3e2a1c",
+    "tabard": "#601e20",
+    "thigh": "#beb496",
+    "shin": "#c4ba9c",
+    "upperarm": "#c0b698",
+    "forearm": "#c8bea0",
+    "pauldron": "#625242"
+  },
+  "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands full-body figure facing left, turned nearly side-on with the chest a little toward the viewer, seen from above at a high angle looking down on it, as on a tactical battle map, caught mid-stride in a dynamic running pose, both arms stretched out level at shoulder height, the near arm reaching straight forward and the far arm straight back, so both whole arms are clearly visible and away from the body, front foot forward and back foot behind, both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border crisp dark ink outlines, rich matte gouache shading",
+  "host": "192.168.1.20:8188",
+  "candidates": {
+    "1001": "candidates/seed-1001.png",
+    "1002": "candidates/seed-1002.png",
+    "1003": "candidates/seed-1003.png",
+    "1004": "candidates/seed-1004.png",
+    "1005": "candidates/seed-1005.png",
+    "1006": "candidates/seed-1006.png"
+  },
+  "weapon": {
+    "kind": "sword",
+    "subject": "notched rusty iron longsword with a pitted blade, a corroded crossguard and a grip wrapped in rotting black leather",
+    "colours": {},
+    "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, a single notched rusty iron longsword with a pitted blade, a corroded crossguard and a grip wrapped in rotting black leather, standing perfectly vertical and upright with the point at the top and the handle at the bottom, centred, the whole weapon in frame, isolated on a plain flat solid pure bright green background (#00FF00), no hand, no text, no border, no shadow crisp dark ink outlines, rich matte gouache shading",
+    "grip_canvas": [
+      256,
+      833.0
+    ],
+    "candidates": {
+      "9501": "candidates/weapon-seed-9501.png"
+    }
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "template": {
+        "id": "tactical-side",
+        "template_sha": "3d4b9b4bd4298010",
+        "pose_sha": "55c6aea20610e375"
+      },
+      "from": null,
+      "strength": null,
+      "denoise": 0.68,
+      "subject": "undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands",
+      "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands full-body figure facing left, turned nearly side-on with the chest a little toward the viewer, seen from above at a high angle looking down on it, as on a tactical battle map, caught mid-stride in a dynamic running pose, both arms stretched out level at shoulder height, the near arm reaching straight forward and the far arm straight back, so both whole arms are clearly visible and away from the body, front foot forward and back foot behind, both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border crisp dark ink outlines, rich matte gouache shading",
+      "seeds": [
+        1001,
+        1002,
+        1003,
+        1004,
+        1005,
+        1006
+      ],
+      "note": "The side-battle figure seen from 35 degrees above, for the tactical grid; painted wide and posed narrow like battle-side.",
+      "audits": {
+        "1001": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1002": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1003": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS09_LIMB_BLEED",
+            "PS10_GRIP",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1004": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1005": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1006": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS10_GRIP",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        }
+      }
+    }
+  ]
+}

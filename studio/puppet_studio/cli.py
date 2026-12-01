@@ -45,7 +45,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("setup-measure", help="Create the pinned CPU venv `measure` runs RTMW in")
 
-    sub.add_parser("templates", help="List character templates (templates/<id>/) and styles (styles/)")
+    p_tpl = sub.add_parser("templates", help="List character templates (templates/<id>/) and styles (styles/)")
+    p_tpl.add_argument("--write-pose", metavar="ID", default=None,
+                       help="Write a skeleton template's pose.json from its 3D skeleton (after changing the skeleton)")
 
     p_gen = sub.add_parser(
         "generate",
@@ -188,7 +190,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "templates":
         from .generate import STYLES_DIR
-        from .templates import list_templates, load_template
+        from .templates import TEMPLATES_DIR, list_templates, load_template
+
+        if args.write_pose:
+            from .skeleton import pose_json
+
+            template = load_template(args.write_pose)
+            if "skeleton" not in template:
+                parser.error(f"template '{args.write_pose}' has no 3D skeleton; its pose.json is edited by hand")
+            pose = pose_json(template["skeleton"])
+            (TEMPLATES_DIR / args.write_pose / "pose.json").write_text(json.dumps(pose, indent=2) + "\n")
+            print(json.dumps(pose, indent=2))
+            return 0
 
         print(json.dumps({
             "templates": {t: load_template(t)["description"] for t in list_templates()},

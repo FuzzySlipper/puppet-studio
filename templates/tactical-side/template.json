@@ -1,0 +1,172 @@
+{
+  "id": "tactical-side",
+  "view": "tactical grid (docs/views.md)",
+  "description": "The battle-side figure (painted wide, posed narrow, facing left) seen from above at 35 degrees, as on a Gold Box-style tactical grid whose camera looks down at the floor: the tops of the head and shoulders show and the legs are shorter. The game mirrors it to face right.",
+  "size": [
+    768,
+    1024
+  ],
+  "facing": "left",
+  "prompt": "full-body figure facing left, turned nearly side-on with the chest a little toward the viewer, seen from above at a high angle looking down on it, as on a tactical battle map, caught mid-stride in a dynamic running pose, both arms stretched out level at shoulder height, the near arm reaching straight forward and the far arm straight back, so both whole arms are clearly visible and away from the body, front foot forward and back foot behind, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
+  "colours": {
+    "head": "#b88668",
+    "skin": "#c48c6c",
+    "torso": "#80482c",
+    "belt": "#4e301e",
+    "tabard": "#30385c",
+    "thigh": "#4c443a",
+    "shin": "#583422",
+    "upperarm": "#3a425c",
+    "forearm": "#6e7682",
+    "pauldron": "#76808e"
+  },
+  "widths": {
+    "head": [
+      58,
+      70
+    ],
+    "neck": 20,
+    "chest": 34,
+    "waist": 22,
+    "tabard": 170,
+    "upperarm": 28,
+    "forearm": 24,
+    "fist": 26,
+    "pauldron": 46,
+    "thigh": 38,
+    "shin": 32,
+    "foot": 44
+  },
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "viewport": [
+    -700.0,
+    -90.0,
+    1460.0,
+    1640.0
+  ],
+  "bake_scale": 0.376471,
+  "hands": {
+    "armed": "both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing",
+    "unarmed": "both hands open with long fingers or claws spread, empty hands holding nothing"
+  },
+  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`.",
+  "skeleton": {
+    "view": {
+      "yaw": -75,
+      "pitch": 35
+    },
+    "canvas": [
+      768,
+      1024
+    ],
+    "ground_y": 930,
+    "head_radius": 64,
+    "torso_depth": 110,
+    "paint": {
+      "head": [
+        0,
+        786,
+        14
+      ],
+      "neck": [
+        0,
+        700,
+        8
+      ],
+      "l_shoulder": [
+        90,
+        655,
+        0
+      ],
+      "l_elbow": [
+        94,
+        676,
+        136
+      ],
+      "l_wrist": [
+        90,
+        700,
+        258
+      ],
+      "r_shoulder": [
+        -90,
+        655,
+        0
+      ],
+      "r_elbow": [
+        -94,
+        674,
+        -136
+      ],
+      "r_wrist": [
+        -90,
+        702,
+        -258
+      ],
+      "r_hip": [
+        -48,
+        390,
+        6
+      ],
+      "r_knee": [
+        -52,
+        214,
+        120
+      ],
+      "r_ankle": [
+        -56,
+        22,
+        88
+      ],
+      "r_toe": [
+        -56,
+        8,
+        146
+      ],
+      "l_hip": [
+        48,
+        390,
+        -6
+      ],
+      "l_knee": [
+        52,
+        206,
+        -70
+      ],
+      "l_ankle": [
+        56,
+        26,
+        -186
+      ],
+      "l_toe": [
+        56,
+        8,
+        -130
+      ]
+    },
+    "rest": {
+      "l_elbow": [
+        100,
+        540,
+        46
+      ],
+      "l_wrist": [
+        96,
+        470,
+        150
+      ],
+      "r_elbow": [
+        -96,
+        540,
+        -30
+      ],
+      "r_wrist": [
+        -92,
+        452,
+        46
+      ]
+    }
+  },
+  "denoise": 0.68
+}

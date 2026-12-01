@@ -119,8 +119,13 @@ def generate_character(
                          f"(pruned drafts come back with `generate {char_dir} --from-record`).")
     round_entry = {
         "round": len(rounds(record)) + 1,
+        # The template this round painted over (a later round may follow a changed template).
+        "template": {"id": template_id, "template_sha": _sha(Path(template["dir"]) / "template.json"),
+                     "pose_sha": _sha(Path(template["dir"]) / "pose.json")},
         "from": made_from,
         "strength": strength if made_from is not None else None,
+        # How strongly a first round repaints the mannequin: a view template can hold its pose firmer.
+        "denoise": float(template.get("denoise", style["denoise"])),
         "subject": subject,
         "prompt": prompt,
         "seeds": list(seeds),
@@ -178,7 +183,7 @@ def paint_round(char_dir: Path, record: dict[str, Any], round_entry: dict[str, A
     """Paint a round's seeds over the mannequin (or the draft it is made from); returns seed -> painting."""
     style = record["style"]
     if round_entry.get("from") is None:
-        init, denoise = char_dir / "mannequin.png", float(style["denoise"])
+        init, denoise = char_dir / "mannequin.png", float(round_entry.get("denoise", style["denoise"]))
     else:
         init = char_dir / record["candidates"][str(round_entry["from"])]
         denoise = float(round_entry["strength"])
