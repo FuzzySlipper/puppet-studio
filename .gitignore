@@ -253,7 +253,6 @@ cython_debug/
 .dub
 docs.json
 __dummy.html
-docs/
 
 # Code coverage
 *.lst
@@ -461,3 +460,8 @@ tests/__pycache__/
 
 # puppet-studio tool venvs (setup-measure)
 .runtime/
+
+# View-bible example drafts: previews, mannequins and weapon silhouettes are remade by generate / drafts --preview.
+examples/views/*/candidates/previews/
+examples/views/*/mannequin.png
+examples/views/*/weapon-silhouette.png

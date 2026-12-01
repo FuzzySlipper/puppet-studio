@@ -22,8 +22,9 @@ from puppet_studio.templates import compose_prompt, list_templates, load_templat
 
 
 class TestTemplates(unittest.TestCase):
-    def test_every_template_renders_its_arms_clear_of_the_torso(self):
-        for template_id in list_templates():
+    def test_the_rig_safe_templates_render_their_arms_clear_of_the_torso(self):
+        # View templates (docs/views.md) hold the arms near the body and rely on See-through backfill.
+        for template_id in ("humanoid-armsclear", "beast-crouched-winged"):
             template = load_template(template_id)
             image = np.array(render_mannequin(template))
             self.assertEqual(image.shape[:2], (template["size"][1], template["size"][0]))

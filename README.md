@@ -76,10 +76,17 @@ cargo build --release -p puppet-studio-cli
 
 ## Templates and styles
 
+Start from [docs/views.md](docs/views.md): which view (camera height, facing, pose) a figure
+needs for where it is shown, which template paints it, and plain words for the art terms.
+
 - `templates/<id>/` holds a `template.json` (prompt pose words, mannequin region colours and widths,
   wing or cape `body_zones` that segment to the body, audit overrides, bake viewport) and the
-  `pose.json` the mannequin is drawn from, so the painting and the rig's joints agree.
-  `humanoid-armsclear` holds both arms clear of the body (no unpainted body behind a moving arm);
+  `pose.json` the mannequin is drawn from, so the painting and the rig's joints agree. Its `facing`
+  (right, left or viewer) decides which way the rig moves (a viewer-facing foe looms toward the
+  camera) and exports; `feet`, `head_offset` and `arms_behind` shape the mannequin for a turned view.
+  `lineup-front` faces the viewer (first-person lineups); `battle-side` stands three-quarter facing
+  left (side-view battles, tactical grids). `humanoid-armsclear` holds both arms clear of the body
+  (no unpainted body behind a moving arm, but a rigging pose in game);
   `beast-crouched-winged` raises wings behind the shoulders. `templates/weapons.json` holds weapon
   silhouettes and where the fist closes on each, so a cut-out weapon's `grip_x`/`grip_y` are known.
 - `styles/<id>.json` is the look: diffusion model, LoRAs, sampler, denoise and prompt words.

@@ -1,0 +1,216 @@
+# Views: what a figure should look like for where it appears
+
+Every painting of a character has a camera in it: how high the eye is, and which way the
+figure is turned. When that camera doesn't match the place the figure is shown, the art
+looks off even when it's well painted. A foe that faces the party head-on in a
+first-person fight looks like it's fighting the player; the same foe turned to the side
+looks like it's fighting someone off screen. A figure standing in a rigging pose (arms
+held out from the body) looks like a mannequin in any of them.
+
+This page says which view to paint for each place a puppet appears, what the rest and
+action poses should be, what a cut-out puppet can and can't do in that view, and which
+template gives it. Pick the view first, then the template. The style (`styles/`) is a
+separate choice: any view can be painted in any style.
+
+The general theory of viewpoint in 2D games (floor projections, oblique and isometric
+views, how famous games mix them) is on the den-wiki page
+[Perspective in 2D games](https://wiki.dragonden.stream/wiki/perspective-in-2d-games).
+This page doesn't repeat it.
+
+## Which template
+
+| Where the figure appears | Template | The figure faces | Rusty Tales |
+| --- | --- | --- | --- |
+| First-person lineup: foes in front of the party (Wizardry, Dragon Quest) | `lineup-front` | the viewer | combat `"presentation": "first_person"` |
+| Side-view battle: two sides facing each other (Final Fantasy IV-VI, Darkest Dungeon) | `battle-side` | left (the game mirrors it) | `side_view` |
+| Tactical grid, seen from above at an angle (Gold Box) | `battle-side` | left (the game mirrors it) | `tactical` |
+| Walking around a map or town: overworld, overhead CRPG | not a puppet: needs 4 or 8 facings | | `overhead` areas |
+| Portrait | not a puppet: a still | | party cards |
+| A rig that must keep its arms clear of the body | `humanoid-armsclear`, `beast-crouched-winged` | right | any, as a fallback |
+
+`puppet-studio templates` lists them. A template's `facing` goes into the rig's
+`character.json` and decides which way it moves (below) and which way `tales puppet
+export-sheet` says the sheet faces.
+
+## Words
+
+Plain meanings for the terms this page and the templates use. Projection terms (oblique,
+dimetric, isometric, plan, elevation) are in the wiki page's glossary.
+
+- **Camera, viewpoint.** Where the viewer's eye is relative to the figure. Every
+  painting has one, even when nobody chose it.
+- **Eye level.** The camera is at the height of the figure's eyes or chest, looking
+  straight ahead. You see a sliver of the tops of the feet and almost none of the floor.
+  The **horizon line** (where the floor would meet the sky) crosses the figure at that
+  height.
+- **High angle, looking down.** The camera is above, looking down. You see the tops of
+  the head and shoulders, and the legs look shorter. **Low angle** is the opposite: it
+  makes a figure look big and threatening.
+- **Front view (head-on).** The figure faces the viewer squarely, and both sides of the
+  body show equally.
+- **Three-quarter view.** The figure is turned about 45° from the viewer: you see its
+  face and chest and one side. Most game character art is three-quarter. The **near
+  side** (near arm, near leg) is toward the viewer; the **far side** is partly hidden
+  behind the body.
+- **Profile (side view).** Turned 90°: one eye, the nose against the background.
+- **Picture plane.** The flat surface of the picture itself. Motion **in the picture
+  plane** is up, down, left, right and turning like a clock hand. Motion **out of the
+  picture plane** is toward or away from the viewer, or turning around.
+- **Foreshortening.** Something pointing toward the viewer looks shorter than it is: a
+  fist punched at the camera hides the forearm behind it. A painting can show it; a
+  cut-out part can't do it by moving.
+- **A-pose, T-pose.** Arms held out from the body (A: angled down, T: straight out).
+  They're for rigging and 3D models, so nothing touches. In a game scene they read as a
+  mannequin, not a character.
+- **Ready stance, fighting stance.** Knees bent, weight low, hands up or forward, the
+  way someone stands just before they act. This is what a rest pose for a fight should
+  be.
+- **Weight, contrapposto.** A body at rest leans its weight on one leg, so the hips and
+  shoulders tilt against each other. It's what keeps a standing figure from looking stiff.
+- **Line of action.** One imagined curve through the body from head to feet that the pose
+  follows. A clear line reads at a glance; a straight vertical one looks posed.
+- **Silhouette.** The figure filled in black. A good one tells you what the figure is
+  and what it's doing without detail: weapon, hands, head and stance should break the
+  outline, not hide inside it.
+- **Footpoint, anchor.** The point between the feet where the figure touches the ground.
+  The game places figures by it, so the feet must be in the picture.
+- **Mirroring, flipping.** Drawing the picture left-right reversed so the figure faces the
+  other way. Cheap and common; it also swaps which hand holds the weapon.
+- **Overlap, occlusion.** One part in front of another (an arm across the chest). It
+  used to tear a puppet when the arm moved, because nothing was painted behind it.
+  See-through backfill now paints what's behind, so overlap is fine with
+  `backfill: seethrough`.
+- **Heads tall.** Proportion measured in head-heights. A realistic adult is about 7½; a
+  heroic one about 8; a cute overworld sprite ("chibi") 2-3.
+
+## The rule for puppets: they move in the picture
+
+A puppet is cut-out parts on pivots. A part can turn in the picture plane, move, grow or
+shrink, and be swapped. It can't turn toward or away from the viewer, and the figure
+can't turn around. So:
+
+- Choose a view where the action happens across the picture. A side view is the best fit:
+  wind-ups, swings, lunges and recoils all move left and right in the picture.
+- In a front view, the action comes toward the camera, which a puppet can only fake. It
+  grows a little as it lunges (looming) and swings across its own body (diagonally or
+  sideways), never in an overhead chop straight at the camera.
+- A view that needs several facings (walking around a map) is several pictures, not one
+  puppet.
+
+## First-person lineup
+
+**Where.** Rusty Tales `first_person` combat: the camera is the party's eyes, nearly level
+(4° down), and the foes stand in a row in front of it. The party appears only as UI
+cards. Games: the Wizardry series' monster pictures, Dragon Quest battles, Might and
+Magic, Eye of the Beholder.
+
+- **Camera.** Eye level. The horizon crosses a human-sized foe at its chest, and the feet
+  stand on an unseen floor just below.
+- **Facing.** The viewer, head-on or turned at most about 20°. The foe looks at the
+  player. Never a side or three-quarter turn, which makes it look like it's fighting
+  someone else.
+- **Rest pose.** Square to the viewer, knees soft, weight on both feet, hands and weapon
+  low in front of the body, close to it but not glued to it. Menace is in the head and
+  shoulders leaning forward.
+- **Action.** It comes at the player. Its attack looms: the whole figure grows about 10%
+  with its feet planted, the weapon arm swings across the body, and it shrinks back as it
+  recoils.
+- **Silhouette.** Head, shoulders, hands and the weapon's shape should read against the
+  backdrop. Symmetry is fine (Dragon Quest's foes are nearly symmetric).
+- **Puppet.** `lineup-front` (`facing: viewer`). Use `backfill: seethrough`: the arms sit
+  near the body. Draft previews use the smear backfill, so they may warn PS08 (an arm
+  lying along the body). Read that warning as "needs See-through", not "bad draft".
+- **Export.** `export-sheet` marks the sheet as facing left. First-person combat turns
+  foes to face left, so a figure facing the viewer is never mirrored.
+- **Avoid.** Arms spread wide, a three-quarter side turn, a low camera that looks up its
+  nose, or an attack pose painted into the rest pose.
+
+## Side-view battle
+
+**Where.** Rusty Tales `side_view` combat. The camera is a little above eye level (12°
+down); foes stand on the left facing right and the party on the right facing left, so
+the game mirrors whichever figures face the wrong way. Games: Final Fantasy IV-VI battle
+sprites, Darkest Dungeon (whose heroes are cut-out puppets), Octopath Traveler's
+battles.
+
+- **Camera.** Slightly above eye level: a little of the tops of the shoulders, the feet
+  planted on a floor line.
+- **Facing.** Three-quarter, turned mostly toward the enemy, with the near shoulder toward
+  the viewer. Enough of the chest and face shows to read who it is.
+- **Rest pose.** A fighting stance: front foot forward, knees bent, weight on the back
+  foot. The near arm holds the weapon hand forward at waist height; the far arm is lower,
+  mostly hidden behind the body.
+- **Action.** Across the picture toward the enemy: wind up back, lunge and strike
+  forward, recoil back. This is what puppets do best.
+- **Silhouette.** The weapon and front hand break the outline toward the enemy; the back
+  is a clean curve.
+- **Puppet.** `battle-side` (`facing: left`). It faces left because puppet-studio puts
+  the weapon in the figure's left hand, which faces the viewer when the figure faces
+  left. The motion is mirrored to lunge left. The far arm is mostly hidden, so the pose
+  detector often can't place its elbow or wrist (PS11). Check the sheet and record the
+  joint with `pick --pivot`. Use `backfill: seethrough`: the near arm crosses the body.
+- **Export.** Marked as facing left; the game mirrors the foes' ranks to face right.
+
+## Tactical grid
+
+**Where.** Rusty Tales `tactical` combat: an orthographic camera 60° down over a grid,
+with each figure standing upright on its cell and turned to face the camera. Each side
+faces the other, mirrored. Gold Box games (Pool of Radiance and its kin) drew small
+side-on combat figures with two facings, left and right, in the same way.
+
+- Use `battle-side`. At grid size the silhouette matters more than detail: a clear
+  stance and a weapon that sticks out.
+- A figure painted from slightly above sits better on a tilted floor. There's no template
+  for that yet; add "seen from slightly above" to the subject if a figure looks like it
+  floats.
+
+## Walking views: overworld and overhead CRPG (not puppets)
+
+A figure that walks around a map needs to face where it walks: 4 facings (front, back
+and side, mirrored for the other side) or 8 (with the diagonals). A puppet can't turn
+around, so each facing is its own picture or its own rig, and puppet-studio doesn't make
+these yet.
+
+- **JRPG overworld.** The camera looks steeply down at the map, but the figures are drawn
+  nearly upright, about 2-3 heads tall, with a 2-4 frame walk per facing.
+- **Overhead CRPG** (Ultima VII, Baldur's Gate). The figures are seen from above: the top
+  of the head and shoulders show and the legs are shortened. They stand on their
+  footpoint and have 8 facings.
+
+The wiki page explains how these games make figure and floor agree. Rusty Tales
+`overhead` areas use tiles and a party token today.
+
+## Portraits
+
+Head and shoulders, three-quarter, eye level, lit from one side. They are stills, not
+puppets (Rusty Tales party cards).
+
+## The rig-safe templates
+
+`humanoid-armsclear` and `beast-crouched-winged` turn the figure three-quarters right with
+the arms held out from the body. They came first, when the backfill was a smear of
+nearby colour: arms clear of the body never uncover unpainted torso. In a game they look
+like a rigging pose. Prefer a view template with `backfill: seethrough`, and keep these
+for a figure that can't have See-through layers.
+
+## Reviewing a draft for its view
+
+- Is the camera where the view says (eye level for a lineup, a little above for a side
+  battle)? Can you see the feet?
+- Does it face the right way: the viewer for a lineup, the enemy for a side battle?
+- Is it a stance, with knees bent and weight on a foot, and not a mannequin?
+- Does the silhouette show the weapon and hands?
+- In the preview, does the motion read: looming at you for a lineup, striking across the
+  picture for a side battle?
+
+## Locked references
+
+The reference drafts for each view live in `examples/views/` (serve it and open Drafts).
+They use the Wizardry bone guard's subject, colours and sword in each view, so only the
+view changes. Once Patch picks one per view, the pick is that view's reference, kept
+with its record:
+
+| View | Draft folder | Reference |
+| --- | --- | --- |
+| First-person lineup | `examples/views/skeleton-lineup-front/` | waiting for Patch's pick |
+| Side-view battle | `examples/views/skeleton-battle-side/` | waiting for Patch's pick |

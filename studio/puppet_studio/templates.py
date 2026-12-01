@@ -77,11 +77,20 @@ def render_mannequin(template: dict[str, Any], colours: dict[str, Any] | None = 
         points = [tuple(p) for p in wing]
         draw.polygon(points, fill=palette["wing"], outline=OUTLINE, width=5)
 
+    # Feet point the way the figure faces, or splay out for one facing the viewer.
+    feet = template.get("feet", {"r": [1.0, 0.0], "l": [1.0, 0.0]})
     for side in ("r", "l"):
         _capsule(draw, j[f"{side}_hip"], j[f"{side}_knee"], w["thigh"], palette["thigh"])
         _capsule(draw, j[f"{side}_knee"], j[f"{side}_ankle"], w["shin"], palette["shin"])
-        foot = [j[f"{side}_ankle"][0] + w["foot"], j[f"{side}_ankle"][1] + 6]
-        _capsule(draw, j[f"{side}_ankle"], foot, w["shin"] * 0.8, palette["shin"])
+        dx, dy = feet[side]
+        ankle = j[f"{side}_ankle"]
+        foot = [ankle[0] + w["foot"] * dx, ankle[1] + 6 + w["foot"] * dy]
+        _capsule(draw, ankle, foot, w["shin"] * 0.8, palette["shin"])
+
+    # A far arm in a turned view goes behind the torso (template "arms_behind").
+    behind = template.get("arms_behind", [])
+    for side in behind:
+        _arm(draw, j, w, palette, side)
 
     rs, ls, rh, lh = j["r_shoulder"], j["l_shoulder"], j["r_hip"], j["l_hip"]
     torso = [(rs[0] - w["chest"], rs[1] - 8), (ls[0] + w["chest"], ls[1] - 8),
@@ -94,23 +103,29 @@ def render_mannequin(template: dict[str, Any], colours: dict[str, Any] | None = 
                  fill=palette["tabard"], outline=OUTLINE, width=4)
 
     _capsule(draw, j["neck"], _toward(j["neck"], j["nose"], 0.45), w["neck"], palette["skin"])
-    hx, hy = j["nose"][0] - 8, j["nose"][1] - 14
+    head_dx, head_dy = template.get("head_offset", [-8, -14])  # the head's centre from the nose
+    hx, hy = j["nose"][0] + head_dx, j["nose"][1] + head_dy
     rx, ry = w["head"]
     draw.ellipse([hx - rx - 4, hy - ry - 4, hx + rx + 4, hy + ry + 4], fill=OUTLINE)
     draw.ellipse([hx - rx, hy - ry, hx + rx, hy + ry], fill=palette["head"])
 
     for side in ("r", "l"):
-        shoulder, elbow, wrist = j[f"{side}_shoulder"], j[f"{side}_elbow"], j[f"{side}_wrist"]
-        _capsule(draw, shoulder, elbow, w["upperarm"], palette["upperarm"])
-        _capsule(draw, elbow, wrist, w["forearm"], palette["forearm"])
-        fist = _toward(elbow, wrist, 1.18)
-        r = w["fist"]
-        draw.ellipse([fist[0] - r - 4, fist[1] - r - 4, fist[0] + r + 4, fist[1] + r + 4], fill=OUTLINE)
-        draw.ellipse([fist[0] - r, fist[1] - r, fist[0] + r, fist[1] + r], fill=palette["skin"])
-        p = w["pauldron"]
-        draw.ellipse([shoulder[0] - p - 4, shoulder[1] - p * 0.8 - 4, shoulder[0] + p + 4, shoulder[1] + p * 0.8 + 4], fill=OUTLINE)
-        draw.ellipse([shoulder[0] - p, shoulder[1] - p * 0.8, shoulder[0] + p, shoulder[1] + p * 0.8], fill=palette["pauldron"])
+        if side not in behind:
+            _arm(draw, j, w, palette, side)
     return image
+
+
+def _arm(draw: ImageDraw.ImageDraw, j: dict[str, Any], w: dict[str, Any], palette: dict[str, tuple[int, int, int]], side: str) -> None:
+    shoulder, elbow, wrist = j[f"{side}_shoulder"], j[f"{side}_elbow"], j[f"{side}_wrist"]
+    _capsule(draw, shoulder, elbow, w["upperarm"], palette["upperarm"])
+    _capsule(draw, elbow, wrist, w["forearm"], palette["forearm"])
+    fist = _toward(elbow, wrist, 1.18)
+    r = w["fist"]
+    draw.ellipse([fist[0] - r - 4, fist[1] - r - 4, fist[0] + r + 4, fist[1] + r + 4], fill=OUTLINE)
+    draw.ellipse([fist[0] - r, fist[1] - r, fist[0] + r, fist[1] + r], fill=palette["skin"])
+    p = w["pauldron"]
+    draw.ellipse([shoulder[0] - p - 4, shoulder[1] - p * 0.8 - 4, shoulder[0] + p + 4, shoulder[1] + p * 0.8 + 4], fill=OUTLINE)
+    draw.ellipse([shoulder[0] - p, shoulder[1] - p * 0.8, shoulder[0] + p, shoulder[1] + p * 0.8], fill=palette["pauldron"])
 
 
 def compose_prompt(template: dict[str, Any], style: dict[str, Any], subject: str, armed: bool = True) -> str:

@@ -1,0 +1,71 @@
+{
+  "id": "battle-side",
+  "view": "side-view battle (docs/views.md)",
+  "description": "Standing biped in three-quarter view facing left, in a fighting stance: near shoulder toward the viewer, front foot forward, knees bent; the near arm (the weapon hand, the figure's left) reaches forward in front of the body at waist height, the far arm hangs lower, partly behind the body. For side-view combat (JRPG / Darkest Dungeon) and Gold Box-style tactical figures; the game mirrors it to face right. Lunges to the left (facing left).",
+  "size": [
+    768,
+    1024
+  ],
+  "facing": "left",
+  "prompt": "full-body figure in three-quarter view facing left, as seen from the side in a turn-based battle, turned mostly toward the left with the near shoulder toward the viewer, knees bent in a fighting stance with the front foot forward and weight on the back foot, the near arm bent with its forearm held forward in front of the body at waist height, the far arm lower and partly hidden behind the body, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
+  "colours": {
+    "head": "#b88668",
+    "skin": "#c48c6c",
+    "torso": "#80482c",
+    "belt": "#4e301e",
+    "tabard": "#30385c",
+    "thigh": "#4c443a",
+    "shin": "#583422",
+    "upperarm": "#3a425c",
+    "forearm": "#6e7682",
+    "pauldron": "#76808e"
+  },
+  "widths": {
+    "head": [
+      58,
+      70
+    ],
+    "neck": 20,
+    "chest": 28,
+    "waist": 20,
+    "tabard": 170,
+    "upperarm": 28,
+    "forearm": 24,
+    "fist": 26,
+    "pauldron": 46,
+    "thigh": 38,
+    "shin": 32,
+    "foot": 44
+  },
+  "feet": {
+    "r": [
+      -1.0,
+      0.1
+    ],
+    "l": [
+      -0.9,
+      0.15
+    ]
+  },
+  "head_offset": [
+    26,
+    -12
+  ],
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "viewport": [
+    -700.0,
+    -90.0,
+    1460.0,
+    1640.0
+  ],
+  "bake_scale": 0.376471,
+  "hands": {
+    "armed": "both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing",
+    "unarmed": "both hands open with long fingers or claws spread, empty hands holding nothing"
+  },
+  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`.",
+  "arms_behind": [
+    "r"
+  ]
+}

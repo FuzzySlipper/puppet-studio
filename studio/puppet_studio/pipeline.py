@@ -174,7 +174,13 @@ def init_character(
         "z_order": {},
     }
     if template:
+        from .templates import load_template
+
         cfg["template"] = template
+        # Which way the figure faces sets which way it moves (spec_builder) and exports.
+        facing = load_template(template).get("facing", "right")
+        if facing != "right":
+            cfg["facing"] = facing
     if backfill and backfill != "smear":
         cfg["backfill"] = backfill
     save_character_config(char_dir, cfg)

@@ -15,6 +15,9 @@ from . import PART_NAMES, PART_Z
 from .segment import UNDERLAY, lerp
 
 
+FACINGS = ("right", "left", "viewer")
+
+
 def _smoothstep(a: float, b: float, x: float) -> float:
     t = max(0.0, min(1.0, (x - a) / (b - a)))
     return t * t * (3.0 - 2.0 * t)
@@ -501,24 +504,43 @@ def build_puppet_spec(
             out.extend([dx, dy])
         return out
 
+    # Which way the figure faces decides which way it moves (see docs/views.md). "right" and
+    # "left" lunge sideways in the picture (a left-facing figure's motion is the right-facing one
+    # mirrored); "viewer" (a first-person lineup foe) looms toward the camera instead.
+    facing = char_cfg.get("facing", "right")
+    if facing not in FACINGS:
+        raise ValueError(f"character.json facing is one of {', '.join(FACINGS)}, not '{facing}'")
+    mirror = -1.0 if facing == "left" else 1.0
+
     zero_cage = [0.0] * (n_cage * 2)
     br_lo = cage_delta(lambda vx, vy, wb, wu: (-vx * 0.014 * wu, -8.5 * wu * scale_amp))
     br_hi = cage_delta(lambda vx, vy, wb, wu: (vx * 0.022 * wu, 11.0 * wu * scale_amp))
     sw_lo = cage_delta(lambda vx, vy, wb, wu: (-16.0 * wb * scale_amp, 0.0))
     sw_hi = cage_delta(lambda vx, vy, wb, wu: (16.0 * wb * scale_amp, 0.0))
-    wu_hi = cage_delta(
-        lambda vx, vy, wb, wu: ((-34.0 * wb - 10.0 * wu) * scale_amp, -16.0 * wb * scale_amp)
-    )
-    at_hi = cage_delta(
-        lambda vx, vy, wb, wu: (
-            (44.0 * wb + 14.0 * wu) * scale_amp,
-            (-10.0 * wb + 8.0 * wu) * scale_amp,
+    if facing == "viewer":
+        # Draw up and back, then drop the shoulders toward the camera; the root's scale does the rest.
+        wu_hi = cage_delta(lambda vx, vy, wb, wu: (0.0, 8.0 * wu * scale_amp))
+        at_hi = cage_delta(lambda vx, vy, wb, wu: (0.0, -12.0 * wu * scale_amp))
+        rc_hi = cage_delta(lambda vx, vy, wb, wu: (0.0, 10.0 * wu * scale_amp))
+    else:
+        wu_hi = cage_delta(
+            lambda vx, vy, wb, wu: (mirror * (-34.0 * wb - 10.0 * wu) * scale_amp, -16.0 * wb * scale_amp)
         )
-    )
-    rc_hi = cage_delta(
-        lambda vx, vy, wb, wu: ((-44.0 * wb - 12.0 * wu) * scale_amp, -24.0 * wb * scale_amp)
-    )
+        at_hi = cage_delta(
+            lambda vx, vy, wb, wu: (
+                mirror * (44.0 * wb + 14.0 * wu) * scale_amp,
+                (-10.0 * wb + 8.0 * wu) * scale_amp,
+            )
+        )
+        rc_hi = cage_delta(
+            lambda vx, vy, wb, wu: (mirror * (-44.0 * wb - 12.0 * wu) * scale_amp, -24.0 * wb * scale_amp)
+        )
 
+    def rz(param: str, node: str, values: list[float]) -> dict[str, Any]:
+        """A rotation binding, mirrored for a left-facing figure."""
+        return _scalar_binding_1d(param, node, "TransformRZ", [mirror * v for v in values])
+
+    caster = archetype == "caster"
     bindings: list[dict[str, Any]] = [
         _deform_binding_1d("breath", "body_cage", [br_lo, zero_cage, br_hi]),
         _deform_binding_1d("sway", "body_cage", [sw_lo, zero_cage, sw_hi]),
@@ -526,52 +548,44 @@ def build_puppet_spec(
         _deform_binding_1d("attack", "body_cage", [zero_cage, at_hi]),
         _deform_binding_1d("recoil", "body_cage", [zero_cage, rc_hi]),
         # Head & arms rotation bindings (melee vs caster archetypes)
-        _scalar_binding_1d("breath", "head_pivot", "TransformRZ", [0.035, 0.0, -0.035]),
-        _scalar_binding_1d("sway", "head_pivot", "TransformRZ", [0.05, 0.0, -0.05]),
-        _scalar_binding_1d("windup", "head_pivot", "TransformRZ", [0.0, 0.10]),
-        _scalar_binding_1d(
-            "attack", "head_pivot", "TransformRZ", [0.0, 0.07 if archetype == "caster" else -0.12]
-        ),
-        _scalar_binding_1d("recoil", "head_pivot", "TransformRZ", [0.0, 0.24]),
-        _scalar_binding_1d("breath", "arm_l_pivot", "TransformRZ", [-0.04, 0.0, 0.05]),
-        _scalar_binding_1d("sway", "arm_l_pivot", "TransformRZ", [-0.05, 0.0, 0.05]),
-        _scalar_binding_1d("windup", "arm_l_pivot", "TransformRZ", [0.0, 0.55]),
-        _scalar_binding_1d(
-            "attack", "arm_l_pivot", "TransformRZ", [0.0, 0.42 if archetype == "caster" else -0.38]
-        ),
-        _scalar_binding_1d("recoil", "arm_l_pivot", "TransformRZ", [0.0, 0.25]),
-        _scalar_binding_1d("breath", "forearm_l_pivot", "TransformRZ", [0.03, 0.0, -0.03]),
-        _scalar_binding_1d("windup", "forearm_l_pivot", "TransformRZ", [0.0, 0.50]),
-        _scalar_binding_1d(
-            "attack", "forearm_l_pivot", "TransformRZ", [0.0, 0.28 if archetype == "caster" else -0.45]
-        ),
-        _scalar_binding_1d("recoil", "forearm_l_pivot", "TransformRZ", [0.0, 0.35]),
-        _scalar_binding_1d("breath", "arm_r_pivot", "TransformRZ", [0.04, 0.0, -0.05]),
-        _scalar_binding_1d("sway", "arm_r_pivot", "TransformRZ", [-0.06, 0.0, 0.06]),
-        _scalar_binding_1d("windup", "arm_r_pivot", "TransformRZ", [0.0, -0.32]),
-        _scalar_binding_1d(
-            "attack", "arm_r_pivot", "TransformRZ", [0.0, -0.52 if archetype == "caster" else -0.42]
-        ),
-        _scalar_binding_1d("recoil", "arm_r_pivot", "TransformRZ", [0.0, -0.30]),
-        _scalar_binding_1d("windup", "forearm_r_pivot", "TransformRZ", [0.0, 0.55]),
-        _scalar_binding_1d(
-            "attack", "forearm_r_pivot", "TransformRZ", [0.0, -0.95 if archetype == "caster" else -0.35]
-        ),
-        _scalar_binding_1d("recoil", "forearm_r_pivot", "TransformRZ", [0.0, -0.55]),
+        rz("breath", "head_pivot", [0.035, 0.0, -0.035]),
+        rz("sway", "head_pivot", [0.05, 0.0, -0.05]),
+        rz("windup", "head_pivot", [0.0, 0.10]),
+        rz("attack", "head_pivot", [0.0, 0.07 if caster else -0.12]),
+        rz("recoil", "head_pivot", [0.0, 0.24]),
+        rz("breath", "arm_l_pivot", [-0.04, 0.0, 0.05]),
+        rz("sway", "arm_l_pivot", [-0.05, 0.0, 0.05]),
+        rz("windup", "arm_l_pivot", [0.0, 0.55]),
+        rz("attack", "arm_l_pivot", [0.0, 0.42 if caster else -0.38]),
+        rz("recoil", "arm_l_pivot", [0.0, 0.25]),
+        rz("breath", "forearm_l_pivot", [0.03, 0.0, -0.03]),
+        rz("windup", "forearm_l_pivot", [0.0, 0.50]),
+        rz("attack", "forearm_l_pivot", [0.0, 0.28 if caster else -0.45]),
+        rz("recoil", "forearm_l_pivot", [0.0, 0.35]),
+        rz("breath", "arm_r_pivot", [0.04, 0.0, -0.05]),
+        rz("sway", "arm_r_pivot", [-0.06, 0.0, 0.06]),
+        rz("windup", "arm_r_pivot", [0.0, -0.32]),
+        rz("attack", "arm_r_pivot", [0.0, -0.52 if caster else -0.42]),
+        rz("recoil", "arm_r_pivot", [0.0, -0.30]),
+        rz("windup", "forearm_r_pivot", [0.0, 0.55]),
+        rz("attack", "forearm_r_pivot", [0.0, -0.95 if caster else -0.35]),
+        rz("recoil", "forearm_r_pivot", [0.0, -0.55]),
     ]
 
     if weapon_cfg:
         bindings.extend(
             [
-                _scalar_binding_1d("windup", "weapon_pivot", "TransformRZ", [0.0, 0.25]),
-                _scalar_binding_1d(
-                    "attack",
-                    "weapon_pivot",
-                    "TransformRZ",
-                    [0.0, -0.20 if archetype == "caster" else -0.55],
-                ),
+                rz("windup", "weapon_pivot", [0.0, 0.25]),
+                rz("attack", "weapon_pivot", [0.0, -0.20 if caster else -0.55]),
             ]
         )
+    if facing == "viewer":
+        # Loom toward the camera: scale the whole figure (scale is multiplicative, so wind-up and
+        # attack blend), with the root moved to keep the feet planted.
+        for param, s_hi in (("windup", 0.97), ("attack", 1.10), ("recoil", 0.94)):
+            bindings.append(_scalar_binding_1d(param, "root", "TransformSX", [1.0, s_hi]))
+            bindings.append(_scalar_binding_1d(param, "root", "TransformSY", [1.0, s_hi]))
+            bindings.append(_scalar_binding_1d(param, "root", "TransformTY", [0.0, round(ankle_y * (1.0 - s_hi), 3)]))
 
     # Underlays (segment.backfill_parts): each on its part's pivot, behind what hides it at rest.
     by_id = {n["id"]: n for n in nodes}

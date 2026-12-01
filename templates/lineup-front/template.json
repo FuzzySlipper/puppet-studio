@@ -1,0 +1,68 @@
+{
+  "id": "lineup-front",
+  "view": "first-person lineup (docs/views.md)",
+  "description": "Standing biped facing the viewer head-on at eye level, about to attack them: body square to the camera, low ready stance, elbows bent and hands low in front at hip height, a little away from the body; feet apart and splayed. For first-person combat (Wizardry / Dragon Quest), where the foe stands in front of the party. Moves by looming toward the camera (facing viewer), not by lunging sideways. Use See-through backfill: the arms sit close to the body.",
+  "size": [
+    768,
+    1024
+  ],
+  "facing": "viewer",
+  "prompt": "full-body figure facing the viewer head-on at eye level, as if standing in front of the viewer and about to attack them, body square to the viewer, head up and looking straight at the viewer, knees slightly bent in a low ready stance with feet planted apart, both elbows bent with the hands held low in front of the body at hip height a little away from it, {hands}, not an A-pose, isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border",
+  "colours": {
+    "head": "#b88668",
+    "skin": "#c48c6c",
+    "torso": "#80482c",
+    "belt": "#4e301e",
+    "tabard": "#30385c",
+    "thigh": "#4c443a",
+    "shin": "#583422",
+    "upperarm": "#3a425c",
+    "forearm": "#6e7682",
+    "pauldron": "#76808e"
+  },
+  "widths": {
+    "head": [
+      58,
+      70
+    ],
+    "neck": 20,
+    "chest": 34,
+    "waist": 22,
+    "tabard": 170,
+    "upperarm": 28,
+    "forearm": 24,
+    "fist": 26,
+    "pauldron": 46,
+    "thigh": 38,
+    "shin": 32,
+    "foot": 44
+  },
+  "feet": {
+    "r": [
+      -0.7,
+      0.55
+    ],
+    "l": [
+      0.7,
+      0.55
+    ]
+  },
+  "head_offset": [
+    0,
+    -14
+  ],
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "viewport": [
+    -700.0,
+    -90.0,
+    1460.0,
+    1640.0
+  ],
+  "bake_scale": 0.376471,
+  "hands": {
+    "armed": "both hands clenched into tight closed fists with curled fingers ready to hold a weapon handle, empty hands holding nothing",
+    "unarmed": "both hands open with long fingers or claws spread, empty hands holding nothing"
+  },
+  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`."
+}
