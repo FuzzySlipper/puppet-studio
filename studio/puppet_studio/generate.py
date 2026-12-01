@@ -383,10 +383,35 @@ def _trial_build(char_dir: Path, seed: int, weapon_seed: int | None, smear: bool
         shutil.copytree(char_dir / "candidates", trial / "candidates", ignore=shutil.ignore_patterns("previews"))
         audit = pick_character(trial, seed, weapon_seed)
         if frames_to is not None:
-            frames = sorted((trial / "baked" / "combat_reel" / "frames").glob("f_*.png"))
-            if frames:
-                save_preview(frames, frames_to, fps=int(audit.get("fps", 12) or 12))
+            if (trial / "facings").is_dir():
+                # A turnaround: every facing walking, side by side.
+                facing_frames = [sorted((d / "baked" / "walk" / "frames").glob("f_*.png"))
+                                 for d in sorted((trial / "facings").iterdir(), key=_facing_order(trial))]
+                count = min(len(f) for f in facing_frames) if facing_frames else 0
+                if count:
+                    joined = Path(tmp) / "joined"
+                    joined.mkdir()
+                    for i in range(count):
+                        cells = [Image.open(f[i]).convert("RGBA") for f in facing_frames]
+                        frame = Image.new("RGBA", (sum(c.width for c in cells), max(c.height for c in cells)))
+                        x = 0
+                        for c in cells:
+                            frame.alpha_composite(c, (x, 0))
+                            x += c.width
+                        frame.save(joined / f"f_{i:04d}.png")
+                    save_preview(sorted(joined.glob("f_*.png")), frames_to, fps=12)
+            else:
+                frames = sorted((trial / "baked" / "combat_reel" / "frames").glob("f_*.png"))
+                if frames:
+                    save_preview(frames, frames_to, fps=int(audit.get("fps", 12) or 12))
     return audit
+
+
+def _facing_order(char_dir: Path):
+    """Sort key: a turnaround's facings in the template's order."""
+    record = json.loads((char_dir / "generation.json").read_text())
+    ids = [f["id"] for f in load_template(record["template"]["id"])["turnaround"]["facings"]]
+    return lambda d: ids.index(d.name) if d.name in ids else len(ids)
 
 
 def save_preview(frames: list[Path], out: Path, fps: int = 12) -> None:
@@ -497,6 +522,11 @@ def pick_character(
     fixes = record.get("fixes", {}).get("pivot_overrides", {})
     template = load_template(record["template"]["id"])
     candidate = char_dir / record["candidates"][str(seed)]
+    if "turnaround" in template:
+        audit = pick_turnaround(char_dir, record, template, candidate)
+        record["picked"] = {"seed": seed, "weapon_seed": None}
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+        return audit
 
     weapon_cfg = None
     if weapon_seed is not None:
@@ -518,6 +548,46 @@ def pick_character(
     record["picked"] = {"seed": seed, "weapon_seed": weapon_seed}
     record_path.write_text(json.dumps(record, indent=2) + "\n")
     return audit
+
+
+def pick_turnaround(char_dir: Path, record: dict[str, Any], template: dict[str, Any], sheet_path: Path) -> dict[str, Any]:
+    """A turnaround painting cut into its facings (`facings/<id>/`), each a rig of its own seen
+    from its facing's yaw, baked walking. Returns one audit for all of them."""
+    import tempfile
+
+    from .pipeline import bake_character, init_character
+    from .skeleton import facing, pose_json
+
+    turnaround = template["turnaround"]
+    cw, ch = turnaround["cell"]
+    facings = turnaround["facings"]
+    sheet = Image.open(sheet_path).convert("RGB")
+    if sheet.size != (cw * len(facings), ch):
+        sheet = sheet.resize((cw * len(facings), ch), Image.LANCZOS)
+    per_facing: dict[str, Any] = {}
+    warnings: list[str] = []
+    for i, f in enumerate(facings):
+        fdir = char_dir / "facings" / f["id"]
+        fdir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            cell, pose = Path(tmp) / "cell.png", Path(tmp) / "pose.json"
+            sheet.crop((i * cw, 0, (i + 1) * cw, ch)).save(cell)
+            pose.write_text(json.dumps(pose_json(facing(template["skeleton"], f["yaw"]))))
+            audit = init_character(
+                fdir, cell, pose, name=f"{record['name']} ({f['id']})", archetype=template.get("archetype", "melee"),
+                viewport=template.get("viewport"), bake_scale=template.get("bake_scale", 384.0 / 840.0),
+                auto_heal=True, measure=True, template=record["template"]["id"],
+                backfill=record.get("fixes", {}).get("backfill"), view_yaw=float(f["yaw"]),
+            )
+        bake_character(fdir, animation="walk", save_frames=True)
+        per_facing[f["id"]] = {"status": audit["status"],
+                               "warnings": sorted(w.split(":")[0] for w in audit["assertions"]["warnings"])}
+        for w in audit["assertions"]["warnings"]:
+            code, _, rest = w.partition(":")
+            warnings.append(f"{code}: [{f['id']}]{rest}")
+    order = {"ok": 0, "warn": 1, "error": 2}
+    status = max((a["status"] for a in per_facing.values()), key=lambda s: order.get(s, 1))
+    return {"status": status, "assertions": {"warnings": warnings}, "facings": per_facing, "orphan_islands": [], "checks": {}}
 
 
 def rebuild_character(char_dir: Path) -> dict[str, Any]:

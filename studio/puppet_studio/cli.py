@@ -195,7 +195,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.write_pose:
             from .skeleton import pose_json
 
-            template = load_template(args.write_pose)
+            path = TEMPLATES_DIR / args.write_pose / "template.json"
+            if not path.exists():
+                parser.error(f"no template '{args.write_pose}'; templates: {', '.join(list_templates())}")
+            template = json.loads(path.read_text())  # its pose.json may not exist yet
             if "skeleton" not in template:
                 parser.error(f"template '{args.write_pose}' has no 3D skeleton; its pose.json is edited by hand")
             pose = pose_json(template["skeleton"])

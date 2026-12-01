@@ -22,7 +22,9 @@ Tales the same steps are `tales puppet <cmd>` (see its `tales schema puppets`).
 1. Choose the view first: where will the figure be shown? `docs/views.md` says which
    view each place needs and why, with plain words for the art terms. First-person
    lineup foes (they face the party): `lineup-front`. Side-view battles: `battle-side`;
-   tactical grids: `tactical-side` (the same pose seen from above). The side templates
+   tactical grids: `tactical-side` (the same pose seen from above); a figure that walks
+   around a map: `walk-overhead` (one painting of five facings; the pick builds a rig per
+   facing under `facings/`, each with a `walk` clip; leave weapons off walkers for now). The side templates
    are painted as a sprint, so all four limbs are painted whole and apart, with the legs
    as parts of their own; the rig turns arms and legs into a planted fighting stance
    (judge the rig preview, not the painting's pose). Use `backfill: seethrough` with both (`seethrough <char>` after

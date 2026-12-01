@@ -157,11 +157,15 @@ def _combat_reel_curve(idx: int) -> dict[str, float]:
             return {"recoil": 0.85 * (1.0 - t)}
 
 
-def _build_clips(fps: int = 12) -> list[dict[str, Any]]:
+WALK_FRAMES = 16  # one walk cycle, looping
+
+
+def _build_clips(fps: int = 12, walk: bool = False) -> list[dict[str, Any]]:
     """Build standard Catchlight `catchlight.animations` clips:
-    `combat_reel` (48f full showcase), `idle` (18f loop), `attack` (14f), `recoil` (16f).
+    `combat_reel` (48f full showcase), `idle` (18f loop), `attack` (14f), `recoil` (16f),
+    and for a walker `walk` (one 16-frame cycle).
     """
-    params = ["breath", "sway", "windup", "attack", "recoil"]
+    params = ["breath", "sway", "windup", "attack", "recoil", "walk"]
 
     def make_clip(name: str, frame_poses: list[dict[str, float]]) -> dict[str, Any]:
         lanes = []
@@ -180,12 +184,15 @@ def _build_clips(fps: int = 12) -> list[dict[str, Any]]:
         }
 
     reel = [_combat_reel_curve(i) for i in range(48)]
-    return [
+    clips = [
         make_clip("combat_reel", reel),
         make_clip("idle", reel[0:18]),
         make_clip("attack", reel[18:32]),
         make_clip("recoil", reel[32:48]),
     ]
+    if walk:
+        clips.append(make_clip("walk", [{"walk": i / WALK_FRAMES} for i in range(WALK_FRAMES)]))
+    return clips
 
 
 def offset_part_node(base_node: dict[str, Any], base_rect: dict[str, Any], rect: dict[str, Any], node_id: str, tex_id: str, z: float) -> dict[str, Any]:
@@ -231,6 +238,21 @@ def _angle(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 def _wrap(a: float) -> float:
     return math.atan2(math.sin(a), math.cos(a))
+
+
+def _walk_skeleton(char_cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """The skeleton a walker's walk cycle is written on, seen from the rig's facing; None for a
+    rig whose template doesn't walk (template "motion": "walk")."""
+    if not char_cfg.get("template"):
+        return None
+    from .skeleton import facing
+    from .templates import load_template
+
+    template = load_template(char_cfg["template"])
+    if template.get("motion") != "walk" or "skeleton" not in template:
+        return None
+    yaw = char_cfg.get("view_yaw")
+    return template["skeleton"] if yaw is None else facing(template["skeleton"], float(yaw))
 
 
 def _leg_rig(legs, j, img_to_world, part_center_world, parts_meta, rest_pose, motion, body_moves,
@@ -584,6 +606,9 @@ def build_puppet_spec(
         {"id": "attack", "name": "attack", "min": 0.0, "max": 1.0, "default": 0.0},
         {"id": "recoil", "name": "recoil", "min": 0.0, "max": 1.0, "default": 0.0},
     ]
+    walk = _walk_skeleton(char_cfg)
+    if walk is not None:
+        params.append({"id": "walk", "name": "walk", "min": 0.0, "max": 1.0, "default": 0.0})
 
     # Build MeshGroup cage deform cells (feet pinned below ankle_y!).
     cage_verts = cage_mesh["verts"]
@@ -699,6 +724,25 @@ def build_puppet_spec(
             # whole figure so its lowest foot stays on the painted ground.
             nodes[0]["transform"] = _default_transform(0.0, lift)
 
+    if walk is not None:
+        # One walk cycle written on the skeleton, seen from this rig's facing: every limb pivot
+        # turns with it and the body bobs (walk 0..1 is one cycle; its ends are the same pose).
+        from .skeleton import walk_turns
+
+        turns = walk_turns(walk)
+        pivots = {"arm_r": "arm_r_pivot", "forearm_r": "forearm_r_pivot", "arm_l": "arm_l_pivot", "forearm_l": "forearm_l_pivot",
+                  "thigh_r": "leg_r_pivot", "shin_r": "shin_r_pivot", "thigh_l": "leg_l_pivot", "shin_l": "shin_l_pivot"}
+        present = {n["id"] for n in nodes}
+        for bone, node in pivots.items():
+            if node in present:
+                bindings.append(_scalar_binding_1d("walk", node, "TransformRZ", turns[bone]))
+                # Foreshortening: a limb swinging toward the camera looks shorter. The pivot's scale
+                # works in the painting's axes, so it shortens a limb painted upright (the walkers'
+                # rest pose hangs arms and legs down) along its length.
+                if any(abs(v - 1.0) > 1e-3 for v in turns[f"{bone}:length"]):
+                    bindings.append(_scalar_binding_1d("walk", node, "TransformSY", turns[f"{bone}:length"]))
+        bindings.append(_scalar_binding_1d("walk", "root", "TransformTY", [-b for b in turns["bob"]]))
+
     # Underlays (segment.backfill_parts): each on its part's pivot, behind what hides it at rest.
     by_id = {n["id"]: n for n in nodes}
     for pname in PART_NAMES + [f"{part}_{side}" for side in legs for part in ("thigh", "shin")]:
@@ -719,5 +763,5 @@ def build_puppet_spec(
             "bindings": bindings,
             "welds": [],
         },
-        "animations": _build_clips(int(char_cfg.get("fps", 12))),
+        "animations": _build_clips(int(char_cfg.get("fps", 12)), walk=walk is not None),
     }

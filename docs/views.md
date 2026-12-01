@@ -24,7 +24,7 @@ This page doesn't repeat it.
 | First-person lineup: foes in front of the party (Wizardry, Dragon Quest) | `lineup-front` | the viewer | combat `"presentation": "first_person"` |
 | Side-view battle: two sides facing each other (Final Fantasy IV-VI, Darkest Dungeon) | `battle-side` | left (the game mirrors it) | `side_view` |
 | Tactical grid, seen from above at an angle (Gold Box) | `tactical-side` | left (the game mirrors it) | `tactical` |
-| Walking around a map or town: overworld, overhead CRPG | not yet: needs 4 or 8 facings (planned) | | `overhead` areas |
+| Walking around a map or town: overworld, overhead CRPG | `walk-overhead` (a turnaround: 5 facings, 8 with mirrors) | every way | `overhead` areas (not wired into the game yet) |
 | Portrait | not a puppet: a still | | party cards |
 | A rig that must keep its arms clear of the body | `humanoid-armsclear`, `beast-crouched-winged` | right | any, as a fallback |
 
@@ -138,8 +138,8 @@ can't turn around. So:
 - In a front view, the action comes toward the camera, which a puppet can only fake. It
   grows a little as it lunges (looming) and swings across its own body (diagonally or
   sideways), never in an overhead chop straight at the camera.
-- A view that needs several facings (walking around a map) is several pictures, not one
-  puppet.
+- A view that needs several facings (walking around a map) is several pictures painted
+  together, each its own rig (`walk-overhead` below).
 
 ## First-person lineup
 
@@ -209,14 +209,11 @@ side-on combat figures with two facings, left and right, in the same way.
 - At grid size the silhouette matters more than detail: a clear stance and a weapon that
   sticks out.
 
-## Walking views: overworld and overhead CRPG (not yet)
+## Walking views: overworld and overhead CRPG
 
-A figure that walks around a map needs to face where it walks: 4 facings (front, back
-and side, mirrored for the other side) or 8 (with the diagonals). A puppet can't turn
-around, so each facing needs its own painting. The plan, built on the 3D skeleton: one
-skeleton projected to each facing, all facings painted side by side in one image so they
-share a design, one puppet holding a set of parts per facing (switched like a wardrobe's
-outfits), and motion written once on the skeleton and played in every facing.
+A figure that walks around a map needs to face where it walks: 4 facings (front, back and
+side, mirrored for the other side) or 8 (with the diagonals). A puppet can't turn around,
+so each facing needs its own painting, and those paintings must agree on one design.
 
 - **JRPG overworld.** The camera looks steeply down at the map, but the figures are drawn
   nearly upright, about 2-3 heads tall, with a 2-4 frame walk per facing.
@@ -224,8 +221,29 @@ outfits), and motion written once on the skeleton and played in every facing.
   of the head and shoulders show and the legs are shortened. They stand on their
   footpoint and have 8 facings.
 
-The wiki page explains how these games make figure and floor agree. Rusty Tales
-`overhead` areas use tiles and a party token today.
+`walk-overhead` makes walkers from one 3D skeleton:
+
+- **A turnaround painting.** The mannequin is the skeleton seen from five facings side by
+  side, camera 30° above: facing the viewer, three-quarter front facing left, side facing
+  left, three-quarter back, back. Eyes and nose are marked only where the face is toward
+  the camera, so the painting knows front from back. One painting of all five keeps the
+  outfit and colours the same in every facing. The right-hand facings are the left-hand
+  ones mirrored (`turnaround.mirrors`), which makes 8 directions from 5 paintings.
+- **A rig per facing.** Picking a draft cuts the painting into its cells and builds each
+  one as a rig of its own (`facings/<id>/`), measured and cut with legs as parts, seen
+  from its facing (`character.json` `view_yaw`), standing in a relaxed rest pose.
+- **One walk, every facing.** The walk cycle is written once on the skeleton in 3D: each
+  leg swings from the hip and bends at the knee as it comes through, the arms swing
+  against the legs, and the body drops as the legs pass. Each rig plays it as seen from
+  its facing: the limb pivots turn, and a limb swinging toward or away from the camera is
+  stretched or squashed to the length it looks (foreshortening). From 30° above, a leg
+  swinging forward looks a little longer. The `walk` clip is one 16-frame cycle in place.
+- **Drafts.** The preview shows all five facings walking side by side.
+
+Not yet: one puppet holding all the facings, switched by a facing parameter like a
+wardrobe's outfits; exporting walkers to Rusty Tales and walking them in `overhead`
+areas; and leg parts that cut cloth well from behind (the back views still cut the
+loincloth roughly).
 
 ## Portraits
 
@@ -262,3 +280,4 @@ with its record:
 | First-person lineup | `examples/views/skeleton-lineup-front/` | draft 1002 picked (pose); motion still to redo |
 | Side-view battle | `examples/views/skeleton-battle-side/` | round 2 (painted wide) waiting for Patch's pick |
 | Tactical grid | `examples/views/skeleton-tactical-side/` | waiting for Patch's pick |
+| Walking views | `examples/views/skeleton-walker/` | waiting for Patch's pick |

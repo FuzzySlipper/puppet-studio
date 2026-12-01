@@ -1,0 +1,208 @@
+{
+  "spec": "puppet-generation/1",
+  "name": "Skeleton warrior (walk-overhead)",
+  "template": {
+    "id": "walk-overhead",
+    "template_sha": "9dfe569e8632634d",
+    "pose_sha": "c3092d18d85e9498"
+  },
+  "style": {
+    "id": "retro-dark-fantasy",
+    "description": "1990s dark-fantasy CRPG pen-and-ink and gouache (the poselock-trio and Rusty Tales Wizardry Delve look). Krea 2 Turbo img2img over a template mannequin.",
+    "unet": "krea2_turbo_fp8_scaled.safetensors",
+    "clip": "qwen3vl_4b_fp8_scaled.safetensors",
+    "clip_type": "krea2",
+    "vae": "qwen_image_vae.safetensors",
+    "loras": [
+      [
+        "Retro_Dark_Fantasy_Illustration_krea2_3352765_epoch_8.safetensors",
+        0.75
+      ]
+    ],
+    "steps": 8,
+    "cfg": 1.0,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 0.8,
+    "weapon_denoise": 0.78,
+    "prefix": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands,",
+    "suffix": "crisp dark ink outlines, rich matte gouache shading"
+  },
+  "subject": "undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands",
+  "colours": {
+    "head": "#d8ceb0",
+    "skin": "#cec4a6",
+    "torso": "#363840",
+    "belt": "#3e2a1c",
+    "tabard": "#601e20",
+    "thigh": "#beb496",
+    "shin": "#c4ba9c",
+    "upperarm": "#c0b698",
+    "forearm": "#c8bea0",
+    "pauldron": "#625242"
+  },
+  "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands character turnaround sheet of one single character walking, shown five times side by side from left to right: facing the viewer, three-quarter view facing left, side view facing left, three-quarter back view, and seen from behind; the exact same character, outfit and colours in every view, seen from slightly above, hands relaxed and open, isolated on a plain flat solid pure bright green background (#00FF00), no text, no border, no floor shadow crisp dark ink outlines, rich matte gouache shading",
+  "host": "192.168.1.20:8188",
+  "candidates": {
+    "1001": "candidates/seed-1001.png",
+    "1002": "candidates/seed-1002.png",
+    "1003": "candidates/seed-1003.png",
+    "1004": "candidates/seed-1004.png",
+    "1005": "candidates/seed-1005.png",
+    "1006": "candidates/seed-1006.png",
+    "1007": "candidates/seed-1007.png"
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "template": {
+        "id": "walk-overhead",
+        "template_sha": "37b4d74d729d8080",
+        "pose_sha": "c3092d18d85e9498"
+      },
+      "from": null,
+      "strength": null,
+      "denoise": 0.72,
+      "subject": "undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands",
+      "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands character turnaround sheet of one single character walking, shown five times side by side from left to right: facing the viewer, three-quarter view facing left, side view facing left, three-quarter back view, and seen from behind; the exact same character, outfit and colours in every view, seen from slightly above, hands relaxed and open, isolated on a plain flat solid pure bright green background (#00FF00), no text, no border, no floor shadow crisp dark ink outlines, rich matte gouache shading",
+      "seeds": [
+        1001,
+        1002,
+        1003
+      ],
+      "note": "Walking views: one painting with five facings from one skeleton; each facing becomes its own rig with legs as parts, walking with one cycle written on the skeleton (preview: all five walking side by side).",
+      "audits": {
+        "1001": {
+          "status": "warn",
+          "warnings": [
+            "back",
+            "back-left",
+            "front",
+            "front",
+            "front-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "left",
+            "left",
+            "left"
+          ],
+          "orphan_islands": 0
+        },
+        "1002": {
+          "status": "warn",
+          "warnings": [
+            "back",
+            "back",
+            "back",
+            "back-left",
+            "front",
+            "front-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "left",
+            "left"
+          ],
+          "orphan_islands": 0
+        },
+        "1003": {
+          "status": "warn",
+          "warnings": [
+            "back",
+            "back-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "front-left",
+            "left",
+            "left",
+            "left",
+            "left"
+          ],
+          "orphan_islands": 0
+        }
+      }
+    },
+    {
+      "round": 2,
+      "template": {
+        "id": "walk-overhead",
+        "template_sha": "9dfe569e8632634d",
+        "pose_sha": "c3092d18d85e9498"
+      },
+      "from": null,
+      "strength": null,
+      "denoise": 0.8,
+      "subject": "undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands",
+      "prompt": "dark_fantasy_illustration, 1990s VGA CRPG sprite art in the style of Baldur's Gate and Darklands, undead skeleton warrior, yellowed cracked bones and grinning skull with hollow dark eye sockets, bony ribcage under a rotted blackened chainmail shirt, rusted iron shoulder plates, tattered dark crimson tabard, bony arms and bony legs, skeletal bony hands character turnaround sheet of one single character walking, shown five times side by side from left to right: facing the viewer, three-quarter view facing left, side view facing left, three-quarter back view, and seen from behind; the exact same character, outfit and colours in every view, seen from slightly above, hands relaxed and open, isolated on a plain flat solid pure bright green background (#00FF00), no text, no border, no floor shadow crisp dark ink outlines, rich matte gouache shading",
+      "seeds": [
+        1004,
+        1005,
+        1006,
+        1007
+      ],
+      "note": "Repainted more firmly (strength 0.8) so the legs are painted, not left in mannequin colours; the rigs now foreshorten limbs as they swing toward or away from the camera, so the front and back views walk too.",
+      "audits": {
+        "1004": {
+          "status": "warn",
+          "warnings": [
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1005": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1006": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        },
+        "1007": {
+          "status": "warn",
+          "warnings": [
+            "PS08_LIMB_CONTACT",
+            "PS08_LIMB_CONTACT",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS09_LIMB_BLEED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED",
+            "PS11_JOINT_UNMEASURED"
+          ],
+          "orphan_islands": 0
+        }
+      }
+    }
+  ]
+}

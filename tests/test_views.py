@@ -258,3 +258,36 @@ def values_at(spec: dict, param: str, node: str, variant: str) -> list[float] | 
 
 def rotate(x: float, y: float, a: float) -> tuple[float, float]:
     return x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+
+
+class TestWalkers(unittest.TestCase):
+    def setUp(self):
+        self.template = load_template("walk-overhead")
+
+    def test_a_turnaround_mannequin_is_one_cell_per_facing(self):
+        sheet = render_mannequin(self.template)
+        cw, ch = self.template["turnaround"]["cell"]
+        self.assertEqual(sheet.size, (cw * len(self.template["turnaround"]["facings"]), ch))
+
+    def test_faces_are_marked_only_where_they_face_the_camera(self):
+        def dark(yaw):
+            cell = skeleton.render_one(self.template, {k: tuple(int(v[i:i + 2], 16) for i in (1, 3, 5)) for k, v in self.template["colours"].items()},
+                                       skeleton.facing(self.template["skeleton"], yaw))
+            p = skeleton.project(skeleton.facing(self.template["skeleton"], yaw))
+            x, y = round(p["head"][0]), round(p["head"][1])
+            box = np.array(cell)[y - 40:y + 30, x - 50:x + 50]
+            return int((box.sum(axis=2) < 100).sum())
+        self.assertGreater(dark(0), dark(180) + 50, "a face from the front, none from behind")
+
+    def test_one_walk_cycle_loops_and_reads_from_every_facing(self):
+        front = skeleton.walk_turns(skeleton.facing(self.template["skeleton"], 0))
+        side = skeleton.walk_turns(skeleton.facing(self.template["skeleton"], -90))
+        for turns in (front, side):
+            for name, values in turns.items():
+                self.assertAlmostEqual(values[0], values[-1], places=4, msg=f"{name} ends where it starts")
+        # Side-on the legs swing across the picture; from the front they swing toward the camera,
+        # which shows as a change of length instead.
+        self.assertGreater(max(abs(v) for v in side["thigh_r"]), 0.3)
+        self.assertLess(max(abs(v) for v in front["thigh_r"]), 0.05)
+        self.assertGreater(max(abs(v - 1.0) for v in front["thigh_r:length"]), 0.05)
+        self.assertGreater(max(front["bob"]), 0.0, "the body drops as the legs pass")

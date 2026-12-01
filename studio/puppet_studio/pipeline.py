@@ -102,8 +102,11 @@ def init_character(
     pivot_overrides: dict[str, list[float]] | None = None,
     backfill: str | None = None,
     cutout: dict[str, Any] | None = None,
+    view_yaw: float | None = None,
 ) -> dict[str, Any]:
     """Initialize a new character directory from a pose-locked art PNG + pose JSON.
+
+    `view_yaw` is the facing of a turnaround cell: the template's skeleton is seen from there.
 
     With `measure`, the template pose is replaced by joints and a weapon grip
     measured on the painting (see `measure.py`) before the parts are cut.
@@ -183,10 +186,13 @@ def init_character(
         if facing != "right":
             cfg["facing"] = facing
         # Painted with its arms spread, posed narrow: the rig turns the arms into the rest pose.
+        if view_yaw is not None:
+            cfg["view_yaw"] = view_yaw
         if "skeleton" in loaded:
-            from .skeleton import rest_directions
+            from .skeleton import facing as seen_from, rest_directions
 
-            directions = rest_directions(loaded["skeleton"])
+            skeleton = loaded["skeleton"] if view_yaw is None else seen_from(loaded["skeleton"], view_yaw)
+            directions = rest_directions(skeleton)
             if directions:
                 cfg["rest_pose"] = directions
     if backfill and backfill != "smear":

@@ -88,7 +88,9 @@ needs for where it is shown, which template paints it, and plain words for the a
   and a skeleton's `rest` pose lets a figure be painted with its limbs spread (a sprint) and stand
   in a stance in the rig. A template with `"legs": "parts"` cuts each leg into thigh and shin, which
   the rig turns at hip and knee, keeping the feet planted as the body moves. `lineup-front` faces the viewer (first-person lineups); `battle-side` faces left nearly
-  side-on (side-view battles); `tactical-side` is that pose seen from 35° above (tactical grids). `humanoid-armsclear` holds both arms clear of the body
+  side-on (side-view battles); `tactical-side` is that pose seen from 35° above (tactical grids);
+  `walk-overhead` is a turnaround (five facings in one painting) whose pick becomes a rig per facing,
+  each walking with one cycle written on the skeleton (overworld and overhead walkers). `humanoid-armsclear` holds both arms clear of the body
   (no unpainted body behind a moving arm, but a rigging pose in game);
   `beast-crouched-winged` raises wings behind the shoulders. `templates/weapons.json` holds weapon
   silhouettes and where the fist closes on each, so a cut-out weapon's `grip_x`/`grip_y` are known.

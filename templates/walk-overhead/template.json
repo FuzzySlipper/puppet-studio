@@ -1,0 +1,236 @@
+{
+  "id": "walk-overhead",
+  "view": "walking views: overworld and overhead CRPG (docs/views.md)",
+  "description": "A figure that walks around a map, painted as a turnaround: one painting with the same character in five facings side by side (facing the viewer, three-quarter front facing left, side facing left, three-quarter back, back), all from one 3D skeleton with the camera 30 degrees above. Each facing becomes a rig of its own with its legs as parts; the right-hand facings are the left-hand ones mirrored. Painted mid-stride so every limb shows; the rigs stand in a relaxed rest pose and walk with one walk cycle written on the skeleton.",
+  "size": [
+    2560,
+    1024
+  ],
+  "prompt": "character turnaround sheet of one single character walking, shown five times side by side from left to right: facing the viewer, three-quarter view facing left, side view facing left, three-quarter back view, and seen from behind; the exact same character, outfit and colours in every view, seen from slightly above, {hands}, isolated on a plain flat solid pure bright green background (#00FF00), no text, no border, no floor shadow",
+  "colours": {
+    "head": "#b88668",
+    "skin": "#c48c6c",
+    "torso": "#80482c",
+    "belt": "#4e301e",
+    "tabard": "#30385c",
+    "thigh": "#4c443a",
+    "shin": "#583422",
+    "upperarm": "#3a425c",
+    "forearm": "#6e7682",
+    "pauldron": "#76808e"
+  },
+  "widths": {
+    "head": [
+      58,
+      70
+    ],
+    "neck": 20,
+    "chest": 34,
+    "waist": 22,
+    "tabard": 170,
+    "upperarm": 28,
+    "forearm": 24,
+    "fist": 26,
+    "pauldron": 46,
+    "thigh": 38,
+    "shin": 32,
+    "foot": 44
+  },
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "legs": "parts",
+  "motion": "walk",
+  "denoise": 0.8,
+  "viewport": [
+    -420.0,
+    -90.0,
+    840.0,
+    1260.0
+  ],
+  "bake_scale": 0.376471,
+  "hands": {
+    "armed": "hands in loose fists",
+    "unarmed": "hands relaxed and open"
+  },
+  "hands_note": "`generate` uses `armed` when a weapon is asked for (the fist is measured for its grip), else `unarmed`.",
+  "turnaround": {
+    "cell": [
+      512,
+      1024
+    ],
+    "facings": [
+      {
+        "id": "front",
+        "yaw": 0
+      },
+      {
+        "id": "front-left",
+        "yaw": -45
+      },
+      {
+        "id": "left",
+        "yaw": -90
+      },
+      {
+        "id": "back-left",
+        "yaw": -135
+      },
+      {
+        "id": "back",
+        "yaw": 180
+      }
+    ],
+    "mirrors": {
+      "front-right": "front-left",
+      "right": "left",
+      "back-right": "back-left"
+    }
+  },
+  "skeleton": {
+    "view": {
+      "yaw": 0,
+      "pitch": 30
+    },
+    "canvas": [
+      512,
+      1024
+    ],
+    "ground_y": 940,
+    "head_radius": 64,
+    "torso_depth": 110,
+    "paint": {
+      "head": [
+        0,
+        786,
+        6
+      ],
+      "neck": [
+        0,
+        700,
+        2
+      ],
+      "l_shoulder": [
+        92,
+        655,
+        0
+      ],
+      "l_elbow": [
+        104,
+        540,
+        -46
+      ],
+      "l_wrist": [
+        104,
+        432,
+        -70
+      ],
+      "r_shoulder": [
+        -92,
+        655,
+        0
+      ],
+      "r_elbow": [
+        -104,
+        540,
+        46
+      ],
+      "r_wrist": [
+        -104,
+        432,
+        80
+      ],
+      "r_hip": [
+        -50,
+        390,
+        0
+      ],
+      "r_knee": [
+        -56,
+        210,
+        60
+      ],
+      "r_ankle": [
+        -60,
+        22,
+        40
+      ],
+      "r_toe": [
+        -60,
+        8,
+        98
+      ],
+      "l_hip": [
+        50,
+        390,
+        0
+      ],
+      "l_knee": [
+        56,
+        206,
+        -52
+      ],
+      "l_ankle": [
+        60,
+        30,
+        -120
+      ],
+      "l_toe": [
+        60,
+        8,
+        -66
+      ]
+    },
+    "rest": {
+      "l_elbow": [
+        102,
+        530,
+        -6
+      ],
+      "l_wrist": [
+        104,
+        420,
+        14
+      ],
+      "r_elbow": [
+        -102,
+        530,
+        -6
+      ],
+      "r_wrist": [
+        -104,
+        420,
+        14
+      ],
+      "r_knee": [
+        -54,
+        206,
+        10
+      ],
+      "r_ankle": [
+        -58,
+        22,
+        0
+      ],
+      "r_toe": [
+        -58,
+        8,
+        56
+      ],
+      "l_knee": [
+        54,
+        206,
+        10
+      ],
+      "l_ankle": [
+        58,
+        22,
+        0
+      ],
+      "l_toe": [
+        58,
+        8,
+        56
+      ]
+    }
+  }
+}

@@ -63,11 +63,19 @@ def _camera(view: dict[str, Any]):
     return to_camera
 
 
-def project(skeleton: dict[str, Any], pose: str = "paint") -> dict[str, tuple[float, float, float]]:
-    """Each joint of `pose` on the canvas: (x, y down, depth toward the camera), the point
-    between the feet on the template's ground line."""
+def facing(skeleton: dict[str, Any], yaw: float) -> dict[str, Any]:
+    """The skeleton seen from another facing (a turnaround cell): its view turned to `yaw`."""
+    return {**skeleton, "view": {**skeleton.get("view", {}), "yaw": yaw}}
+
+
+def project(skeleton: dict[str, Any], pose: str | dict[str, Any] = "paint") -> dict[str, tuple[float, float, float]]:
+    """Each joint of `pose` (a pose's name, or 3D joints) on the canvas: (x, y down, depth
+    toward the camera), the point between the painted feet on the template's ground line."""
     _check(skeleton)
-    joints = {**skeleton["paint"], **(skeleton.get(pose, {}) if pose != "paint" else {})}
+    if isinstance(pose, dict):
+        joints = {**skeleton["paint"], **pose}
+    else:
+        joints = {**skeleton["paint"], **(skeleton.get(pose, {}) if pose != "paint" else {})}
     to_camera = _camera(skeleton.get("view", {}))
     width, height = skeleton.get("canvas", [768, 1024])
     ground_y = float(skeleton.get("ground_y", 930))
@@ -142,6 +150,87 @@ def rest_turns(directions: dict[str, float], joints: dict[str, list[float]]) -> 
     return out
 
 
+# --- Walking -----------------------------------------------------------------------------
+
+WALK_STRIDE = 24.0  # degrees each thigh swings forward and back
+WALK_KNEE = 32.0  # degrees the knee bends as the leg swings through
+WALK_ARM = 18.0  # degrees each arm swings, against its leg
+WALK_BOB = 10.0  # how far the body drops at mid-stride (skeleton units)
+
+
+def _swing(point, pivot, degrees: float):
+    """`point` turned about `pivot` in the figure's own forward/up plane (positive = forward)."""
+    a = math.radians(degrees)
+    y, z = point[1] - pivot[1], point[2] - pivot[2]
+    return [point[0], pivot[1] + y * math.cos(a) + z * math.sin(a), pivot[2] - y * math.sin(a) + z * math.cos(a)]
+
+
+def walk_pose(skeleton: dict[str, Any], phase: float) -> dict[str, list[float]]:
+    """The 3D joints `phase` (0..1) through a walk cycle in place, from the rest pose: each leg
+    swings from the hip and bends at the knee as it comes through, each arm swings against
+    its leg, and the body drops a little as the legs pass. One cycle, written once on the
+    skeleton, projects to every facing."""
+    base = {k: [float(v) for v in p] for k, p in {**skeleton["paint"], **skeleton.get("rest", {})}.items()}
+    s = math.sin(2 * math.pi * phase)
+    out = {k: list(v) for k, v in base.items()}
+    for side, sign in (("r", 1.0), ("l", -1.0)):
+        swing = sign * WALK_STRIDE * s
+        # The knee bends most as the leg swings forward through the middle.
+        bend = WALK_KNEE * max(0.0, sign * math.cos(2 * math.pi * phase))
+        hip = base[f"{side}_hip"]
+        knee = _swing(base[f"{side}_knee"], hip, swing)
+        ankle = _swing(_swing(base[f"{side}_ankle"], base[f"{side}_knee"], -bend), hip, swing)
+        toe = _swing(_swing(base[f"{side}_toe"], base[f"{side}_knee"], -bend), hip, swing)
+        out[f"{side}_knee"], out[f"{side}_ankle"], out[f"{side}_toe"] = knee, ankle, toe
+        # Arms swing against the leg on their side.
+        shoulder = base[f"{side}_shoulder"]
+        for joint in ("elbow", "wrist"):
+            out[f"{side}_{joint}"] = _swing(base[f"{side}_{joint}"], shoulder, -sign * WALK_ARM * s)
+    drop = WALK_BOB * abs(s)
+    for k in out:
+        if not k.endswith(("ankle", "toe")):
+            out[k][1] -= drop
+    return out
+
+
+def walk_turns(skeleton: dict[str, Any], keys: int = 8) -> dict[str, list[float]]:
+    """For a walk in the skeleton's view: each limb pivot's turn from the rest pose at `keys`+1
+    evenly spaced phases (the last is the first again), as the rig binds them; a lower bone's
+    turn is relative to its upper bone's. `<bone>:length` is how long the bone looks against
+    its rest length (a leg swinging toward the camera looks shorter: foreshortening), a lower
+    bone's again relative to its upper bone's. Also `bob`: how far the body drops (pixels, down)."""
+    rest = project(skeleton, "rest")
+
+    def angle(p, a, b):
+        return math.atan2(-(p[b][1] - p[a][1]), p[b][0] - p[a][0])
+
+    def wrap(a):
+        return math.atan2(math.sin(a), math.cos(a))
+
+    chains = (("arm_r", "forearm_r", "r_shoulder", "r_elbow", "r_wrist"), ("arm_l", "forearm_l", "l_shoulder", "l_elbow", "l_wrist"),
+              ("thigh_r", "shin_r", "r_hip", "r_knee", "r_ankle"), ("thigh_l", "shin_l", "l_hip", "l_knee", "l_ankle"))
+    out: dict[str, list[float]] = {name: [] for chain in chains for name in chain[:2]}
+    out.update({f"{name}:length": [] for chain in chains for name in chain[:2]})
+    out["bob"] = []
+
+    def length(p, a, b):
+        return math.dist(p[a][:2], p[b][:2])
+
+    for i in range(keys + 1):
+        frame = project(skeleton, walk_pose(skeleton, i / keys))
+        for upper, lower, a, b, c in chains:
+            du = wrap(angle(frame, a, b) - angle(rest, a, b))
+            dl = wrap(angle(frame, b, c) - angle(rest, b, c))
+            out[upper].append(round(du, 5))
+            out[lower].append(round(wrap(dl - du), 5))
+            lu = length(frame, a, b) / max(length(rest, a, b), 1e-6)
+            ll = length(frame, b, c) / max(length(rest, b, c), 1e-6)
+            out[f"{upper}:length"].append(round(lu, 5))
+            out[f"{lower}:length"].append(round(ll / lu, 5))
+        out["bob"].append(round(frame["neck"][1] - rest["neck"][1], 3))
+    return out
+
+
 # --- The mannequin --------------------------------------------------------------------------
 
 OUTLINE = (28, 22, 18)
@@ -149,8 +238,22 @@ GROUND = (0, 255, 0)
 
 
 def render(template: dict[str, Any], palette: dict[str, tuple[int, int, int]]) -> Image.Image:
-    """The skeleton's paint pose drawn as flat coloured shapes, farthest first."""
-    skeleton = template["skeleton"]
+    """The skeleton's paint pose drawn as flat coloured shapes, farthest first; for a
+    turnaround template, one cell per facing side by side."""
+    turnaround = template.get("turnaround")
+    if turnaround:
+        cells = [render_one(template, palette, facing(template["skeleton"], f["yaw"])) for f in turnaround["facings"]]
+        sheet = Image.new("RGB", (sum(c.width for c in cells), cells[0].height), GROUND)
+        x = 0
+        for cell in cells:
+            sheet.paste(cell, (x, 0))
+            x += cell.width
+        return sheet
+    return render_one(template, palette, template["skeleton"])
+
+
+def render_one(template: dict[str, Any], palette: dict[str, tuple[int, int, int]], skeleton: dict[str, Any]) -> Image.Image:
+    """One view of the skeleton's paint pose."""
     w = template["widths"]
     p = project(skeleton, "paint")
     joints = skeleton["paint"]
@@ -206,6 +309,14 @@ def render(template: dict[str, Any], palette: dict[str, tuple[int, int, int]]) -
     rx, ry = w["head"]
     head = p["head"]
     shapes.append((head[2], 4, lambda: _ellipse(draw, head, rx, ry, palette["head"])))
+    # Eyes and nose where they face the camera, so a painting over the mannequin knows which
+    # way the face points (a back view shows none).
+    for mark in ("r_eye", "l_eye", "nose"):
+        q = p[mark]
+        if q[2] > head[2] + 0.25 * float(skeleton.get("head_radius", 64)):
+            size = 7 if mark == "nose" else 9
+            shapes.append((head[2] + 0.1, 4, lambda q=q, size=size: draw.ellipse(
+                [q[0] - size, q[1] - size * 0.7, q[0] + size, q[1] + size * 0.7], fill=OUTLINE)))
 
     for side in ("r", "l"):
         shoulder, elbow, wrist = p[f"{side}_shoulder"], p[f"{side}_elbow"], p[f"{side}_wrist"]
