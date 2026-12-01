@@ -208,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
     o_build.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon for built-in clips (default: l)")
     o_build.add_argument("--mocap", action="append", default=[], help="Retargeted GLB/glTF mocap clip as NAME=PATH[:CLIP[:l|r]] (repeatable)")
     o_build.add_argument("--tex-size", type=int, default=384, help="Downscaled full-canvas texture size for compact VRAM (default: 384)")
+    o_build.add_argument("--interp", action="store_true", help="Build 2.5D optical-flow view-interpolated Catchlight .clm (Deform + cross-fade, compact 12-kf rings)")
+    o_build.add_argument("--turn-frames", type=int, default=None, help="Optional frame count override for the turn360 clip (e.g. 72 for smooth 5-deg slow turns)")
 
     o_bake = osub.add_parser("bake", help="Bake 3D-skeleton view-bank clip (dynamic 3D Z + modular outfits/heads/weapons/mocaps) to sprite sheet")
     o_bake.add_argument("char_dir", type=Path)
@@ -223,8 +225,15 @@ def main(argv: list[str] | None = None) -> int:
     o_bake.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon (default: l)")
     o_bake.add_argument("--mocap", type=Path, default=None, help="Humanoid glTF/GLB mocap file to retarget onto the 3D skeleton")
     o_bake.add_argument("--mocap-clip", default=None, help="Animation clip name inside --mocap (defaults to first animation)")
+    o_bake.add_argument("--interp", action="store_true", help="Use 2.5D optical-flow mesh warping & cross-fade (`orbit/interp/warp_bank.json`) instead of discrete angle swaps")
     o_bake.add_argument("--out-dir", type=Path, default=None)
     o_bake.add_argument("--preview-mp4", type=Path, default=None)
+
+    o_int = osub.add_parser("interp", help="Compute 5-deg H3 orbit optical flow & fold-free 2.5D part warp grids (`orbit/interp/warp_bank.json`)")
+    o_int.add_argument("char_dir", type=Path)
+    o_int.add_argument("--step", type=int, default=6, help="Keyframe stride in orbit frames (6 -> 12 keyframes every 30 deg; 9 -> 8 keyframes every 45 deg)")
+    o_int.add_argument("--grid", type=int, default=6, help="Deformable grid resolution per part (default: 6 -> 6x6 mesh, 50 tris)")
+    o_int.add_argument("--flow-res", type=int, default=256, help="Optical-flow working resolution (default: 256)")
 
     o_ward = osub.add_parser("wardrobe", help="Run a wardrobe outfit or head through the base character's shared orbit guide and build its bank")
     o_ward.add_argument("wardrobe_dir", type=Path)
@@ -575,35 +584,78 @@ def main(argv: list[str] | None = None) -> int:
                     return out_mc
 
                 clips_list = [c.strip() for c in args.clips.split(",") if c.strip()] if args.clips else None
-                rep = orbit.build_orbit_clm(
+                f_overrides = {"turn360": args.turn_frames} if args.turn_frames else None
+                if args.interp:
+                    from . import orbit_interp
+
+                    rep = orbit_interp.build_orbit_clm_interp(
+                        args.char_dir,
+                        clips=clips_list,
+                        outfits=_parse_named_path(args.outfit, "--outfit") or None,
+                        heads=_parse_named_path(args.head, "--head") or None,
+                        weapon_path=args.weapon,
+                        weapon_hand=args.weapon_hand,
+                        mocaps=_parse_mocaps(args.mocap) or None,
+                        tex_size=args.tex_size,
+                        frames_overrides=f_overrides,
+                    )
+                else:
+                    rep = orbit.build_orbit_clm(
+                        args.char_dir,
+                        clips=clips_list,
+                        outfits=_parse_named_path(args.outfit, "--outfit") or None,
+                        heads=_parse_named_path(args.head, "--head") or None,
+                        weapon_path=args.weapon,
+                        weapon_hand=args.weapon_hand,
+                        mocaps=_parse_mocaps(args.mocap) or None,
+                        tex_size=args.tex_size,
+                        frames_overrides=f_overrides,
+                    )
+            elif args.orbit_cmd == "interp":
+                from . import orbit_interp
+
+                rep = orbit_interp.build_warp_bank(
                     args.char_dir,
-                    clips=clips_list,
-                    outfits=_parse_named_path(args.outfit, "--outfit") or None,
-                    heads=_parse_named_path(args.head, "--head") or None,
-                    weapon_path=args.weapon,
-                    weapon_hand=args.weapon_hand,
-                    mocaps=_parse_mocaps(args.mocap) or None,
-                    tex_size=args.tex_size,
+                    keyframe_step=args.step,
+                    grid_n=args.grid,
+                    flow_res=args.flow_res,
                 )
             elif args.orbit_cmd == "bake":
-                parts_override = tuple(p.strip() for p in args.outfit_parts.split(",") if p.strip()) if args.outfit_parts else orbit_bake.OUTFIT_DEFAULT_PARTS
-                rep = orbit_bake.bake_orbit_sheet(
-                    args.char_dir,
-                    clip=args.clip,
-                    facing=args.facing,
-                    height=args.height,
-                    frames_count=args.frames,
-                    fps=args.fps,
-                    outfit_bank=args.outfit_bank,
-                    outfit_parts=parts_override,
-                    head_bank=args.head_bank,
-                    weapon_path=args.weapon,
-                    weapon_hand=args.weapon_hand,
-                    mocap_path=args.mocap,
-                    mocap_clip=args.mocap_clip,
-                    out_dir=args.out_dir,
-                    preview_mp4=args.preview_mp4,
-                )
+                if args.interp:
+                    from . import orbit_interp
+
+                    rep = orbit_interp.bake_interp_sheet(
+                        args.char_dir,
+                        clip=args.clip,
+                        facing=args.facing,
+                        height=args.height,
+                        frames_count=args.frames,
+                        fps=args.fps,
+                        weapon_path=args.weapon,
+                        weapon_hand=args.weapon_hand,
+                        mocap_path=args.mocap,
+                        mocap_clip=args.mocap_clip,
+                        out_dir=args.out_dir,
+                    )
+                else:
+                    parts_override = tuple(p.strip() for p in args.outfit_parts.split(",") if p.strip()) if args.outfit_parts else orbit_bake.OUTFIT_DEFAULT_PARTS
+                    rep = orbit_bake.bake_orbit_sheet(
+                        args.char_dir,
+                        clip=args.clip,
+                        facing=args.facing,
+                        height=args.height,
+                        frames_count=args.frames,
+                        fps=args.fps,
+                        outfit_bank=args.outfit_bank,
+                        outfit_parts=parts_override,
+                        head_bank=args.head_bank,
+                        weapon_path=args.weapon,
+                        weapon_hand=args.weapon_hand,
+                        mocap_path=args.mocap,
+                        mocap_clip=args.mocap_clip,
+                        out_dir=args.out_dir,
+                        preview_mp4=args.preview_mp4,
+                    )
             elif args.orbit_cmd == "vdtm-proxy":
                 from . import orbit_vdtm
 

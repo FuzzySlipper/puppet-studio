@@ -316,6 +316,57 @@ class TestOrbitGuideAndBank(unittest.TestCase):
             sheet_im = Image.open(rep["sheet"]).convert("RGBA")
             self.assertGreater(int((np.asarray(sheet_im)[..., 3] > 200).sum()), 500)
 
+    def test_optical_flow_25d_interp_warp_bank_bake_and_deform_clm_without_gpu(self) -> None:
+        """Offline test for 2.5D optical-flow mesh warping (#11307): synthetic orbit -> dense flow ->
+        fold-free 6x6 warp grids -> offline interpolated sheet bake + live Deform Catchlight .clm."""
+        from puppet_studio import orbit_interp
+
+        tpl = load_template("lineup-front")
+        with tempfile.TemporaryDirectory() as tmp:
+            char_dir = Path(tmp) / "interp_hero"
+            guide_dir = char_dir / "orbit" / "guide"
+            frames_dir = char_dir / "orbit" / "frames"
+            frames_dir.mkdir(parents=True)
+
+            # 16-angle continuous synthetic orbit (22.5 deg steps, fast offline test)
+            orbit_guide.build_orbit_guide(
+                tpl, guide_dir, size=160, frames=17, pitch_deg=25.0,
+                lighting="even", hands="fists", encode_video=False,
+            )
+            for f in range(17):
+                shutil.copy2(guide_dir / "shaded" / f"{f:03d}.png", frames_dir / f"frame_{f + 1:05d}_.png")
+            orbit.build_bank(char_dir, guide_dir=guide_dir, step=1)
+
+            wrep = orbit_interp.build_warp_bank(char_dir, keyframe_step=2, grid_n=5, flow_res=96)
+            self.assertEqual(wrep["status"], "ok")
+            self.assertGreater(wrep["warped_pairs"], 10)
+            self.assertGreaterEqual(wrep["worst_area_ratio"], 0.25)
+
+            # Verify Porter-Duff alpha-compensated cross-fade keeps interior opacity >= 0.90 across [0,1]
+            for t in (0.1, 0.3, 0.5, 0.7, 0.9):
+                ab, at = orbit_interp.compensated_crossfade_alphas(t)
+                a_out = at + (1.0 - at) * ab
+                self.assertGreaterEqual(a_out, 0.90)
+
+            brep = orbit_interp.bake_interp_sheet(
+                char_dir, clip="turn360", facing="s", height=80, frames_count=6,
+            )
+            self.assertEqual(brep["status"], "ok")
+            self.assertEqual(brep["frame_count"], 6)
+            self.assertGreater(int((np.asarray(Image.open(brep["sheet"]).convert("RGBA"))[..., 3] > 200).sum()), 400)
+
+            # Compile real Catchlight .clm with native Deform bindings & verify PS04_ZERO_TRIANGLE_FOLDS!
+            if shutil.which("cargo") or (REPO_ROOT / "target/release/puppet-studio-core").exists():
+                clm_rep = orbit_interp.build_orbit_clm_interp(
+                    char_dir, clips=["idle", "turn360"], tex_size=96,
+                    frames_overrides={"idle": 4, "turn360": 8},
+                )
+                self.assertEqual(clm_rep["status"], "ok")
+                self.assertTrue(Path(clm_rep["clm"]).exists())
+                self.assertGreater(clm_rep["deform_bindings"], 0)
+                self.assertEqual(clm_rep["compile"]["failed"], [])
+                self.assertIn("PS04_ZERO_TRIANGLE_FOLDS", clm_rep["compile"]["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

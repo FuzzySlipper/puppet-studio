@@ -255,13 +255,16 @@ baking, zero Blender):
   pixel-registered modular outfits and heads; `orbit wardrobe` wraps this per wardrobe item).
 - `puppet-studio orbit bank <char>`: cuts a 24-angle 3D-depth-aware part view bank with analytical
   self-occlusion filtering.
-- `puppet-studio orbit build <char> [--outfit name=dir] [--head name=dir] [--weapon png] [--mocap name=file.glb[:clip[:r|l]]] [--tex-size 384]`:
-  compiles one runtime 24-angle Catchlight `build/orbit.clm` with live bone-local view switching,
-  dynamic 3D `ZOrder`, `facing` (`0..7`), modular `outfit`/`head` swaps, 3D `weapon` toggle, and
-  built-in + retargeted glTF/GLB mocap clips (only the 10 visible parts draw; inactive slots are culled).
-- `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8 [--mocap file.glb]`: bakes
-  bone-local directional view-bank animations with dynamic 3D Z-order (and optional `--outfit-bank`,
-  `--head-bank`, `--weapon`, `--mocap`) directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
+- `puppet-studio orbit build <char> [--outfit name=dir] [--head name=dir] [--weapon png] [--mocap name=file.glb[:clip[:r|l]]] [--tex-size 384] [--interp]`:
+  compiles one runtime Catchlight `build/orbit.clm` (or `build/orbit_interp.clm` with `--interp`) with
+  live bone-local view switching, dynamic 3D `ZOrder`, `facing` (`0..7`), modular `outfit`/`head` swaps,
+  3D `weapon` toggle, and built-in + retargeted glTF/GLB mocap clips. Adding `puppet-studio orbit interp <char>`
+  + `--interp` computes 5°-step bidirectional optical flow across all 73 H3 frames and emits fold-free
+  `6×6` Catchlight `Deform` mesh warps + alpha-compensated cross-fade across compact 12-keyframe part rings
+  (~46% less VRAM than 24-angle discrete, eliminating angle-swap pops on slow turns and 300+ px combat figures).
+- `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8 [--interp] [--mocap file.glb]`: bakes
+  bone-local directional view-bank animations (or 2.5D optical-flow warped animations with `--interp`)
+  with dynamic 3D Z-order directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
 - `puppet-studio orbit vdtm-proxy <char> --comfy HOST:PORT` + `puppet-studio orbit vdtm-bake <char> --clip ... --facing all8 [--pitch 35] [--weapon <png>] [--mocap <file.glb>]`:
   generates a fast ~16–20 s `Hunyuan3D-2mv` 3D proxy from the orbit's front + back cutouts, aligns it
   to the calibrated 8-view cutouts, computes topological Laplacian heat-diffusion skin weights onto a
