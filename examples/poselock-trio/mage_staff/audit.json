@@ -2,12 +2,55 @@
   "spec": "puppet-audit/1",
   "character": "Pose A: Swapped Mage + Staff",
   "id": "mage_staff",
-  "status": "ok",
-  "timings_s": {
-    "total": 1.297,
-    "compile": 0.008,
-    "inspect": 0.147,
-    "bake": 0.437
+  "status": "warn",
+  "measurement": null,
+  "checks": {
+    "contact": {
+      "upperarm_r": {
+        "px": 82,
+        "ratio": 0.55
+      },
+      "upperarm_l": {
+        "px": 103,
+        "ratio": 0.72
+      },
+      "forearm_r": {
+        "px": 0,
+        "ratio": 0.0
+      },
+      "forearm_l": {
+        "px": 27,
+        "ratio": 0.26
+      }
+    },
+    "bleed": {
+      "upperarm_r": {
+        "px": 32,
+        "share": 0.003
+      },
+      "upperarm_l": {
+        "px": 0,
+        "share": 0.0
+      },
+      "forearm_r": {
+        "px": 0,
+        "share": 0.0
+      },
+      "forearm_l": {
+        "px": 104,
+        "share": 0.01
+      }
+    },
+    "grip": {
+      "source": "guessed",
+      "point": [
+        614.6,
+        481.7
+      ],
+      "painted": 0.91,
+      "reach": 0.18,
+      "handle_solid": 1.0
+    }
   },
   "assertions": {
     "passed": [
@@ -19,7 +62,9 @@
       "PS06_DETERMINISTIC_EMIT"
     ],
     "failed": [],
-    "warnings": []
+    "warnings": [
+      "PS07_GRIP_UNMEASURED: the weapon pivots at a guess along the forearm; run `puppet-studio measure <char>` to place it in the painted fist"
+    ]
   },
   "orphan_islands": [],
   "folds": [],
@@ -32,11 +77,11 @@
     "attack",
     "recoil"
   ],
-  "clm_sha256": "bf2e0620e18c3df6e50788e58cd3fff5752c0874d551064b377633f20623ebb6",
+  "clm_sha256": "97aa7ac23234409531b97cfa3b070251bc05a55734f36d7baea64d74c7c09e64",
   "bake": {
     "folds": 0,
     "frames": 48,
-    "out_dir": "/home/agent/dev/puppet-studio/examples/poselock-trio/mage_staff/baked/combat_reel",
+    "out_dir": "baked/combat_reel",
     "outside": [],
     "pages": 2
   }

@@ -2,12 +2,55 @@
   "spec": "puppet-audit/1",
   "character": "Pose B: Goblin + Battleaxe",
   "id": "goblin_axe",
-  "status": "ok",
-  "timings_s": {
-    "total": 1.239,
-    "compile": 0.007,
-    "inspect": 0.172,
-    "bake": 0.382
+  "status": "warn",
+  "measurement": null,
+  "checks": {
+    "contact": {
+      "upperarm_r": {
+        "px": 88,
+        "ratio": 0.77
+      },
+      "upperarm_l": {
+        "px": 114,
+        "ratio": 0.93
+      },
+      "forearm_r": {
+        "px": 0,
+        "ratio": 0.0
+      },
+      "forearm_l": {
+        "px": 0,
+        "ratio": 0.0
+      }
+    },
+    "bleed": {
+      "upperarm_r": {
+        "px": 374,
+        "share": 0.039
+      },
+      "upperarm_l": {
+        "px": 227,
+        "share": 0.021
+      },
+      "forearm_r": {
+        "px": 0,
+        "share": 0.0
+      },
+      "forearm_l": {
+        "px": 328,
+        "share": 0.028
+      }
+    },
+    "grip": {
+      "source": "guessed",
+      "point": [
+        638.0,
+        600.5
+      ],
+      "painted": 1.0,
+      "reach": 0.18,
+      "handle_solid": 0.8
+    }
   },
   "assertions": {
     "passed": [
@@ -19,7 +62,9 @@
       "PS06_DETERMINISTIC_EMIT"
     ],
     "failed": [],
-    "warnings": []
+    "warnings": [
+      "PS07_GRIP_UNMEASURED: the weapon pivots at a guess along the forearm; run `puppet-studio measure <char>` to place it in the painted fist"
+    ]
   },
   "orphan_islands": [],
   "folds": [],
@@ -32,11 +77,11 @@
     "attack",
     "recoil"
   ],
-  "clm_sha256": "dd8d118efeeb0dd82eec927116b89f4a7f0520c027ee05732046941f0c50a977",
+  "clm_sha256": "7153032cf2643c543a55c9b96db72e9ab42c222983735be39b5cf91f13edaea1",
   "bake": {
     "folds": 0,
     "frames": 48,
-    "out_dir": "/home/agent/dev/puppet-studio/examples/poselock-trio/goblin_axe/baked/combat_reel",
+    "out_dir": "baked/combat_reel",
     "outside": [],
     "pages": 1
   }

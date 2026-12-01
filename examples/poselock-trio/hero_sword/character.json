@@ -19,10 +19,24 @@
     "file": "assets/weapon_sword.png",
     "grip_x": 0.5,
     "grip_y": 0.78,
-    "scale": 0.95,
-    "rest_rot": -0.48
+    "scale": 0.96,
+    "rest_rot": -0.48,
+    "offset_x": 0.0,
+    "offset_y": 0.0
   },
   "head_override": null,
-  "pivot_overrides": {},
-  "z_order": {}
+  "pivot_overrides": {
+    "r_elbow": [
+      195.0,
+      364.0
+    ],
+    "l_elbow": [
+      485.0,
+      382.0
+    ]
+  },
+  "z_order": {
+    "forearm_l": 3.5,
+    "weapon_l": 3.0
+  }
 }

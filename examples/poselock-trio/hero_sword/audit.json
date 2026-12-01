@@ -2,12 +2,55 @@
   "spec": "puppet-audit/1",
   "character": "Pose A: Hero + Broadsword",
   "id": "hero_sword",
-  "status": "ok",
-  "timings_s": {
-    "total": 1.031,
-    "compile": 0.007,
-    "inspect": 0.11,
-    "bake": 0.236
+  "status": "warn",
+  "measurement": null,
+  "checks": {
+    "contact": {
+      "upperarm_r": {
+        "px": 120,
+        "ratio": 0.81
+      },
+      "upperarm_l": {
+        "px": 101,
+        "ratio": 0.71
+      },
+      "forearm_r": {
+        "px": 0,
+        "ratio": 0.0
+      },
+      "forearm_l": {
+        "px": 25,
+        "ratio": 0.24
+      }
+    },
+    "bleed": {
+      "upperarm_r": {
+        "px": 37,
+        "share": 0.002
+      },
+      "upperarm_l": {
+        "px": 0,
+        "share": 0.0
+      },
+      "forearm_r": {
+        "px": 0,
+        "share": 0.0
+      },
+      "forearm_l": {
+        "px": 100,
+        "share": 0.009
+      }
+    },
+    "grip": {
+      "source": "guessed",
+      "point": [
+        614.6,
+        481.7
+      ],
+      "painted": 0.91,
+      "reach": 0.18,
+      "handle_solid": 1.0
+    }
   },
   "assertions": {
     "passed": [
@@ -19,7 +62,9 @@
       "PS06_DETERMINISTIC_EMIT"
     ],
     "failed": [],
-    "warnings": []
+    "warnings": [
+      "PS07_GRIP_UNMEASURED: the weapon pivots at a guess along the forearm; run `puppet-studio measure <char>` to place it in the painted fist"
+    ]
   },
   "orphan_islands": [],
   "folds": [],
@@ -32,11 +77,11 @@
     "attack",
     "recoil"
   ],
-  "clm_sha256": "25e20bf7d49f802b039f71bbe539ef6192daf9fffd859ce3a2a724b52c974c48",
+  "clm_sha256": "a26ead4331b002dc7dfd77b94f4fa5c1560aba08d9f84d83e1269159a66b55c0",
   "bake": {
     "folds": 0,
     "frames": 48,
-    "out_dir": "/home/agent/dev/puppet-studio/examples/poselock-trio/hero_sword/baked/combat_reel",
+    "out_dir": "baked/combat_reel",
     "outside": [],
     "pages": 2
   }
