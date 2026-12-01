@@ -236,6 +236,29 @@ def main(argv: list[str] | None = None) -> int:
     o_ward.add_argument("--depth-strength", type=float, default=0.5)
     o_ward.add_argument("--skip-run", action="store_true", help="Only rebuild the bank from already-generated orbit frames")
 
+    o_vp = osub.add_parser("vdtm-proxy", help="Generate a fast ~16-20s Hunyuan3D-2mv proxy mesh from the orbit's front + back cutouts")
+    o_vp.add_argument("char_dir", type=Path)
+    o_vp.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Hunyuan3D-2mv nodes")
+    o_vp.add_argument("--seed", type=int, default=42)
+    o_vp.add_argument("--steps", type=int, default=20)
+    o_vp.add_argument("--resolution", type=int, default=256)
+    o_vp.add_argument("--tris", type=int, default=16000, help="Target triangle count after Blender decimation (0 keeps raw mesh)")
+
+    o_vb = osub.add_parser("vdtm-bake", help="Bake seamless 3D-skinned Bone-Local VDTM sprite sheets from the fast proxy + unbaked H3 orbit paintings")
+    o_vb.add_argument("char_dir", type=Path)
+    o_vb.add_argument("--proxy", type=Path, default=None, help="Explicit .glb proxy mesh (defaults to <char>/orbit/vdtm/proxy.glb)")
+    o_vb.add_argument("--clip", default="walk", help="Built-in clip (walk, idle, attack, recoil, turn360) or output clip name with --mocap")
+    o_vb.add_argument("--facing", default="all8", help="all8, or one of s, sw, w, nw, n, ne, e, se")
+    o_vb.add_argument("--height", type=int, default=160, help="Target frame height in pixels")
+    o_vb.add_argument("--pitch", type=float, default=None, help="Override camera pitch in degrees (e.g. 35 for tactical overhead; defaults to orbit pitch)")
+    o_vb.add_argument("--frames", type=int, default=None)
+    o_vb.add_argument("--fps", type=int, default=None)
+    o_vb.add_argument("--weapon", type=Path, default=None, help="Standalone weapon PNG composited with exact 3D Z-buffer occlusion")
+    o_vb.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon (default: l)")
+    o_vb.add_argument("--mocap", type=Path, default=None, help="Humanoid glTF/GLB mocap file to retarget onto the 12-bone DQS rig")
+    o_vb.add_argument("--mocap-clip", default=None, help="Animation clip name inside --mocap (defaults to first animation)")
+    o_vb.add_argument("--out-dir", type=Path, default=None)
+
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -580,6 +603,37 @@ def main(argv: list[str] | None = None) -> int:
                     mocap_clip=args.mocap_clip,
                     out_dir=args.out_dir,
                     preview_mp4=args.preview_mp4,
+                )
+            elif args.orbit_cmd == "vdtm-proxy":
+                from . import orbit_vdtm
+
+                if not args.comfy:
+                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+                rep = orbit_vdtm.generate_proxy_mesh(
+                    args.char_dir,
+                    args.comfy,
+                    seed=args.seed,
+                    steps=args.steps,
+                    resolution=args.resolution,
+                    target_tris=args.tris,
+                )
+            elif args.orbit_cmd == "vdtm-bake":
+                from . import orbit_vdtm
+
+                rep = orbit_vdtm.bake_vdtm_sheet(
+                    args.char_dir,
+                    proxy_glb=args.proxy,
+                    clip=args.clip,
+                    facing=args.facing,
+                    height=args.height,
+                    pitch_deg=args.pitch,
+                    frames_count=args.frames,
+                    fps=args.fps,
+                    weapon_path=args.weapon,
+                    weapon_hand=args.weapon_hand,
+                    mocap_path=args.mocap,
+                    mocap_clip=args.mocap_clip,
+                    out_dir=args.out_dir,
                 )
             else:
                 rep = orbit.run_wardrobe_orbit(

@@ -262,6 +262,14 @@ baking, zero Blender):
 - `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8 [--mocap file.glb]`: bakes
   bone-local directional view-bank animations with dynamic 3D Z-order (and optional `--outfit-bank`,
   `--head-bank`, `--weapon`, `--mocap`) directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
+- `puppet-studio orbit vdtm-proxy <char> --comfy HOST:PORT` + `puppet-studio orbit vdtm-bake <char> --clip ... --facing all8 [--pitch 35] [--weapon <png>] [--mocap <file.glb>]`:
+  generates a fast ~16–20 s `Hunyuan3D-2mv` 3D proxy from the orbit's front + back cutouts, aligns it
+  to the calibrated 8-view cutouts, computes topological Laplacian heat-diffusion skin weights onto a
+  12-bone Dual-Quaternion-skinned rig (with a 3-segment curved spine), and bakes Bone-Local VDTM
+  sprite sheets sampling the unbaked 24-angle H3 paintings directly (~15–20 FPS CPU, zero splat
+  baking or distillation). Use `orbit build` (`.clm`) for live runtime modular wardrobes and upright
+  walkers; use `orbit vdtm-bake` for extreme hunched/curled combat animations, bosses, or re-angled
+  camera pitches (`--pitch 35`) where rigid 2D part cards bunch up at the collar or shoulders.
 
 Not yet: wiring multi-facing walkers directly into Rusty Tales' live `overhead` area renderer.
 

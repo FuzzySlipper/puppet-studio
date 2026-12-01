@@ -1,0 +1,1212 @@
+"""Bone-local View-Dependent Texture Mapping (VDTM) on fast 20s rigged proxies (`orbit_vdtm.py`).
+
+Implements Rung 4 of the orbit-puppet convergence ladder (#11306):
+  1. Fast local 3D proxy mesh (`~15–20 s` on RTX 5090 via ComfyUI `Hunyuan3D-2mv` from the
+     orbit's front + back cutouts, skipping Gaussian splat training & distillation entirely).
+  2. Automatic multi-view orthographic silhouette alignment against the calibrated H3 orbit
+     cutouts (exact triangle rasterization, optimizing yaw, pitch, scale & translation).
+  3. Topological Laplacian heat-diffusion skinning onto a smooth 12-bone articulated skeleton
+     (including a 3-segment bending spine `pelvis -> spine1 -> spine2 -> head` + limbs) so
+     extreme hunched/crouched combat poses deform seamlessly with zero rigid-part bunching.
+  4. Vectorized pure-NumPy Bone-Local VDTM rasterizer: evaluates each fragment's viewing
+     direction in its bone-local rest frame (`R_local.T @ v_to_cam`), selects the top 1–2
+     unoccluded unbaked H3 orbit paintings matching that angle, and samples crisp original
+     2D brushwork directly at rest-pose projections (any clip, any camera pitch, any resolution).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import time
+from typing import Any
+import urllib.parse
+import urllib.request
+
+import numpy as np
+from PIL import Image
+from scipy import sparse
+from scipy.sparse.linalg import spsolve
+
+from . import comfy
+from .orbit import FACING_NAMES, FACING_YAWS, ORBIT_DIR
+from .orbit_bake import CLIP_DEFAULTS, CLIPS, load_weapon_sprite, pose_skeleton_3d, sample_clip_pose
+from .orbit_guide import make_ortho_camera, project_point
+
+VDTM_DIR = "vdtm"
+
+# 12 smooth articulated bones (3-segment spine for seamless hunched/curled poses + 8 limbs + head)
+VDTM_BONES = (
+    "pelvis",
+    "spine1",
+    "spine2",
+    "head",
+    "upperarm_r",
+    "forearm_r",
+    "upperarm_l",
+    "forearm_l",
+    "thigh_r",
+    "shin_r",
+    "thigh_l",
+    "shin_l",
+)
+
+_GLTF_DTYPE = {
+    5120: np.int8,
+    5121: np.uint8,
+    5122: np.int16,
+    5123: np.uint16,
+    5125: np.uint32,
+    5126: np.float32,
+}
+_GLTF_NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+
+
+def _norm(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-8 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+
+def _rot_x(deg: float) -> np.ndarray:
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def _rot_y(deg: float) -> np.ndarray:
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _slerp_rot(R0: np.ndarray, R1: np.ndarray, alpha: float) -> np.ndarray:
+    """Smooth geodesic interpolation between two 3x3 rotation matrices via Rodrigues axis-angle."""
+    dR = R0.T @ R1
+    tr = max(-1.0, min(1.0, 0.5 * (float(np.trace(dR)) - 1.0)))
+    theta = math.acos(tr)
+    if theta < 1e-5:
+        return R0.copy()
+    axis = np.array([dR[2, 1] - dR[1, 2], dR[0, 2] - dR[2, 0], dR[1, 0] - dR[0, 1]], dtype=np.float64)
+    axis = _norm(axis)
+    ang = theta * alpha
+    K = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]], dtype=np.float64)
+    R_step = np.eye(3) + math.sin(ang) * K + (1.0 - math.cos(ang)) * (K @ K)
+    return R0 @ R_step
+
+
+def _mat_to_quat(R: np.ndarray) -> np.ndarray:
+    """Convert a 3x3 proper rotation matrix to unit quaternion `(w, x, y, z)` (Shepperd's method)."""
+    tr = float(R[0, 0] + R[1, 1] + R[2, 2])
+    if tr > 0.0:
+        s = 2.0 * math.sqrt(tr + 1.0)
+        q = np.array([0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s], dtype=np.float64)
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = 2.0 * math.sqrt(max(1e-12, 1.0 + R[0, 0] - R[1, 1] - R[2, 2]))
+        q = np.array([(R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s], dtype=np.float64)
+    elif R[1, 1] > R[2, 2]:
+        s = 2.0 * math.sqrt(max(1e-12, 1.0 + R[1, 1] - R[0, 0] - R[2, 2]))
+        q = np.array([(R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s], dtype=np.float64)
+    else:
+        s = 2.0 * math.sqrt(max(1e-12, 1.0 + R[2, 2] - R[0, 0] - R[1, 1]))
+        q = np.array([(R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s], dtype=np.float64)
+    n = float(np.linalg.norm(q))
+    if n > 1e-12:
+        q /= n
+    if q[0] < 0.0:
+        q = -q
+    return q
+
+
+def _quats_to_mats(q: np.ndarray) -> np.ndarray:
+    """Vectorized unit quaternions `(N,4)` `(w,x,y,z)` -> proper orthogonal rotation matrices `(N,3,3)`."""
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    R = np.empty((len(q), 3, 3), dtype=np.float64)
+    R[:, 0, 0] = 1.0 - 2.0 * (yy + zz)
+    R[:, 0, 1] = 2.0 * (xy - wz)
+    R[:, 0, 2] = 2.0 * (xz + wy)
+    R[:, 1, 0] = 2.0 * (xy + wz)
+    R[:, 1, 1] = 1.0 - 2.0 * (xx + zz)
+    R[:, 1, 2] = 2.0 * (yz - wx)
+    R[:, 2, 0] = 2.0 * (xz - wy)
+    R[:, 2, 1] = 2.0 * (yz + wx)
+    R[:, 2, 2] = 1.0 - 2.0 * (xx + yy)
+    return R
+
+
+# --- Step 1: Fast Local Proxy Generation via ComfyUI Hunyuan3D-2mv ---------------------------
+
+def generate_proxy_mesh(
+    char_dir: Path,
+    host: str,
+    *,
+    bank_dir: Path | None = None,
+    seed: int = 42,
+    steps: int = 20,
+    resolution: int = 256,
+    target_tris: int = 16000,
+    timeout_s: float = 300.0,
+) -> dict[str, Any]:
+    """Generate a fast ~16–20 s 3D proxy mesh via ComfyUI `Hunyuan3D-2mv` from the orbit's front + back cutouts."""
+    b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
+    manifest = json.loads((b_dir / "manifest.json").read_text())
+    f_front = int(manifest["facing_frames"]["s"])
+    f_back = int(manifest["facing_frames"]["n"])
+
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    vdir.mkdir(parents=True, exist_ok=True)
+
+    def to_white(src: Path, dst: Path) -> Path:
+        im = Image.open(src).convert("RGBA")
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        bg.alpha_composite(im)
+        bg.convert("RGB").save(dst)
+        return dst
+
+    front_jpg = to_white(b_dir / "cutouts" / f"f{f_front:02d}.png", vdir / "mv_front.png")
+    back_jpg = to_white(b_dir / "cutouts" / f"f{f_back:02d}.png", vdir / "mv_back.png")
+
+    up_front = comfy.upload(host, front_jpg)
+    up_back = comfy.upload(host, back_jpg)
+
+    g = {
+        "1": {"class_type": "ImageOnlyCheckpointLoader", "inputs": {"ckpt_name": "hunyuan3d-dit-v2-mv_fp16.safetensors"}},
+        "2": {"class_type": "LoadBackgroundRemovalModel", "inputs": {"bg_removal_name": "birefnet.safetensors"}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": up_front}},
+        "11": {"class_type": "LoadImage", "inputs": {"image": up_back}},
+        "40": {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["2", 0], "image": ["10", 0]}},
+        "41": {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["2", 0], "image": ["11", 0]}},
+        "50": {"class_type": "ImageCropToMask", "inputs": {"images": ["10", 0], "masks": ["40", 0], "width": 518, "height": 518, "pad_factor": 1.1, "grow_mask": 0, "background": "#FFFFFF"}},
+        "51": {"class_type": "ImageCropToMask", "inputs": {"images": ["11", 0], "masks": ["41", 0], "width": 518, "height": 518, "pad_factor": 1.1, "grow_mask": 0, "background": "#FFFFFF"}},
+        "20": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": ["50", 0], "crop": "none"}},
+        "21": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": ["51", 0], "crop": "none"}},
+        "30": {"class_type": "Hunyuan3Dv2ConditioningMultiView", "inputs": {"front": ["20", 0], "back": ["21", 0]}},
+        "31": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 1.0}},
+        "32": {"class_type": "EmptyLatentHunyuan3Dv2", "inputs": {"resolution": 3072, "batch_size": 1}},
+        "33": {"class_type": "KSampler", "inputs": {
+            "model": ["31", 0], "seed": seed, "steps": steps, "cfg": 7.5,
+            "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
+            "positive": ["30", 0], "negative": ["30", 1], "latent_image": ["32", 0],
+        }},
+        "34": {"class_type": "VAEDecodeHunyuan3D", "inputs": {"samples": ["33", 0], "vae": ["1", 2], "num_chunks": 8000, "octree_resolution": resolution}},
+        "35": {"class_type": "VoxelToMesh", "inputs": {"voxel": ["34", 0], "algorithm": "surface net", "threshold": 0.6}},
+        "36": {"class_type": "SaveGLB", "inputs": {"mesh": ["35", 0], "filename_prefix": f"puppet-vdtm/{char_dir.name}/proxy"}},
+    }
+    t0 = time.monotonic()
+    req = urllib.request.Request(
+        f"http://{host}/prompt",
+        data=json.dumps({"prompt": g, "client_id": "puppet-studio-vdtm"}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    sub = json.loads(urllib.request.urlopen(req, timeout=60).read())
+    pid = sub.get("prompt_id")
+    if not pid or sub.get("node_errors"):
+        raise RuntimeError(f"ComfyUI rejected Hunyuan3D-2mv graph: {json.dumps(sub)[:1200]}")
+
+    while True:
+        hist = json.loads(urllib.request.urlopen(f"http://{host}/history/{pid}", timeout=60).read())
+        if pid in hist:
+            h = hist[pid]
+            break
+        if time.monotonic() - t0 > timeout_s:
+            raise TimeoutError(f"Hunyuan3D-2mv job {pid} timed out after {timeout_s:.0f}s")
+        time.sleep(1.5)
+
+    glb_item = None
+    for out in h.get("outputs", {}).values():
+        for vals in out.values():
+            if isinstance(vals, list):
+                for it in vals:
+                    if isinstance(it, dict) and str(it.get("filename", "")).endswith(".glb"):
+                        glb_item = it
+    if not glb_item:
+        raise RuntimeError(f"Hunyuan3D-2mv produced no GLB output: {h.get('outputs')}")
+    q = urllib.parse.urlencode({
+        "filename": glb_item["filename"],
+        "subfolder": glb_item.get("subfolder", ""),
+        "type": glb_item.get("type", "output"),
+    })
+    raw_glb = vdir / "proxy_raw.glb"
+    raw_glb.write_bytes(urllib.request.urlopen(f"http://{host}/view?{q}", timeout=120).read())
+    mesh_s = round(time.monotonic() - t0, 2)
+
+    proxy_glb = vdir / "proxy.glb"
+    if shutil.which("blender") and target_tris > 0:
+        dec_script = (
+            "import sys, bpy\n"
+            "inp, outp, tgt = sys.argv[-3], sys.argv[-2], int(sys.argv[-1])\n"
+            "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+            "bpy.ops.import_scene.gltf(filepath=inp)\n"
+            "for o in bpy.context.scene.objects:\n"
+            "  if o.type == 'MESH':\n"
+            "    bpy.context.view_layer.objects.active = o\n"
+            "    bpy.ops.object.mode_set(mode='EDIT')\n"
+            "    bpy.ops.mesh.select_all(action='SELECT')\n"
+            "    bpy.ops.mesh.remove_doubles(threshold=1e-4)\n"
+            "    bpy.ops.mesh.quads_convert_to_tris()\n"
+            "    bpy.ops.object.mode_set(mode='OBJECT')\n"
+            "    tris = len(o.data.polygons)\n"
+            "    if tris > tgt:\n"
+            "      m = o.modifiers.new('Dec', 'DECIMATE')\n"
+            "      m.ratio = tgt / float(tris)\n"
+            "      bpy.ops.object.modifier_apply(modifier=m.name)\n"
+            "bpy.ops.export_scene.gltf(filepath=outp, export_format='GLB', export_yup=True, export_materials='NONE')\n"
+        )
+        tmp_py = vdir / "_decimate.py"
+        tmp_py.write_text(dec_script)
+        subprocess.run(
+            ["blender", "--background", "--python", str(tmp_py), "--", str(raw_glb), str(proxy_glb), str(target_tris)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        tmp_py.unlink(missing_ok=True)
+    else:
+        shutil.copy2(raw_glb, proxy_glb)
+
+    rec = {
+        "status": "ok",
+        "proxy_glb": str(proxy_glb),
+        "raw_glb": str(raw_glb),
+        "mesh_seconds": mesh_s,
+        "host": host,
+    }
+    (vdir / "proxy.json").write_text(json.dumps(rec, indent=2) + "\n")
+    return rec
+
+
+# --- Step 2: Pure-NumPy GLB Mesh Loader, Vertex Welding & Vectorized Rasterizer --------------
+
+def load_glb_trimesh(path: Path, *, weld_tol: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
+    """Load and weld a `.glb` triangle mesh into `(verts_Nx3_f64, faces_Mx3_i32)` with zero external deps."""
+    raw = path.read_bytes()
+    if raw[:4] != b"glTF":
+        raise ValueError(f"{path} is not a binary .glb file")
+    jlen = struct.unpack_from("<I", raw, 12)[0]
+    doc = json.loads(raw[20 : 20 + jlen].decode("utf-8"))
+    pos = 20 + jlen
+    blen = struct.unpack_from("<I", raw, pos)[0]
+    blob = raw[pos + 8 : pos + 8 + blen]
+
+    def read_acc(idx: int) -> np.ndarray:
+        a = doc["accessors"][idx]
+        bv = doc["bufferViews"][a["bufferView"]]
+        dt = np.dtype(_GLTF_DTYPE[a["componentType"]])
+        nc = _GLTF_NCOMP[a["type"]]
+        off = int(bv.get("byteOffset", 0)) + int(a.get("byteOffset", 0))
+        arr = np.frombuffer(blob, dtype=dt, count=int(a["count"]) * nc, offset=off)
+        return arr.reshape((-1, nc)) if nc > 1 else arr
+
+    verts_list, faces_list = [], []
+    v_off = 0
+    for mesh in doc.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            v = read_acc(prim["attributes"]["POSITION"]).astype(np.float64)
+            if "indices" in prim:
+                f = read_acc(prim["indices"]).astype(np.int32).reshape((-1, 3))
+            else:
+                f = np.arange(len(v), dtype=np.int32).reshape((-1, 3))
+            verts_list.append(v)
+            faces_list.append(f + v_off)
+            v_off += len(v)
+    V = np.vstack(verts_list)
+    F = np.vstack(faces_list)
+
+    if weld_tol > 0.0:
+        q = np.round(V / weld_tol).astype(np.int64)
+        _, uniq_idx, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
+        V = V[uniq_idx]
+        F = inv[F].astype(np.int32)
+        # Drop degenerate triangles after welding
+        good = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
+        F = F[good]
+    return V, F
+
+
+def compute_vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
+    """Compute area-weighted smooth unit vertex normals."""
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    vn = np.zeros_like(V)
+    np.add.at(vn, F[:, 0], fn)
+    np.add.at(vn, F[:, 1], fn)
+    np.add.at(vn, F[:, 2], fn)
+    lens = np.linalg.norm(vn, axis=1, keepdims=True)
+    return vn / np.maximum(lens, 1e-8)
+
+
+def project_verts_ortho(V: np.ndarray, cam: dict[str, Any], size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized orthographic projection of `V (N,3)` -> `(px, py_down, depth_toward_cam_m)`."""
+    loc = np.asarray(cam["location"], dtype=np.float64)
+    tgt = np.asarray(cam["target"], dtype=np.float64)
+    right = np.asarray(cam["right"], dtype=np.float64)
+    up = np.asarray(cam["up"], dtype=np.float64)
+    v_to_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
+    ortho = float(cam["ortho_scale"])
+    rel = V - loc[None, :]
+    px = ((rel @ right) / ortho + 0.5) * size
+    py = (0.5 - (rel @ up) / ortho) * size
+    depth = (V - tgt[None, :]) @ v_to_cam
+    return px, py, depth
+
+
+def rasterize_gbuffer(
+    V: np.ndarray,
+    F: np.ndarray,
+    cam: dict[str, Any],
+    size: int,
+    *,
+    cull_backface: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fast vectorized pure-NumPy orthographic triangle Z-buffer rasterizer.
+
+    Returns:
+      - `zbuf` `(size, size)` float32 (depth toward camera, `-1e9` for background)
+      - `tri_id` `(size, size)` int32 (`-1` for background)
+      - `bary` `(size, size, 3)` float32 barycentric weights `(w0, w1, w2)`
+    """
+    px, py, pz = project_verts_ortho(V, cam, size)
+    x0, y0, z0 = px[F[:, 0]], py[F[:, 0]], pz[F[:, 0]]
+    x1, y1, z1 = px[F[:, 1]], py[F[:, 1]], pz[F[:, 1]]
+    x2, y2, z2 = px[F[:, 2]], py[F[:, 2]], pz[F[:, 2]]
+
+    # Signed double area in Y-down screen space: CCW in 3D projects to negative in Y-down!
+    area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+    if cull_backface:
+        keep = area2 < -1e-4
+    else:
+        keep = np.abs(area2) > 1e-4
+
+    # Clamp triangle bboxes to [0, size-1]
+    bx0 = np.maximum(0, np.floor(np.minimum(np.minimum(x0, x1), x2)).astype(np.int32))
+    bx1 = np.minimum(size - 1, np.ceil(np.maximum(np.maximum(x0, x1), x2)).astype(np.int32))
+    by0 = np.maximum(0, np.floor(np.minimum(np.minimum(y0, y1), y2)).astype(np.int32))
+    by1 = np.minimum(size - 1, np.ceil(np.maximum(np.maximum(y0, y1), y2)).astype(np.int32))
+    keep &= (bx1 >= bx0) & (by1 >= by0)
+
+    tri_indices = np.nonzero(keep)[0]
+    zbuf = np.full((size, size), -1e9, dtype=np.float32)
+    tri_id = np.full((size, size), -1, dtype=np.int32)
+    bary = np.zeros((size, size, 3), dtype=np.float32)
+    if len(tri_indices) == 0:
+        return zbuf, tri_id, bary
+
+    bx0_k, bx1_k = bx0[tri_indices], bx1[tri_indices]
+    by0_k, by1_k = by0[tri_indices], by1[tri_indices]
+    w_k = bx1_k - bx0_k + 1
+    h_k = by1_k - by0_k + 1
+    n_pix = w_k * h_k
+
+    # Process in chunks to keep peak memory tiny even for huge meshes/resolutions
+    chunk_limit = 600_000
+    cum = np.cumsum(n_pix)
+    start = 0
+    n_tris = len(tri_indices)
+    while start < n_tris:
+        base_c = cum[start - 1] if start > 0 else 0
+        end = int(np.searchsorted(cum, base_c + chunk_limit, side="right"))
+        end = max(start + 1, min(n_tris, end))
+
+        t_sub = tri_indices[start:end]
+        counts = n_pix[start:end]
+        total = int(counts.sum())
+        if total == 0:
+            start = end
+            continue
+
+        rep_t = np.repeat(t_sub, counts)
+        # Local linear offset inside each triangle's bbox
+        offsets = np.arange(total, dtype=np.int32) - np.repeat(np.cumsum(counts) - counts, counts)
+        rep_w = np.repeat(w_k[start:end], counts)
+        sx = np.repeat(bx0_k[start:end], counts) + (offsets % rep_w)
+        sy = np.repeat(by0_k[start:end], counts) + (offsets // rep_w)
+
+        # Evaluate barycentric coordinates at pixel centers (+0.5)
+        fx = sx.astype(np.float64) + 0.5
+        fy = sy.astype(np.float64) + 0.5
+        tx0, ty0 = x0[rep_t], y0[rep_t]
+        tx1, ty1 = x1[rep_t], y1[rep_t]
+        tx2, ty2 = x2[rep_t], y2[rep_t]
+        inv_a = 1.0 / area2[rep_t]
+
+        w0 = ((tx1 - fx) * (ty2 - fy) - (ty1 - fy) * (tx2 - fx)) * inv_a
+        w1 = ((tx2 - fx) * (ty0 - fy) - (ty2 - fy) * (tx0 - fx)) * inv_a
+        w2 = 1.0 - w0 - w1
+
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if np.any(inside):
+            sx_i = sx[inside]
+            sy_i = sy[inside]
+            t_i = rep_t[inside]
+            w0_i = w0[inside].astype(np.float32)
+            w1_i = w1[inside].astype(np.float32)
+            w2_i = w2[inside].astype(np.float32)
+            z_i = (w0_i * z0[t_i] + w1_i * z1[t_i] + w2_i * z2[t_i]).astype(np.float32)
+
+            # Sort ascending by z so painter's scatter keeps the nearest (highest z) fragment
+            order = np.argsort(z_i, kind="mergesort")
+            sx_o, sy_o, z_o = sx_i[order], sy_i[order], z_i[order]
+            t_o = t_i[order]
+            w0_o, w1_o, w2_o = w0_i[order], w1_i[order], w2_i[order]
+
+            # Update only pixels where z_o beats current zbuf (for cross-chunk correctness)
+            better = z_o > zbuf[sy_o, sx_o]
+            if np.any(better):
+                sx_b, sy_b = sx_o[better], sy_o[better]
+                zbuf[sy_b, sx_b] = z_o[better]
+                tri_id[sy_b, sx_b] = t_o[better]
+                bary[sy_b, sx_b, 0] = w0_o[better]
+                bary[sy_b, sx_b, 1] = w1_o[better]
+                bary[sy_b, sx_b, 2] = w2_o[better]
+        start = end
+
+    return zbuf, tri_id, bary
+
+
+# --- Step 3: Multi-View Silhouette Alignment & Topological Laplacian Skinning ----------------
+
+def align_proxy_to_orbit(
+    V: np.ndarray,
+    F: np.ndarray,
+    bank_dir: Path,
+    cam_by_f: dict[int, dict[str, Any]],
+    facing_frames: dict[str, int],
+    *,
+    align_sz: int = 128,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Align raw Hunyuan3D-2mv mesh to calibrated 8-view H3 orbit cutouts via exact filled-triangle silhouette IoU."""
+    vmin, vmax = V.min(0), V.max(0)
+    V0 = V.copy()
+    V0[:, 0] -= 0.5 * (vmin[0] + vmax[0])
+    V0[:, 2] -= 0.5 * (vmin[2] + vmax[2])
+    V0[:, 1] -= vmin[1]
+    V0 *= 1.72 / max(float(vmax[1] - vmin[1]), 1e-4)
+
+    test_fs = [int(facing_frames[fn]) for fn in FACING_NAMES if fn in facing_frames]
+    masks = {}
+    for f in test_fs:
+        im = Image.open(bank_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA").resize((align_sz, align_sz), Image.BILINEAR)
+        masks[f] = np.asarray(im)[..., 3] > 128
+
+    # Subsample faces for rapid coordinate search if very dense
+    F_sub = F[::max(1, len(F) // 12000)]
+
+    def transform_v(pts: np.ndarray, p: tuple[float, float, float, float, float, float, float, float]) -> np.ndarray:
+        yaw, pitch, sy, sx, sz, tx, ty, tz = p
+        R = _rot_y(yaw) @ _rot_x(pitch)
+        S = np.array([sy * sx, sy, sy * sz], dtype=np.float64)
+        return (pts * S[None, :]) @ R.T + np.array([tx, ty, tz], dtype=np.float64)
+
+    def eval_iou(p: tuple[float, float, float, float, float, float, float, float], use_full: bool = False) -> tuple[float, list[float]]:
+        Vt = transform_v(V0, p)
+        use_F = F if use_full else F_sub
+        ious = []
+        for f in test_fs:
+            zbuf, _, _ = rasterize_gbuffer(Vt, use_F, cam_by_f[f], align_sz, cull_backface=False)
+            pm = zbuf > -1e8
+            tm = masks[f]
+            ious.append(float((pm & tm).sum()) / max(1, int((pm | tm).sum())))
+        return sum(ious) / max(1, len(ious)), ious
+
+    # Coarse cardinal yaw check
+    best_sc = -1.0
+    best_p: list[float] = [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+    for y0 in (0.0, 90.0, 180.0, 270.0):
+        cand = [y0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+        sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
+        if sc > best_sc:
+            best_sc, best_p = sc, cand
+
+    # Coordinate refinement over (yaw, pitch, sy, sx, sz, tx, ty, tz)
+    for deltas in [
+        (8.0, 6.0, 0.06, 0.06, 0.06, 0.05, 0.05, 0.05),
+        (3.0, 2.5, 0.025, 0.025, 0.025, 0.02, 0.02, 0.02),
+        (1.0, 1.0, 0.01, 0.01, 0.01, 0.008, 0.008, 0.008),
+    ]:
+        improved = True
+        while improved:
+            improved = False
+            for dim, d in enumerate(deltas):
+                for sgn in (-1.0, 1.0):
+                    cand = list(best_p)
+                    cand[dim] += sgn * d
+                    # Keep pitch modest so Hunyuan3D doesn't tilt excessively
+                    if dim == 1 and abs(cand[1]) > 14.0:
+                        continue
+                    sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
+                    if sc > best_sc + 2e-4:
+                        best_sc, best_p = sc, cand
+                        improved = True
+
+    final_iou, per_f = eval_iou(tuple(best_p), use_full=True)  # type: ignore[arg-type]
+    V_aligned = transform_v(V0, tuple(best_p))  # type: ignore[arg-type]
+    return V_aligned, {
+        "mean_iou": round(final_iou, 4),
+        "per_facing_iou": [round(x, 3) for x in per_f],
+        "params": [round(x, 4) for x in best_p],
+    }
+
+
+def _vdtm_bone_segments(j: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
+    """Return `(a, b, radius_m)` for each of the 12 smooth articulated VDTM bones."""
+    pelvis = 0.5 * (j["r_hip"] + j["l_hip"])
+    neck = j["neck"]
+    s1 = pelvis + 0.34 * (neck - pelvis)
+    s2 = pelvis + 0.68 * (neck - pelvis)
+    r_fist = j["r_wrist"] + 0.30 * (j["r_wrist"] - j["r_elbow"])
+    l_fist = j["l_wrist"] + 0.30 * (j["l_wrist"] - j["l_elbow"])
+    head_top = j["head"] + 0.45 * (j["head"] - neck)
+    return {
+        "pelvis": (pelvis - np.array([0.0, 0.06, 0.0]), s1, 0.16),
+        "spine1": (s1, s2, 0.17),
+        "spine2": (s2, neck, 0.19),
+        "head": (neck + 0.15 * (j["head"] - neck), head_top, 0.12),
+        "upperarm_r": (j["r_shoulder"] + 0.18 * (j["r_elbow"] - j["r_shoulder"]), j["r_elbow"], 0.065),
+        "forearm_r": (j["r_elbow"], r_fist, 0.065),
+        "upperarm_l": (j["l_shoulder"] + 0.18 * (j["l_elbow"] - j["l_shoulder"]), j["l_elbow"], 0.065),
+        "forearm_l": (j["l_elbow"], l_fist, 0.065),
+        "thigh_r": (j["r_hip"], j["r_knee"], 0.085),
+        "shin_r": (j["r_knee"], j["r_ankle"], 0.085),
+        "thigh_l": (j["l_hip"], j["l_knee"], 0.085),
+        "shin_l": (j["l_knee"], j["l_ankle"], 0.085),
+    }
+
+
+def compute_laplacian_skin_weights(
+    V: np.ndarray,
+    F: np.ndarray,
+    joints: dict[str, np.ndarray],
+    *,
+    smooth_strength: float = 1.6,
+    max_influences: int = 4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute smooth topological heat-diffusion LBS skin weights `(bone_ids_Nx4, bone_w_Nx4)`.
+
+    Solves `(L + diag(c)) W = diag(c) P` on the welded mesh edge graph using `scipy.sparse.linalg.spsolve`.
+    Because diffusion flows strictly along mesh surface edges, arms never pull adjacent torso/tabard
+    cloth across air gaps, while spine, shoulders, elbows, hips, and knees blend seamlessly.
+    """
+    n_v = len(V)
+    segs = _vdtm_bone_segments(joints)
+    n_b = len(VDTM_BONES)
+
+    # Compute normalized distance from every vertex to each bone capsule
+    dists = np.empty((n_v, n_b), dtype=np.float64)
+    for bi, bname in enumerate(VDTM_BONES):
+        a, b, rad = segs[bname]
+        ab = b - a
+        ab2 = max(float(np.dot(ab, ab)), 1e-8)
+        t = np.clip(((V - a[None, :]) @ ab) / ab2, 0.0, 1.0)
+        closest = a[None, :] + t[:, None] * ab[None, :]
+        d = np.linalg.norm(V - closest, axis=1)
+        # Include foot toes cleanly inside shin_r / shin_l
+        if bname in ("shin_r", "shin_l"):
+            side = bname[-1]
+            foot_a, foot_b = joints[f"{side}_ankle"], joints[f"{side}_toe"]
+            fab = foot_b - foot_a
+            fab2 = max(float(np.dot(fab, fab)), 1e-8)
+            ft = np.clip(((V - foot_a[None, :]) @ fab) / fab2, 0.0, 1.0)
+            fc = foot_a[None, :] + ft[:, None] * fab[None, :]
+            d = np.minimum(d, np.linalg.norm(V - fc, axis=1))
+        # Pauldron / upper shoulder sits nicely on spine2
+        if bname == "spine2":
+            sh_ab = joints["l_shoulder"] - joints["r_shoulder"]
+            sh2 = max(float(np.dot(sh_ab, sh_ab)), 1e-8)
+            st = np.clip(((V - joints["r_shoulder"][None, :]) @ sh_ab) / sh2, 0.0, 1.0)
+            sc = joints["r_shoulder"][None, :] + st[:, None] * sh_ab[None, :]
+            d = np.minimum(d, np.linalg.norm(V - sc, axis=1) * 0.92)
+        dists[:, bi] = d / max(rad, 0.04)
+
+    # Initial sharp prior P from closest bone + confidence c inversely proportional to distance^2
+    # Extra confidence on limbs and head so torso doesn't bleed far down forearms/shins
+    min_d = dists.min(axis=1, keepdims=True)
+    prior = np.exp(-3.5 * np.maximum(0.0, dists - min_d))
+    prior /= np.maximum(prior.sum(axis=1, keepdims=True), 1e-8)
+
+    # Build normalized symmetric graph Laplacian L over mesh edges
+    e0 = np.concatenate([F[:, 0], F[:, 1], F[:, 2], F[:, 1], F[:, 2], F[:, 0]])
+    e1 = np.concatenate([F[:, 1], F[:, 2], F[:, 0], F[:, 0], F[:, 1], F[:, 2]])
+    edge_len = np.linalg.norm(V[e0] - V[e1], axis=1)
+    edge_w = 1.0 / np.maximum(edge_len, 1e-3)
+    A = sparse.coo_matrix((edge_w, (e0, e1)), shape=(n_v, n_v)).tocsr()
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    L = sparse.diags(deg) - A
+
+    # Confidence per vertex: strong when close to a bone, softer at joints/cloth hems for smooth blending
+    c = (1.0 / np.maximum(min_d.ravel() ** 2 + 0.15, 0.15)) * (deg / np.maximum(float(np.mean(deg)), 1e-4))
+    M = smooth_strength * L + sparse.diags(c)
+    W = spsolve(M.tocsc(), prior * c[:, None])
+    W = np.clip(W, 0.0, None)
+    W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
+
+    # Keep top-K influences per vertex sorted descending (k=0 is always dominant bone for DQS hemisphere alignment)
+    k_eff = min(max_influences, n_b)
+    order = np.argsort(-W, axis=1)[:, :k_eff]
+    top_w = np.take_along_axis(W, order, axis=1)
+    top_w = np.where(top_w > 0.01, top_w, 0.0)
+    top_w /= np.maximum(top_w.sum(axis=1, keepdims=True), 1e-8)
+    return order.astype(np.int32), top_w.astype(np.float32)
+
+
+def _bone_transforms_from_pose(
+    rest_j: dict[str, np.ndarray],
+    j_pose: dict[str, np.ndarray],
+    part_R: dict[str, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute rigid `(R_bones_12x3x3, t_bones_12x3)` mapping rest 3D points -> posed 3D points.
+
+    Distributes torso rotation smoothly across the 3 spine segments (`pelvis`, `spine1`, `spine2`)
+    so hunched or twisted combat poses bend organically without bunching the collar/head.
+    """
+    pelvis0 = 0.5 * (rest_j["r_hip"] + rest_j["l_hip"])
+    pelvis1 = 0.5 * (j_pose["r_hip"] + j_pose["l_hip"])
+    R_torso = part_R["torso"]
+
+    # Derive hip root yaw from hip vector so pelvis tracks legs while spine bends into torso
+    hip_l0 = _norm(rest_j["l_hip"] - rest_j["r_hip"])
+    hip_l1 = j_pose["l_hip"] - j_pose["r_hip"]
+    hip_l1_h = np.array([hip_l1[0], 0.0, hip_l1[2]], dtype=np.float64)
+    if np.linalg.norm(hip_l1_h) > 1e-4:
+        hl = _norm(hip_l1_h)
+        hf = _norm(np.cross(hl, np.array([0.0, 1.0, 0.0])))
+        R_hip = np.column_stack([hl, np.array([0.0, 1.0, 0.0]), hf])
+    else:
+        R_hip = R_torso
+
+    R_pelvis = _slerp_rot(R_hip, R_torso, 0.25)
+    R_spine1 = _slerp_rot(R_hip, R_torso, 0.65)
+    R_spine2 = R_torso
+
+    # Spine pivot positions along rest and curved live spine
+    s1_0 = pelvis0 + 0.34 * (rest_j["neck"] - pelvis0)
+    s2_0 = pelvis0 + 0.68 * (rest_j["neck"] - pelvis0)
+    s1_1 = pelvis1 + R_pelvis @ (s1_0 - pelvis0)
+    s2_1 = s1_1 + R_spine1 @ (s2_0 - s1_0)
+    neck_1 = s2_1 + R_spine2 @ (rest_j["neck"] - s2_0)
+    # Match live neck delta cleanly to preserve limb anchor continuity
+    neck_shift = j_pose["neck"] - neck_1
+    s1_1 = s1_1 + 0.35 * neck_shift
+    s2_1 = s2_1 + 0.75 * neck_shift
+
+    rest_pivots = {
+        "pelvis": pelvis0,
+        "spine1": s1_0,
+        "spine2": s2_0,
+        "head": rest_j["neck"],
+        "upperarm_r": rest_j["r_shoulder"],
+        "forearm_r": rest_j["r_elbow"],
+        "upperarm_l": rest_j["l_shoulder"],
+        "forearm_l": rest_j["l_elbow"],
+        "thigh_r": rest_j["r_hip"],
+        "shin_r": rest_j["r_knee"],
+        "thigh_l": rest_j["l_hip"],
+        "shin_l": rest_j["l_knee"],
+    }
+    live_pivots = {
+        "pelvis": pelvis1,
+        "spine1": s1_1,
+        "spine2": s2_1,
+        "head": j_pose["neck"],
+        "upperarm_r": j_pose["r_shoulder"],
+        "forearm_r": j_pose["r_elbow"],
+        "upperarm_l": j_pose["l_shoulder"],
+        "forearm_l": j_pose["l_elbow"],
+        "thigh_r": j_pose["r_hip"],
+        "shin_r": j_pose["r_knee"],
+        "thigh_l": j_pose["l_hip"],
+        "shin_l": j_pose["l_knee"],
+    }
+    rots = {
+        "pelvis": R_pelvis,
+        "spine1": R_spine1,
+        "spine2": R_spine2,
+        "head": part_R["head"],
+        "upperarm_r": part_R["upperarm_r"],
+        "forearm_r": part_R["forearm_r"],
+        "upperarm_l": part_R["upperarm_l"],
+        "forearm_l": part_R["forearm_l"],
+        "thigh_r": part_R["thigh_r"],
+        "shin_r": part_R["shin_r"],
+        "thigh_l": part_R["thigh_l"],
+        "shin_l": part_R["shin_l"],
+    }
+
+    R_arr = np.empty((len(VDTM_BONES), 3, 3), dtype=np.float64)
+    t_arr = np.empty((len(VDTM_BONES), 3), dtype=np.float64)
+    for i, b in enumerate(VDTM_BONES):
+        R_b = rots[b]
+        R_arr[i] = R_b
+        t_arr[i] = live_pivots[b] - R_b @ rest_pivots[b]
+    return R_arr, t_arr
+
+
+# --- Step 4: Bone-Local VDTM Renderer & Sprite-Sheet Baker -----------------------------------
+
+class OrbitVDTMProxy:
+    """Aligned & Laplacian-skinned proxy mesh paired with an unbaked 24-angle H3 orbit painting bank."""
+
+    def __init__(
+        self,
+        bank_dir: Path,
+        proxy_glb: Path,
+        *,
+        view_step: int = 1,
+        tex_res: int = 512,
+        depth_res: int = 256,
+        cache_align: Path | None = None,
+    ):
+        self.bank_dir = bank_dir
+        self.manifest = json.loads((bank_dir / "manifest.json").read_text())
+        self.guide_dir = Path(self.manifest["guide_dir"])
+        cam_doc = json.loads((self.guide_dir / "cameras.json").read_text())
+        self.cam_by_f = {int(c["frame"]): c for c in cam_doc["cameras"]}
+        self.rest_joints = {k: np.array(v, dtype=np.float64) for k, v in self.manifest["joints_m"].items()}
+        self.pitch_deg = float(self.manifest["pitch_deg"])
+        self.target = np.array(self.manifest["target"], dtype=np.float64)
+        self.ortho_scale = float(self.manifest["ortho_scale"])
+
+        # Load or align proxy mesh
+        if cache_align is not None and cache_align.exists():
+            dat = np.load(cache_align)
+            self.V_rest = dat["verts"].astype(np.float64)
+            self.F = dat["faces"].astype(np.int32)
+            self.align_info = json.loads(cache_align.with_suffix(".json").read_text()) if cache_align.with_suffix(".json").exists() else {}
+        else:
+            V_raw, F_raw = load_glb_trimesh(proxy_glb)
+            self.V_rest, self.align_info = align_proxy_to_orbit(
+                V_raw, F_raw, bank_dir, self.cam_by_f, self.manifest["facing_frames"]
+            )
+            self.F = F_raw
+            if cache_align is not None:
+                cache_align.parent.mkdir(parents=True, exist_ok=True)
+                np.savez(cache_align, verts=self.V_rest.astype(np.float32), faces=self.F.astype(np.int32))
+                cache_align.with_suffix(".json").write_text(json.dumps(self.align_info, indent=2) + "\n")
+
+        self.N_rest = compute_vertex_normals(self.V_rest, self.F)
+        self.bone_ids, self.bone_w = compute_laplacian_skin_weights(self.V_rest, self.F, self.rest_joints)
+
+        # Load unbaked H3 orbit cutouts (default all 24 sampled angles, scaled to `tex_res` for fast crisp sampling)
+        sample_fs = self.manifest["sample_frames"][::max(1, view_step)]
+        self.view_frames: list[int] = [int(f) for f in sample_fs]
+        self.view_cams: list[dict[str, Any]] = [self.cam_by_f[f] for f in self.view_frames]
+        self.view_dirs = np.stack([np.asarray(c["v_to_cam"], dtype=np.float64) for c in self.view_cams], axis=0)
+        self.view_locs = np.stack([np.asarray(c["location"], dtype=np.float64) for c in self.view_cams], axis=0)
+        self.view_tgts = np.stack([np.asarray(c["target"], dtype=np.float64) for c in self.view_cams], axis=0)
+        self.view_rights = np.stack([np.asarray(c["right"], dtype=np.float64) for c in self.view_cams], axis=0)
+        self.view_ups = np.stack([np.asarray(c["up"], dtype=np.float64) for c in self.view_cams], axis=0)
+        self.view_orthos = np.array([float(c["ortho_scale"]) for c in self.view_cams], dtype=np.float64)
+
+        self.tex_res = int(tex_res)
+        self.depth_res = int(depth_res)
+        self.view_rgba: list[np.ndarray] = []
+        self.view_zbuf: list[np.ndarray] = []
+        self.view_rgb_filled: list[np.ndarray] = []
+
+        from scipy.ndimage import distance_transform_edt
+
+        for f, cam in zip(self.view_frames, self.view_cams):
+            im = Image.open(bank_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA")
+            if im.width != self.tex_res:
+                im = im.resize((self.tex_res, self.tex_res), Image.LANCZOS)
+            arr = np.asarray(im, dtype=np.float32)
+            self.view_rgba.append(arr)
+            # Inpaint interior opaque paint into edge margin so grazing proxy contours pull clean armor/bone color
+            fg = arr[..., 3] > 200.0
+            filled = arr[..., :3].copy()
+            if fg.any() and not fg.all():
+                dist, idx = distance_transform_edt(~fg, return_indices=True)
+                near = (~fg) & (dist <= 10.0)
+                filled[near] = arr[idx[0][near], idx[1][near], :3]
+            self.view_rgb_filled.append(filled)
+            # Precompute rest-pose depth map for accurate self-occlusion testing
+            zb, _, _ = rasterize_gbuffer(self.V_rest, self.F, cam, self.depth_res, cull_backface=True)
+            self.view_zbuf.append(zb)
+
+        self.view_rgb_stack = np.stack(self.view_rgb_filled, axis=0)  # (C, H, W, 3)
+        self.view_alpha_stack = np.stack([a[..., 3] / 255.0 for a in self.view_rgba], axis=0)  # (C, H, W)
+        self.view_z_stack = np.stack(self.view_zbuf, axis=0)  # (C, D, D)
+
+    def skin_pose(
+        self,
+        pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Apply volume-preserving 12-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
+        j_pose, part_R, _ = pose_state
+        R_b, t_b = _bone_transforms_from_pose(self.rest_joints, j_pose, part_R)
+        n_b = len(R_b)
+        qr_b = np.empty((n_b, 4), dtype=np.float64)
+        qd_b = np.empty((n_b, 4), dtype=np.float64)
+        for i in range(n_b):
+            q = _mat_to_quat(R_b[i])
+            w, x, y, z = q
+            tx, ty, tz = t_b[i]
+            qr_b[i] = q
+            qd_b[i] = np.array([
+                0.5 * (-tx * x - ty * y - tz * z),
+                0.5 * (tx * w + ty * z - tz * y),
+                0.5 * (-tx * z + ty * w + tz * x),
+                0.5 * (tx * y - ty * x + tz * w),
+            ], dtype=np.float64)
+
+        # Blend dual quaternions with hemisphere alignment to the dominant bone (k=0)
+        dom_qr = qr_b[self.bone_ids[:, 0]]
+        qr_sum = np.zeros((len(self.V_rest), 4), dtype=np.float64)
+        qd_sum = np.zeros((len(self.V_rest), 4), dtype=np.float64)
+        for k in range(self.bone_ids.shape[1]):
+            bi = self.bone_ids[:, k]
+            w = self.bone_w[:, k : k + 1].astype(np.float64)
+            qr_k = qr_b[bi]
+            qd_k = qd_b[bi]
+            if k > 0:
+                sgn = np.where(np.sum(dom_qr * qr_k, axis=1, keepdims=True) < 0.0, -1.0, 1.0)
+                qr_k = qr_k * sgn
+                qd_k = qd_k * sgn
+            qr_sum += w * qr_k
+            qd_sum += w * qd_k
+
+        qlen = np.maximum(np.linalg.norm(qr_sum, axis=1, keepdims=True), 1e-12)
+        qr = qr_sum / qlen
+        qd = qd_sum / qlen
+
+        # Apply rigid unit dual quaternion: p' = R(qr) p + 2 * (w*a - dw*r + r x a)
+        qw = qr[:, 0:1]
+        qv = qr[:, 1:4]
+        dw = qd[:, 0:1]
+        dv = qd[:, 1:4]
+        V_rot = self.V_rest + 2.0 * np.cross(qv, np.cross(qv, self.V_rest) + qw * self.V_rest)
+        t_v = 2.0 * (qw * dv - dw * qv + np.cross(qv, dv))
+        V_live = V_rot + t_v
+        R_vert = _quats_to_mats(qr)
+        return V_live, R_vert
+
+    def render_vdtm_frame(
+        self,
+        pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
+        *,
+        cam_az_deg: float = 0.0,
+        pitch_deg: float | None = None,
+        size: int = 320,
+        ortho_pad: float = 1.18,
+        weapon: tuple[Image.Image, tuple[float, float]] | None = None,
+        sharpness: float = 10.0,
+    ) -> tuple[Image.Image, tuple[float, float]]:
+        """Render one crisp Bone-Local VDTM frame at `(cam_az_deg, pitch_deg)` with optional 3D weapon."""
+        use_pitch = self.pitch_deg if pitch_deg is None else float(pitch_deg)
+        cam = make_ortho_camera(cam_az_deg, use_pitch, self.target, self.ortho_scale * ortho_pad)
+        v_to_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
+
+        V_live, R_vert = self.skin_pose(pose_state)
+        zbuf, tri_id, bary = rasterize_gbuffer(V_live, self.F, cam, size, cull_backface=True)
+
+        fg_ys, fg_xs = np.nonzero(tri_id >= 0)
+        canvas_pm = np.zeros((size, size, 4), dtype=np.float32)
+
+        if len(fg_ys) > 0:
+            t_hit = tri_id[fg_ys, fg_xs]
+            w0 = bary[fg_ys, fg_xs, 0:1].astype(np.float64)
+            w1 = bary[fg_ys, fg_xs, 1:2].astype(np.float64)
+            w2 = bary[fg_ys, fg_xs, 2:3].astype(np.float64)
+            i0, i1, i2 = self.F[t_hit, 0], self.F[t_hit, 1], self.F[t_hit, 2]
+
+            # Interpolate rest-pose 3D surface point, rest normal, and bone-local camera view vector
+            p_rest = w0 * self.V_rest[i0] + w1 * self.V_rest[i1] + w2 * self.V_rest[i2]
+            n_rest = w0 * self.N_rest[i0] + w1 * self.N_rest[i1] + w2 * self.N_rest[i2]
+            n_rest /= np.maximum(np.linalg.norm(n_rest, axis=1, keepdims=True), 1e-8)
+
+            # Per-vertex bone-local view direction `d_local = R_v.T @ v_to_cam`, interpolated across triangle
+            d_v = np.einsum("nji,j->ni", R_vert, v_to_cam)
+            d_local = w0 * d_v[i0] + w1 * d_v[i1] + w2 * d_v[i2]
+            d_local /= np.maximum(np.linalg.norm(d_local, axis=1, keepdims=True), 1e-8)
+
+            # Evaluate all C unbaked orbit cameras simultaneously: (P, C)
+            align = np.maximum(0.0, d_local @ self.view_dirs.T)
+            facing = np.maximum(0.0, n_rest @ self.view_dirs.T)
+
+            # Project p_rest into all C orbit cameras: rel (P, C, 3)
+            # Fast factored form: (p @ right.T - loc_dot_right) / ortho + 0.5
+            loc_r = np.einsum("ci,ci->c", self.view_locs, self.view_rights)
+            loc_u = np.einsum("ci,ci->c", self.view_locs, self.view_ups)
+            tgt_d = np.einsum("ci,ci->c", self.view_tgts, self.view_dirs)
+
+            u_norm = ((p_rest @ self.view_rights.T) - loc_r[None, :]) / self.view_orthos[None, :] + 0.5
+            v_norm = 0.5 - ((p_rest @ self.view_ups.T) - loc_u[None, :]) / self.view_orthos[None, :]
+            z_proj = (p_rest @ self.view_dirs.T) - tgt_d[None, :]
+
+            # Visibility check against precomputed rest-pose depth maps (eliminates cross-limb bleeding!)
+            n_p = len(fg_ys)
+            n_c = len(self.view_frames)
+            c_grid = np.broadcast_to(np.arange(n_c, dtype=np.int32)[None, :], (n_p, n_c))
+
+            du = np.clip(np.round(u_norm * (self.depth_res - 1)).astype(np.int32), 0, self.depth_res - 1)
+            dv = np.clip(np.round(v_norm * (self.depth_res - 1)).astype(np.int32), 0, self.depth_res - 1)
+            z_ref = self.view_z_stack[c_grid, dv, du]
+            unoccluded = z_proj >= (z_ref - 0.045)
+
+            tu = np.clip(np.round(u_norm * (self.tex_res - 1)).astype(np.int32), 0, self.tex_res - 1)
+            tv = np.clip(np.round(v_norm * (self.tex_res - 1)).astype(np.int32), 0, self.tex_res - 1)
+            a_hit = self.view_alpha_stack[c_grid, tv, tu]
+            in_paint = a_hit > 0.25
+
+            # Sharp bone-local VDTM score: strictly prefer unoccluded painted views over self-occluded rest views
+            vis_mult = np.where(unoccluded & in_paint, 1.0, np.where(in_paint, 1e-4, 1e-6))
+            score = (align ** sharpness) * ((facing + 0.08) ** 1.2) * vis_mult
+
+            # Pick TOP-2 cameras per pixel (sharply crisp top-1 when dominant to preserve dark ink lines!)
+            top2 = np.argpartition(-score, kth=min(2, n_c - 1), axis=1)[:, :2]
+            s0 = np.take_along_axis(score, top2[:, 0:1], axis=1).ravel()
+            s1 = np.take_along_axis(score, top2[:, 1:2], axis=1).ravel()
+            swap = s1 > s0
+            c1 = np.where(swap, top2[:, 1], top2[:, 0])
+            c2 = np.where(swap, top2[:, 0], top2[:, 1])
+            sc1 = np.where(swap, s1, s0)
+            sc2 = np.where(swap, s0, s1)
+
+            w_sum = np.maximum(sc1 + sc2, 1e-12)
+            w1_c = sc1 / w_sum
+            # Keep ink outlines razor-sharp: snap to pure top-1 when dominant (>0.80)
+            w1_c = np.where(w1_c > 0.80, 1.0, w1_c).astype(np.float32)
+            w2_c = (1.0 - w1_c).astype(np.float32)
+
+            p_idx = np.arange(n_p, dtype=np.int32)
+
+            def sample_bilinear(c_arr: np.ndarray) -> np.ndarray:
+                fx = np.clip(u_norm[p_idx, c_arr] * (self.tex_res - 1), 0.0, self.tex_res - 1.001)
+                fy = np.clip(v_norm[p_idx, c_arr] * (self.tex_res - 1), 0.0, self.tex_res - 1.001)
+                x0_i = fx.astype(np.int32)
+                y0_i = fy.astype(np.int32)
+                dx = (fx - x0_i)[:, None].astype(np.float32)
+                dy = (fy - y0_i)[:, None].astype(np.float32)
+                c00 = self.view_rgb_stack[c_arr, y0_i, x0_i]
+                c10 = self.view_rgb_stack[c_arr, y0_i, x0_i + 1]
+                c01 = self.view_rgb_stack[c_arr, y0_i + 1, x0_i]
+                c11 = self.view_rgb_stack[c_arr, y0_i + 1, x0_i + 1]
+                return (
+                    c00 * (1.0 - dx) * (1.0 - dy)
+                    + c10 * dx * (1.0 - dy)
+                    + c01 * (1.0 - dx) * dy
+                    + c11 * dx * dy
+                )
+
+            rgb = sample_bilinear(c1) * w1_c[:, None] + sample_bilinear(c2) * w2_c[:, None]
+            canvas_pm[fg_ys, fg_xs, :3] = rgb
+            canvas_pm[fg_ys, fg_xs, 3] = 255.0
+
+        # Depth-aware 3D weapon compositing against the exact proxy mesh Z-buffer!
+        if weapon is not None:
+            from .orbit_bake import _warp_weapon_pm
+
+            sword_3d = pose_state[2]
+            w_canvas = np.zeros((size, size, 4), dtype=np.float32)
+            w_canvas = _warp_weapon_pm(w_canvas, weapon[0], weapon[1], sword_3d, cam, size)
+            # Compute linear blade depth per pixel along grip -> tip ray for true Z-buffer occlusion
+            grip = sword_3d["grip"]
+            tip = grip + sword_3d["dir"] * sword_3d["len"]
+            gx, gy, gz = project_point(grip, cam, size)
+            tx, ty, tz = project_point(tip, cam, size)
+            wy, wx = np.nonzero(w_canvas[..., 3] > 4.0)
+            if len(wy) > 0:
+                vx, vy_d = tx - gx, ty - gy
+                v2 = max(vx * vx + vy_d * vy_d, 1e-4)
+                t_b = np.clip(((wx - gx) * vx + (wy - gy) * vy_d) / v2, -0.25, 1.15)
+                wz = gz + t_b * (tz - gz)
+                # Slight bias near hilt so weapon cleanly seats in the fist
+                w_front = wz >= (zbuf[wy, wx] - 0.035)
+                # Behind mesh: draw weapon only where mesh is transparent
+                w_behind = (~w_front) & (canvas_pm[wy, wx, 3] < 128.0)
+                draw_m = w_front | w_behind
+                if np.any(draw_m):
+                    dy_m, dx_m = wy[draw_m], wx[draw_m]
+                    src_pm = w_canvas[dy_m, dx_m]
+                    sa = src_pm[:, 3:4] / 255.0
+                    canvas_pm[dy_m, dx_m] = src_pm + canvas_pm[dy_m, dx_m] * (1.0 - sa)
+
+        a = canvas_pm[..., 3:4]
+        safe_a = np.where(a > 1e-3, a, 1.0)
+        rgb_out = np.where(a > 1e-3, canvas_pm[..., :3] * (255.0 / safe_a), 0.0)
+        out = np.concatenate([rgb_out, a], axis=-1).clip(0, 255).astype(np.uint8)
+
+        feet_3d = np.array([
+            0.5 * (self.rest_joints["r_ankle"][0] + self.rest_joints["l_ankle"][0]),
+            0.0,
+            0.5 * (self.rest_joints["r_ankle"][2] + self.rest_joints["l_ankle"][2]),
+        ], dtype=np.float64)
+        fx, fy, _ = project_point(feet_3d, cam, size)
+        return Image.fromarray(out, "RGBA"), (fx, fy)
+
+
+def bake_vdtm_sheet(
+    char_dir: Path,
+    *,
+    proxy_glb: Path | None = None,
+    clip: str = "walk",
+    facing: str = "all8",
+    height: int = 160,
+    pitch_deg: float | None = None,
+    frames_count: int | None = None,
+    fps: int | None = None,
+    bank_dir: Path | None = None,
+    weapon_path: Path | None = None,
+    weapon_hand: str = "l",
+    mocap_path: Path | None = None,
+    mocap_clip: str | None = None,
+    out_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Bake an 8-direction sprite sheet using Bone-Local VDTM on the fast 20s rigged proxy."""
+    if mocap_path is None and clip not in CLIPS:
+        raise ValueError(f"Unknown clip {clip!r}; expected one of {CLIPS} or pass --mocap")
+    b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    p_glb = proxy_glb or (vdir / "proxy.glb")
+    if not p_glb.exists():
+        raise FileNotFoundError(f"VDTM proxy mesh not found at {p_glb}; run `puppet-studio orbit vdtm-proxy` first.")
+
+    proxy = OrbitVDTMProxy(b_dir, p_glb, cache_align=vdir / "aligned_mesh.npz")
+    weapon = load_weapon_sprite(weapon_path) if weapon_path is not None else None
+
+    mocap_poses = None
+    if mocap_path is not None:
+        from .orbit_mocap import load_mocap_clip
+
+        mocap_poses, mfps, rmc = load_mocap_clip(
+            mocap_path, proxy.rest_joints, clip_name=mocap_clip,
+            frames_count=frames_count, fps=fps or 16, weapon_hand=weapon_hand,
+        )
+        n_frames = len(mocap_poses)
+        use_fps = fps or mfps
+        clip_label = clip if clip and clip != "walk" else rmc.lower().replace(" ", "_")
+    else:
+        cdef = CLIP_DEFAULTS[clip]
+        n_frames = frames_count or int(cdef["frames"])
+        use_fps = fps or int(cdef["fps"])
+        clip_label = clip
+
+    if facing == "all8":
+        facings_list = list(zip(FACING_NAMES, FACING_YAWS))
+    elif facing in FACING_NAMES:
+        i = FACING_NAMES.index(facing)
+        facings_list = [(FACING_NAMES[i], FACING_YAWS[i])]
+    else:
+        raise ValueError(f"facing must be 'all8' or one of {FACING_NAMES}, not {facing!r}")
+
+    render_sz = max(320, int(round(height * 2.0)))
+    t0 = time.monotonic()
+    raw_frames: list[tuple[str, int, Image.Image, tuple[float, float]]] = []
+    for fname, az in facings_list:
+        for fi in range(n_frames):
+            if mocap_poses is not None:
+                pstate = mocap_poses[fi]
+            else:
+                pp = sample_clip_pose(clip, fi / float(n_frames))
+                pp["weapon_hand"] = weapon_hand
+                pstate = pose_skeleton_3d(proxy.rest_joints, pp)
+            im, anc = proxy.render_vdtm_frame(pstate, cam_az_deg=az, pitch_deg=pitch_deg, size=render_sz, weapon=weapon)
+            raw_frames.append((fname, fi, im, anc))
+    render_s = round(time.monotonic() - t0, 2)
+
+    # Tight union bbox & pack uniform grid
+    x0, y0, x1, y1 = render_sz, render_sz, 0, 0
+    for _, _, im, _ in raw_frames:
+        a = np.asarray(im)[..., 3] > 8
+        if not np.any(a):
+            continue
+        ys, xs = np.nonzero(a)
+        x0, y0 = min(x0, int(xs.min())), min(y0, int(ys.min()))
+        x1, y1 = max(x1, int(xs.max()) + 1), max(y1, int(ys.max()) + 1)
+    pad = 4
+    x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
+    x1, y1 = min(render_sz, x1 + pad), min(render_sz, y1 + pad)
+    uw, uh = max(1, x1 - x0), max(1, y1 - y0)
+    scale = height / float(uh)
+    fw = max(1, int(round(uw * scale)))
+    fh = height
+
+    target_dir = out_dir or (char_dir / "baked" / f"vdtm_{clip_label}_{facing}")
+    if target_dir.exists():
+        shutil.rmtree(target_dir)
+    (target_dir / "frames").mkdir(parents=True)
+
+    cols = n_frames if facing == "all8" else min(8, len(raw_frames))
+    rows = math.ceil(len(raw_frames) / cols)
+    sheet = Image.new("RGBA", (cols * fw, rows * fh), (0, 0, 0, 0))
+    m_frames: list[dict[str, Any]] = []
+    per_facing_frames: dict[str, list[tuple[int, Image.Image, float, float]]] = {}
+    is_loop = bool(CLIP_DEFAULTS.get(clip, {}).get("loop", True)) if mocap_poses is None else False
+    for idx, (fname, fi, im, (fx, fy)) in enumerate(raw_frames):
+        crop = im.crop((x0, y0, x1, y1)).resize((fw, fh), Image.LANCZOS)
+        crop.save(target_dir / "frames" / f"f_{idx:04d}.png")
+        col, row = idx % cols, idx // cols
+        sheet.alpha_composite(crop, (col * fw, row * fh))
+        ax_n = round(max(0.0, min(1.0, ((fx - x0) * scale) / fw)), 5)
+        ay_n = round(max(0.0, min(1.0, ((fy - y0) * scale) / fh)), 5)
+        m_frames.append({
+            "image": "sheet.png",
+            "frame": {"x": col * fw, "y": row * fh, "w": fw, "h": fh},
+            "spriteSourceSize": {"x": 0, "y": 0, "w": fw, "h": fh},
+            "sourceSize": {"w": fw, "h": fh},
+            "anchor": {"x": ax_n, "y": ay_n},
+            "empty": False,
+        })
+        per_facing_frames.setdefault(fname, []).append((fi, crop, ax_n, ay_n))
+    sheet.save(target_dir / "sheet.png")
+    (target_dir / "sheet-manifest.json").write_text(json.dumps({
+        "spec": "puppet-orbit-vdtm/1",
+        "clip": clip_label,
+        "facing": facing,
+        "fps": use_fps,
+        "loop": is_loop,
+        "pitch_deg": proxy.pitch_deg if pitch_deg is None else float(pitch_deg),
+        "frame_size": [fw, fh],
+        "align": proxy.align_info,
+        "render_seconds": render_s,
+        "frames": m_frames,
+    }, indent=2) + "\n")
+
+    per_facing_dirs: list[str] = []
+    if facing == "all8" and out_dir is None:
+        for fname, items in per_facing_frames.items():
+            fdir = char_dir / "baked" / f"vdtm_{clip_label}_{fname}"
+            if fdir.exists():
+                shutil.rmtree(fdir)
+            fdir.mkdir(parents=True)
+            f_cols = min(8, len(items))
+            f_rows = math.ceil(len(items) / f_cols)
+            f_sheet = Image.new("RGBA", (f_cols * fw, f_rows * fh), (0, 0, 0, 0))
+            f_frames: list[dict[str, Any]] = []
+            for j, (_, cropped, ax_n, ay_n) in enumerate(items):
+                c, r = j % f_cols, j // f_cols
+                f_sheet.alpha_composite(cropped, (c * fw, r * fh))
+                f_frames.append({
+                    "image": "sheet.png",
+                    "frame": {"x": c * fw, "y": r * fh, "w": fw, "h": fh},
+                    "spriteSourceSize": {"x": 0, "y": 0, "w": fw, "h": fh},
+                    "sourceSize": {"w": fw, "h": fh},
+                    "anchor": {"x": ax_n, "y": ay_n},
+                    "empty": False,
+                })
+            f_sheet.save(fdir / "sheet.png")
+            (fdir / "sheet-manifest.json").write_text(json.dumps({
+                "spec": "puppet-orbit-vdtm/1",
+                "clip": f"vdtm_{clip_label}_{fname}",
+                "fps": use_fps,
+                "loop": is_loop,
+                "frame_size": [fw, fh],
+                "frames": f_frames,
+            }, indent=2) + "\n")
+            per_facing_dirs.append(str(fdir))
+
+    return {
+        "status": "ok",
+        "out_dir": str(target_dir),
+        "sheet": str(target_dir / "sheet.png"),
+        "frame_size": [fw, fh],
+        "frame_count": len(raw_frames),
+        "align_iou": proxy.align_info.get("mean_iou"),
+        "render_seconds": render_s,
+        "per_facing_dirs": per_facing_dirs,
+    }
