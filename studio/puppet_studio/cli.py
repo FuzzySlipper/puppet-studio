@@ -163,6 +163,69 @@ def main(argv: list[str] | None = None) -> int:
     w_looks.add_argument("wardrobe_dir", type=Path)
     w_looks.add_argument("--missing", action="store_true", help="Only the looks without a preview")
 
+    p_orbit = sub.add_parser("orbit", help="3D-skeleton-guided H3 orbit -> 8 unmirrored facings & per-part view banks (see `orbit -h`)")
+    osub = p_orbit.add_subparsers(dest="orbit_cmd", required=True)
+    o_guide = osub.add_parser("guide", help="Render native 3D capsule orbit guide (shaded + depth MP4, cameras.json; no Blender)")
+    o_guide.add_argument("char_dir", type=Path)
+    o_guide.add_argument("--template", default=None, help="Template id with a 3D skeleton (defaults to character/generation record)")
+    o_guide.add_argument("--source", type=Path, default=None, help="Front painting PNG (defaults to source.png or picked draft)")
+    o_guide.add_argument("--back", type=Path, default=None, help="Optional back painting PNG")
+    o_guide.add_argument("--subject", default=None, help="Subject description for the default orbit prompt")
+    o_guide.add_argument("--pitch", type=float, default=25.0, help="Camera elevation in degrees (default 25 overhead; 35 tactical; 0 eye-level)")
+    o_guide.add_argument("--path", choices=["level", "rise2"], default="level")
+    o_guide.add_argument("--lighting", choices=["even", "top-soft", "keyfill", "flat"], default="even")
+    o_guide.add_argument("--hands", choices=["fists", "open"], default=None)
+    o_guide.add_argument("--spread", type=float, default=0.0, help="Optional outward arm spread in degrees for extra hip clearance")
+    o_guide.add_argument("--size", type=int, default=1088)
+    o_guide.add_argument("--frames", type=int, default=73)
+    o_guide.add_argument("--prompt", default=None, help="Explicit H3 orbit prompt text")
+
+    o_run = osub.add_parser("run", help="Run H3 REF2VA orbit on ComfyUI from `<char>/orbit/guide/` (or `--guide-from`)")
+    o_run.add_argument("char_dir", type=Path)
+    o_run.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with H3 REF2VA nodes")
+    o_run.add_argument("--guide-from", type=Path, default=None, help="Reuse another character's exact orbit/guide/ (for shared-guide wardrobes)")
+    o_run.add_argument("--source", type=Path, default=None, help="Front reference painting PNG")
+    o_run.add_argument("--back", type=Path, default=None, help="Optional back reference painting PNG")
+    o_run.add_argument("--prompt", default=None)
+    o_run.add_argument("--seed", type=int, default=610113050)
+    o_run.add_argument("--steps", type=int, default=4)
+    o_run.add_argument("--depth-strength", type=float, default=0.5)
+    o_run.add_argument("--lora", default="minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors")
+    o_run.add_argument("--clip", default=None)
+
+    o_bank = osub.add_parser("bank", help="Cut orbit frames into a 24-angle 3D-depth-aware per-part view bank (no GPU)")
+    o_bank.add_argument("char_dir", type=Path)
+    o_bank.add_argument("--guide-from", type=Path, default=None, help="Explicit guide folder if frames were generated from a shared guide")
+    o_bank.add_argument("--step", type=int, default=3, help="Frame sampling stride (3 -> 24 angles every 15 deg)")
+    o_bank.add_argument("--no-tabard", action="store_true", help="Do not reserve center cloth between legs on torso")
+
+    o_build = osub.add_parser("build", help="Compile ONE multi-facing Catchlight .clm (build/orbit.clm) switched by `facing` 0..7")
+    o_build.add_argument("char_dir", type=Path)
+
+    o_bake = osub.add_parser("bake", help="Bake 3D-skeleton view-bank clip (dynamic 3D Z + modular outfits/heads/weapons) to sprite sheet")
+    o_bake.add_argument("char_dir", type=Path)
+    o_bake.add_argument("--clip", choices=["walk", "idle", "attack", "recoil", "turn360"], default="walk")
+    o_bake.add_argument("--facing", default="all8", help="all8, or one of s, sw, w, nw, n, ne, e, se")
+    o_bake.add_argument("--height", type=int, default=160, help="Target frame height in pixels")
+    o_bake.add_argument("--frames", type=int, default=None)
+    o_bake.add_argument("--fps", type=int, default=None)
+    o_bake.add_argument("--outfit-bank", type=Path, default=None, help="Override body/limb parts from a shared-guide outfit orbit bank")
+    o_bake.add_argument("--outfit-parts", default=None, help="Comma-separated parts to take from --outfit-bank")
+    o_bake.add_argument("--head-bank", type=Path, default=None, help="Override head from a shared-guide head orbit bank")
+    o_bake.add_argument("--weapon", type=Path, default=None, help="Standalone weapon PNG attached to left fist in 3D")
+    o_bake.add_argument("--out-dir", type=Path, default=None)
+    o_bake.add_argument("--preview-mp4", type=Path, default=None)
+
+    o_ward = osub.add_parser("wardrobe", help="Run a wardrobe outfit or head through the base character's shared orbit guide and build its bank")
+    o_ward.add_argument("wardrobe_dir", type=Path)
+    o_ward.add_argument("--kind", choices=["outfit", "head"], required=True)
+    o_ward.add_argument("--id", required=True)
+    o_ward.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"))
+    o_ward.add_argument("--seed", type=int, default=610113060)
+    o_ward.add_argument("--steps", type=int, default=4)
+    o_ward.add_argument("--depth-strength", type=float, default=0.5)
+    o_ward.add_argument("--skip-run", action="store_true", help="Only rebuild the bank from already-generated orbit frames")
+
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -407,6 +470,84 @@ def main(argv: list[str] | None = None) -> int:
                 wear = dict(item.split("=", 1) for item in args.wear)
                 rep = wardrobe.bake_wardrobe(args.wardrobe_dir, wear, args.animation, scale=args.scale, save_frames=args.frames)
         except (ValueError, RuntimeError) as err:
+            print(json.dumps({"status": "error", "error": str(err)}, indent=2))
+            return 1
+        print(json.dumps(rep, indent=2))
+        return 0
+    if args.cmd == "orbit":
+        from . import orbit, orbit_bake
+
+        try:
+            if args.orbit_cmd == "guide":
+                rep = orbit.make_guide(
+                    args.char_dir,
+                    template_id=args.template,
+                    front=args.source,
+                    back=args.back,
+                    subject=args.subject,
+                    pitch_deg=args.pitch,
+                    path=args.path,
+                    lighting=args.lighting,
+                    hands=args.hands,
+                    size=args.size,
+                    frames=args.frames,
+                    spread_arms_deg=args.spread,
+                    prompt=args.prompt,
+                )
+            elif args.orbit_cmd == "run":
+                if not args.comfy:
+                    parser.error("orbit run needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+                rep = orbit.run_orbit(
+                    args.char_dir,
+                    args.comfy,
+                    guide_from=args.guide_from,
+                    front=args.source,
+                    back=args.back,
+                    prompt_text=args.prompt,
+                    seed=args.seed,
+                    steps=args.steps,
+                    depth_strength=args.depth_strength,
+                    lora=args.lora or None,
+                    clip_name=args.clip,
+                )
+            elif args.orbit_cmd == "bank":
+                gdir = (args.guide_from / "orbit" / "guide") if (args.guide_from and (args.guide_from / "orbit" / "guide").exists()) else args.guide_from
+                rep = orbit.build_bank(
+                    args.char_dir,
+                    guide_dir=gdir,
+                    step=args.step,
+                    tabard_between_legs=not args.no_tabard,
+                )
+            elif args.orbit_cmd == "build":
+                rep = orbit.build_orbit_clm(args.char_dir)
+            elif args.orbit_cmd == "bake":
+                parts_override = tuple(p.strip() for p in args.outfit_parts.split(",") if p.strip()) if args.outfit_parts else orbit_bake.OUTFIT_DEFAULT_PARTS
+                rep = orbit_bake.bake_orbit_sheet(
+                    args.char_dir,
+                    clip=args.clip,
+                    facing=args.facing,
+                    height=args.height,
+                    frames_count=args.frames,
+                    fps=args.fps,
+                    outfit_bank=args.outfit_bank,
+                    outfit_parts=parts_override,
+                    head_bank=args.head_bank,
+                    weapon_path=args.weapon,
+                    out_dir=args.out_dir,
+                    preview_mp4=args.preview_mp4,
+                )
+            else:
+                rep = orbit.run_wardrobe_orbit(
+                    args.wardrobe_dir,
+                    kind=args.kind,
+                    item_id=args.id,
+                    host=args.comfy,
+                    seed=args.seed,
+                    steps=args.steps,
+                    depth_strength=args.depth_strength,
+                    skip_run=args.skip_run,
+                )
+        except (ValueError, RuntimeError, FileNotFoundError) as err:
             print(json.dumps({"status": "error", "error": str(err)}, indent=2))
             return 1
         print(json.dumps(rep, indent=2))

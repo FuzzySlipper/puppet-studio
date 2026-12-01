@@ -240,10 +240,28 @@ so each facing needs its own painting, and those paintings must agree on one des
   swinging forward looks a little longer. The `walk` clip is one 16-frame cycle in place.
 - **Drafts.** The preview shows all five facings walking side by side.
 
-Not yet: one puppet holding all the facings, switched by a facing parameter like a
-wardrobe's outfits; exporting walkers to Rusty Tales and walking them in `overhead`
-areas; and leg parts that cut cloth well from behind (the back views still cut the
-loincloth roughly).
+### Orbit-backed walkers & per-part view banks (`orbit`)
+
+When one turnaround painting drifts across back/side views or when asymmetrical gear (sword and
+shield) must never mirror, `puppet-studio orbit` turns a single approved front painting into 8
+unmirrored facings and a 24-angle per-part 3D view bank in ~2.5 min (zero clay mesh, zero splat
+baking, zero Blender):
+
+- `puppet-studio orbit guide <char> --pitch 25`: renders a native analytic 3D capsule stick-figure
+  guide (`shaded.mp4`, `depth.mp4`, `cameras.json`) directly from the template's 3D skeleton and
+  widths, with compact spherical fists (`--hands fists|open`) and even ambient lighting.
+- `puppet-studio orbit run <char> --comfy HOST:PORT`: runs 73-frame 4-step turbo H3 REF2VA from the
+  guide and approved painting (`--guide-from <base>` reuses the base body's exact guide for
+  pixel-registered modular outfits and heads; `orbit wardrobe` wraps this per wardrobe item).
+- `puppet-studio orbit bank <char>`: cuts a 24-angle 3D-depth-aware part view bank with analytical
+  self-occlusion filtering.
+- `puppet-studio orbit build <char>`: compiles one multi-facing `build/orbit.clm` switched by a
+  `facing` parameter (`0..7`: `s, sw, w, nw, n, ne, e, se`).
+- `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8`: bakes bone-local
+  directional view-bank animations with dynamic 3D Z-order (and optional `--outfit-bank`,
+  `--head-bank`, `--weapon`) directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
+
+Not yet: wiring multi-facing walkers directly into Rusty Tales' live `overhead` area renderer.
 
 ## Portraits
 
