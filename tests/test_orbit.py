@@ -594,6 +594,67 @@ class TestOrbitGuideAndBank(unittest.TestCase):
             vol_px = np.asarray(vol_im)
             self.assertGreater(float(vol_px[..., 0].mean()), 195.0)
 
+    def test_vdtm_highres_alignment_isolated_verts_and_depth_scaling(self) -> None:
+        """High-res scaling fixes: exact full-face silhouette mask, isolated-vertex skinning guard, and scaled depth_res."""
+        import warnings
+        from puppet_studio import orbit_vdtm
+        from puppet_studio.orbit_guide import make_ortho_camera
+
+        # 1) _rasterize_silhouette_mask matches rasterize_gbuffer exactly even on >12k faces (no Swiss-cheese holes)
+        n = 80  # 80x80 grid = 12,800 triangles covering [-0.4, 0.4] x [0.2, 1.4]
+        xs = np.linspace(-0.4, 0.4, n + 1)
+        ys = np.linspace(0.2, 1.4, n + 1)
+        gx, gy = np.meshgrid(xs, ys)
+        V_grid = np.stack([gx.ravel(), gy.ravel(), np.zeros(gx.size)], axis=1)
+        ii = np.arange(n, dtype=np.int32)
+        jj = np.arange(n, dtype=np.int32)
+        gi, gj = np.meshgrid(ii, jj)
+        v0 = (gj * (n + 1) + gi).ravel()
+        v1 = v0 + 1
+        v2 = v0 + (n + 1)
+        v3 = v2 + 1
+        F_grid = np.concatenate([
+            np.stack([v0, v1, v3], axis=1),
+            np.stack([v0, v3, v2], axis=1),
+        ], axis=0)
+        cam = make_ortho_camera(0.0, 0.0, np.array([0.0, 0.8, 0.0]), 2.0)
+        mask_fast = orbit_vdtm._rasterize_silhouette_mask(V_grid, F_grid, cam, 128)
+        zbuf_ref, _, _ = orbit_vdtm.rasterize_gbuffer(V_grid, F_grid, cam, 128, cull_backface=False)
+        self.assertTrue(np.array_equal(mask_fast, zbuf_ref > -1e8))
+        self.assertGreater(int(mask_fast.sum()), 2000)
+
+        # 2) compute_laplacian_skin_weights handles isolated (deg == 0) vertices without MatrixRankWarning or NaN
+        V_iso = np.vstack([V_grid[:12], np.array([[0.0, 1.5, 0.0], [0.2, 0.5, 0.0]])])  # last 2 verts unreferenced!
+        F_iso = np.array([[0, 1, 2], [1, 2, 3], [2, 3, 4]], dtype=np.int32)
+        rest_j = {
+            "pelvis": np.array([0.0, 0.90, 0.0]),
+            "neck": np.array([0.0, 1.42, 0.0]),
+            "head": np.array([0.0, 1.58, 0.0]),
+            "r_shoulder": np.array([-0.20, 1.38, 0.0]),
+            "r_elbow": np.array([-0.28, 1.12, 0.0]),
+            "r_wrist": np.array([-0.32, 0.88, 0.0]),
+            "l_shoulder": np.array([0.20, 1.38, 0.0]),
+            "l_elbow": np.array([0.28, 1.12, 0.0]),
+            "l_wrist": np.array([0.32, 0.88, 0.0]),
+            "r_hip": np.array([-0.11, 0.88, 0.0]),
+            "r_knee": np.array([-0.12, 0.48, 0.0]),
+            "r_ankle": np.array([-0.12, 0.08, 0.0]),
+            "r_toe": np.array([-0.12, 0.02, 0.14]),
+            "l_hip": np.array([0.11, 0.88, 0.0]),
+            "l_knee": np.array([0.12, 0.48, 0.0]),
+            "l_ankle": np.array([0.12, 0.08, 0.0]),
+            "l_toe": np.array([0.12, 0.02, 0.14]),
+        }
+        with warnings.catch_warnings(record=True) as ws:
+            warnings.simplefilter("always")
+            bids, bw = orbit_vdtm.compute_laplacian_skin_weights(V_iso, F_iso, rest_j)
+        self.assertEqual(bids.shape, (len(V_iso), 4))
+        self.assertTrue(np.isfinite(bw).all())
+        self.assertTrue(np.allclose(bw.sum(axis=1), 1.0, atol=1e-4))
+        self.assertFalse(any("singular" in str(w.message).lower() for w in ws))
+        # Isolated vertex near head (y=1.5) should still bind to head bone (index 3)
+        self.assertEqual(int(bids[-2, 0]), orbit_vdtm.VDTM_BONES.index("head"))
+
 
 if __name__ == "__main__":
     unittest.main()

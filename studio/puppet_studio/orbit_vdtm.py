@@ -507,11 +507,11 @@ def rasterize_gbuffer(
     else:
         keep = np.abs(area2) > 1e-4
 
-    # Clamp triangle bboxes to [0, size-1]
-    bx0 = np.maximum(0, np.floor(np.minimum(np.minimum(x0, x1), x2)).astype(np.int32))
-    bx1 = np.minimum(size - 1, np.ceil(np.maximum(np.maximum(x0, x1), x2)).astype(np.int32))
-    by0 = np.maximum(0, np.floor(np.minimum(np.minimum(y0, y1), y2)).astype(np.int32))
-    by1 = np.minimum(size - 1, np.ceil(np.maximum(np.maximum(y0, y1), y2)).astype(np.int32))
+    # Clamp triangle bboxes to exact pixel centers (+0.5) in [0, size-1]
+    bx0 = np.maximum(0, np.ceil(np.minimum(np.minimum(x0, x1), x2) - 0.5001).astype(np.int32))
+    bx1 = np.minimum(size - 1, np.floor(np.maximum(np.maximum(x0, x1), x2) - 0.4999).astype(np.int32))
+    by0 = np.maximum(0, np.ceil(np.minimum(np.minimum(y0, y1), y2) - 0.5001).astype(np.int32))
+    by1 = np.minimum(size - 1, np.floor(np.maximum(np.maximum(y0, y1), y2) - 0.4999).astype(np.int32))
     keep &= (bx1 >= bx0) & (by1 >= by0)
 
     tri_indices = np.nonzero(keep)[0]
@@ -595,6 +595,75 @@ def rasterize_gbuffer(
 
 # --- Step 3: Multi-View Silhouette Alignment & Topological Laplacian Skinning ----------------
 
+def _rasterize_silhouette_mask(
+    V: np.ndarray,
+    F: np.ndarray,
+    cam: dict[str, Any],
+    size: int,
+) -> np.ndarray:
+    """Fast exact binary triangle silhouette mask over ALL faces (no Z-sort or barycentric output).
+
+    Eliminates Swiss-cheese pinhole errors from face-stride subsampling on dense 60k-100k meshes.
+    """
+    mask = np.zeros((size, size), dtype=bool)
+    if len(F) == 0:
+        return mask
+    px, py, _ = project_verts_ortho(V, cam, size)
+    x0, y0 = px[F[:, 0]], py[F[:, 0]]
+    x1, y1 = px[F[:, 1]], py[F[:, 1]]
+    x2, y2 = px[F[:, 2]], py[F[:, 2]]
+    area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+
+    bx0 = np.maximum(0, np.ceil(np.minimum(np.minimum(x0, x1), x2) - 0.5001).astype(np.int32))
+    bx1 = np.minimum(size - 1, np.floor(np.maximum(np.maximum(x0, x1), x2) - 0.4999).astype(np.int32))
+    by0 = np.maximum(0, np.ceil(np.minimum(np.minimum(y0, y1), y2) - 0.5001).astype(np.int32))
+    by1 = np.minimum(size - 1, np.floor(np.maximum(np.maximum(y0, y1), y2) - 0.4999).astype(np.int32))
+    keep = (np.abs(area2) > 1e-4) & (bx1 >= bx0) & (by1 >= by0)
+    tri_indices = np.nonzero(keep)[0]
+    if len(tri_indices) == 0:
+        return mask
+
+    bx0_k, bx1_k = bx0[tri_indices], bx1[tri_indices]
+    by0_k, by1_k = by0[tri_indices], by1[tri_indices]
+    w_k = bx1_k - bx0_k + 1
+    h_k = by1_k - by0_k + 1
+    n_pix = w_k * h_k
+
+    chunk_limit = 600_000
+    cum = np.cumsum(n_pix)
+    start = 0
+    n_tris = len(tri_indices)
+    while start < n_tris:
+        base_c = cum[start - 1] if start > 0 else 0
+        end = int(np.searchsorted(cum, base_c + chunk_limit, side="right"))
+        end = max(start + 1, min(n_tris, end))
+        t_sub = tri_indices[start:end]
+        counts = n_pix[start:end]
+        total = int(counts.sum())
+        if total == 0:
+            start = end
+            continue
+        rep_t = np.repeat(t_sub, counts)
+        offsets = np.arange(total, dtype=np.int32) - np.repeat(np.cumsum(counts) - counts, counts)
+        rep_w = np.repeat(w_k[start:end], counts)
+        sx = np.repeat(bx0_k[start:end], counts) + (offsets % rep_w)
+        sy = np.repeat(by0_k[start:end], counts) + (offsets // rep_w)
+
+        fx = sx.astype(np.float64) + 0.5
+        fy = sy.astype(np.float64) + 0.5
+        tx0, ty0 = x0[rep_t], y0[rep_t]
+        tx1, ty1 = x1[rep_t], y1[rep_t]
+        tx2, ty2 = x2[rep_t], y2[rep_t]
+        inv_a = 1.0 / area2[rep_t]
+        w0 = ((tx1 - fx) * (ty2 - fy) - (ty1 - fy) * (tx2 - fx)) * inv_a
+        w1 = ((tx2 - fx) * (ty0 - fy) - (ty2 - fy) * (tx0 - fx)) * inv_a
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & ((1.0 - w0 - w1) >= -1e-4)
+        if np.any(inside):
+            mask[sy[inside], sx[inside]] = True
+        start = end
+    return mask
+
+
 def align_proxy_to_orbit(
     V: np.ndarray,
     F: np.ndarray,
@@ -618,22 +687,17 @@ def align_proxy_to_orbit(
         im = Image.open(bank_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA").resize((align_sz, align_sz), Image.BILINEAR)
         masks[f] = np.asarray(im)[..., 3] > 128
 
-    # Subsample faces for rapid coordinate search if very dense
-    F_sub = F[::max(1, len(F) // 12000)]
-
     def transform_v(pts: np.ndarray, p: tuple[float, float, float, float, float, float, float, float]) -> np.ndarray:
         yaw, pitch, sy, sx, sz, tx, ty, tz = p
         R = _rot_y(yaw) @ _rot_x(pitch)
         S = np.array([sy * sx, sy, sy * sz], dtype=np.float64)
         return (pts * S[None, :]) @ R.T + np.array([tx, ty, tz], dtype=np.float64)
 
-    def eval_iou(p: tuple[float, float, float, float, float, float, float, float], use_full: bool = False) -> tuple[float, list[float]]:
+    def eval_iou(p: tuple[float, float, float, float, float, float, float, float]) -> tuple[float, list[float]]:
         Vt = transform_v(V0, p)
-        use_F = F if use_full else F_sub
         ious = []
         for f in test_fs:
-            zbuf, _, _ = rasterize_gbuffer(Vt, use_F, cam_by_f[f], align_sz, cull_backface=False)
-            pm = zbuf > -1e8
+            pm = _rasterize_silhouette_mask(Vt, F, cam_by_f[f], align_sz)
             tm = masks[f]
             ious.append(float((pm & tm).sum()) / max(1, int((pm | tm).sum())))
         return sum(ious) / max(1, len(ious)), ious
@@ -668,7 +732,7 @@ def align_proxy_to_orbit(
                         best_sc, best_p = sc, cand
                         improved = True
 
-    final_iou, per_f = eval_iou(tuple(best_p), use_full=True)  # type: ignore[arg-type]
+    final_iou, per_f = eval_iou(tuple(best_p))  # type: ignore[arg-type]
     V_aligned = transform_v(V0, tuple(best_p))  # type: ignore[arg-type]
     return V_aligned, {
         "mean_iou": round(final_iou, 4),
@@ -773,8 +837,12 @@ def compute_laplacian_skin_weights(
     deg = np.asarray(A.sum(axis=1)).ravel()
     L = sparse.diags(deg) - A
 
-    # Strong confidence on skull/helmet/horns & limbs; softer at cloth hems & joints for smooth blending
-    c = (1.0 / np.maximum(min_d.ravel() ** 2 + 0.12, 0.12)) * (deg / np.maximum(float(np.mean(deg)), 1e-4))
+    # Strong confidence on skull/helmet/horns & limbs; softer at cloth hems & joints for smooth blending.
+    # Guard isolated (deg == 0) vertices left by aggressive decimation so M stays SPD / non-singular.
+    pos_deg = deg > 0.0
+    mean_deg = max(float(np.mean(deg[pos_deg])) if np.any(pos_deg) else 1.0, 1e-4)
+    deg_norm = np.where(pos_deg, deg / mean_deg, 1.0)
+    c = (1.0 / np.maximum(min_d.ravel() ** 2 + 0.12, 0.12)) * deg_norm
     is_above_neck = in_head_col & (V[:, 1] > (neck_y + 0.045))
     c = np.where(is_above_neck & (np.argmin(dists, axis=1) == head_bi), c * 5.0, c)
 
@@ -1084,7 +1152,8 @@ def compute_vertex_fallback_colors(
     deg = np.asarray(A.sum(axis=1)).ravel()
     L = sparse.diags(deg) - A
 
-    mean_deg = max(float(np.mean(deg)), 1e-4)
+    pos_deg = deg > 0.0
+    mean_deg = max(float(np.mean(deg[pos_deg])) if np.any(pos_deg) else 1.0, 1e-4)
     c_diag = obs_conf * (deg / mean_deg) * 6.0
     eps = 1e-5
     M = (diff_strength * L + sparse.diags(c_diag + eps)).tocsc()
@@ -1757,8 +1826,12 @@ def export_rvdtm(
     if not p_glb.exists():
         raise FileNotFoundError(f"VDTM proxy mesh not found at {p_glb}; run `puppet-studio orbit vdtm-proxy` first.")
 
+    # Scale rest-pose depth & fallback sampling resolution with `max_tex_dim` so HD exports (512px+)
+    # don't nearest-neighbor upsample a coarse 256px full-frame depth map.
+    use_tex_res = max(256, min(512, int(max_tex_dim)))
+    use_depth_res = max(256, min(768, int(max_tex_dim)))
     proxy = OrbitVDTMProxy(
-        b_dir, p_glb, view_step=view_step, tex_res=256, depth_res=256,
+        b_dir, p_glb, view_step=view_step, tex_res=use_tex_res, depth_res=use_depth_res,
         cache_align=vdir / "aligned_mesh.npz",
     )
     n_v = len(proxy.V_rest)
