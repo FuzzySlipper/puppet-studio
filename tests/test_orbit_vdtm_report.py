@@ -1,0 +1,134 @@
+"""Tests for the Bone-Local VDTM quality report."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "studio"))
+
+from puppet_studio import orbit, orbit_guide, orbit_vdtm_report  # noqa: E402
+from puppet_studio.templates import load_template  # noqa: E402
+
+_BOXES = (
+    ((-0.18, 0.82, -0.11), (0.18, 1.46, 0.11)),   # torso
+    ((-0.10, 1.46, -0.10), (0.10, 1.72, 0.10)),   # head
+    ((-0.34, 0.78, -0.07), (-0.18, 1.42, 0.07)),  # arm R
+    ((0.18, 0.78, -0.07), (0.34, 1.42, 0.07)),    # arm L
+    ((-0.16, 0.00, -0.09), (-0.02, 0.84, 0.09)),  # leg R
+    ((0.02, 0.00, -0.09), (0.16, 0.84, 0.09)),    # leg L
+)
+_BOX_FACES = np.array([
+    [4, 5, 6], [4, 6, 7], [1, 0, 3], [1, 3, 2], [0, 4, 7], [0, 7, 3],
+    [5, 1, 2], [5, 2, 6], [3, 7, 6], [3, 6, 2], [0, 1, 5], [0, 5, 4],
+], dtype=np.uint32)
+
+
+def _box_humanoid_glb() -> bytes:
+    tris = []
+    for (x0, y0, z0), (x1, y1, z1) in _BOXES:
+        verts = np.array([
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+        ], dtype=np.float32)
+        tris.append(verts[_BOX_FACES.ravel()])
+    pos = np.vstack(tris).astype(np.float32)
+    blob = pos.tobytes()
+    doc = json.dumps({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(blob)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+    }).encode("utf-8")
+    doc += b" " * (-len(doc) % 4)
+    total = 12 + 8 + len(doc) + 8 + len(blob)
+    return (
+        b"glTF" + struct.pack("<II", 2, total)
+        + struct.pack("<II", len(doc), 0x4E4F534A) + doc
+        + struct.pack("<II", len(blob), 0x004E4942) + blob
+    )
+
+
+class TestVdtmQualityReport(unittest.TestCase):
+    def test_continuity_separates_soft_drift_from_hard_switch(self) -> None:
+        region = np.zeros(4, dtype=np.int32)
+        vis = np.ones(4, dtype=bool)
+        w = np.ones(4)
+        base = np.full((4, 3), 100.0, dtype=np.float32)
+        drift = base + 2.0
+        jump = drift.copy()
+        jump[:2] += 90.0
+
+        acc = orbit_vdtm_report._Continuity(region)
+        for label, rgb in enumerate((base, drift, jump)):
+            acc.add(float(label), rgb, vis, w)
+        s = acc.summary()
+
+        self.assertEqual(s["steps"], 2)
+        self.assertEqual(s["hard_switch_area"]["max"], 0.5)
+        self.assertEqual(s["hard_switch_area"]["at"], 2.0)
+        self.assertEqual(s["worst_step"]["at"], 2.0)
+        self.assertAlmostEqual(s["by_region"]["head"]["p99"], 90.0)
+
+        hidden = orbit_vdtm_report._Continuity(region)
+        hidden.add(0.0, base, vis, w)
+        hidden.add(1.0, jump, np.zeros(4, dtype=bool), w)
+        self.assertEqual(hidden.summary(), {})
+
+    def test_report_on_synthetic_character(self) -> None:
+        tpl = load_template("lineup-front")
+        with tempfile.TemporaryDirectory() as tmp:
+            char_dir = Path(tmp) / "vdtm_hero"
+            guide_dir = char_dir / "orbit" / "guide"
+            frames_dir = char_dir / "orbit" / "frames"
+            vdtm_dir = char_dir / "orbit" / "vdtm"
+            frames_dir.mkdir(parents=True)
+            vdtm_dir.mkdir(parents=True)
+            (vdtm_dir / "proxy.glb").write_bytes(_box_humanoid_glb())
+            orbit_guide.build_orbit_guide(
+                tpl, guide_dir, size=160, frames=17, pitch_deg=25.0,
+                lighting="even", hands="fists", encode_video=False,
+            )
+            for f in range(17):
+                shutil.copy2(guide_dir / "shaded" / f"{f:03d}.png", frames_dir / f"frame_{f + 1:05d}_.png")
+            orbit.build_bank(char_dir, guide_dir=guide_dir, step=2)
+
+            strips = Path(tmp) / "strips"
+            rep = orbit_vdtm_report.vdtm_quality_report(
+                char_dir, pitches=(25.0,), clips=("attack",), sweep_step_deg=15.0,
+                clip_substeps=1, res=96, raster_size=96, frames_dir=strips,
+            )
+
+            self.assertEqual(rep["name"], "vdtm_hero")
+            self.assertEqual(rep["rotation"][0]["steps"], 24)
+            for frac in (
+                rep["fit"]["paint_cut_off"]["max"],
+                rep["coverage"]["unseen_area"],
+                rep["rotation"][0]["hard_switch_area"]["max"],
+                rep["clips"][0]["no_valid_view"]["max"],
+                rep["clips"][0]["no_aligned_view"]["max"],
+            ):
+                self.assertGreaterEqual(frac, 0.0)
+                self.assertLessEqual(frac, 1.0)
+            self.assertGreaterEqual(rep["clips"][0]["no_valid_view"]["max"], rep["clips"][0]["no_aligned_view"]["max"])
+            self.assertIn(rep["own_view"]["worst_region"], orbit_vdtm_report.REGION_NAMES)
+            self.assertLess(rep["own_view"]["mae"], 60.0)
+            self.assertTrue(all(Path(p).exists() for p in rep["frames"]))
+
+            table = orbit_vdtm_report.format_reports([rep, rep])
+            self.assertIn("vdtm_hero", table.splitlines()[0])
+            self.assertIn("attack p25: no valid view max", table)
+            json.dumps(rep)
+
+
+if __name__ == "__main__":
+    unittest.main()

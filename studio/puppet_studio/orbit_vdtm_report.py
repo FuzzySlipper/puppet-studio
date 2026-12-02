@@ -1,0 +1,427 @@
+"""Quality report for Bone-Local VDTM characters (`python -m puppet_studio.orbit_vdtm_report CHAR_DIR...`).
+
+Scores how a character fails as well as how closely it matches its paintings, on the CPU
+reference path (`OrbitVDTMProxy`):
+
+- `fit`        proxy silhouette against each painting in that painting's own view
+- `coverage`   rest surface that no painting validly sees
+- `own_view`   error against each painting at its own camera, by body region and worst block
+- `rotation`   colour change of fixed surface points per camera step (pops at view switches)
+- `clips`      the same under animation, plus fragments that have no valid painting to sample
+
+Continuity is measured at fixed points on the surface, so camera and limb motion contribute
+nothing and only the view-dependent texture change is left.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from .orbit import ORBIT_DIR
+from .orbit_bake import CLIP_DEFAULTS, pose_skeleton_3d, sample_clip_pose
+from .orbit_guide import make_ortho_camera
+from .orbit_vdtm import VDTM_BONES, VDTM_DIR, OrbitVDTMProxy, project_verts_ortho, rasterize_gbuffer
+
+REGIONS: dict[str, tuple[str, ...]] = {
+    "head": ("head",),
+    "torso": ("pelvis", "spine1", "spine2"),
+    "arm_r": ("upperarm_r", "forearm_r"),
+    "arm_l": ("upperarm_l", "forearm_l"),
+    "leg_r": ("thigh_r", "shin_r", "foot_r"),
+    "leg_l": ("thigh_l", "shin_l", "foot_l"),
+}
+REGION_NAMES = tuple(REGIONS)
+
+# A surface point whose colour jumps by more than this many 8-bit levels in one step reads as a pop.
+HARD_SWITCH_LEVELS = 32.0
+OCCLUSION_BIAS_M = 0.045
+_REST_PARTS = (
+    "torso", "head", "upperarm_r", "forearm_r", "upperarm_l", "forearm_l",
+    "thigh_r", "shin_r", "thigh_l", "shin_l",
+)
+
+
+def _r(x: float, nd: int = 4) -> float:
+    return round(float(x), nd)
+
+
+def _wpercentile(vals: np.ndarray, w: np.ndarray, q: float) -> float:
+    if len(vals) == 0 or float(w.sum()) <= 0.0:
+        return 0.0
+    order = np.argsort(vals)
+    cw = np.cumsum(w[order])
+    return float(vals[order][min(len(vals) - 1, int(np.searchsorted(cw, q * cw[-1])))])
+
+
+def _tri_regions(proxy: OrbitVDTMProxy) -> np.ndarray:
+    bone_region = np.empty(len(VDTM_BONES), dtype=np.int32)
+    for ri, rname in enumerate(REGION_NAMES):
+        for b in REGIONS[rname]:
+            bone_region[VDTM_BONES.index(b)] = ri
+    dom_bone = proxy.bone_ids[proxy.F, 0]
+    dom_w = proxy.bone_w[proxy.F, 0]
+    pick = np.argmax(dom_w, axis=1)
+    return bone_region[dom_bone[np.arange(len(proxy.F)), pick]]
+
+
+def _valid_views(proxy: OrbitVDTMProxy, P: np.ndarray) -> np.ndarray:
+    """`(points, views)` bool: the view has paint at the point's rest projection and sees it unoccluded."""
+    loc_r = np.einsum("ci,ci->c", proxy.view_locs, proxy.view_rights)
+    loc_u = np.einsum("ci,ci->c", proxy.view_locs, proxy.view_ups)
+    tgt_d = np.einsum("ci,ci->c", proxy.view_tgts, proxy.view_dirs)
+    u = ((P @ proxy.view_rights.T) - loc_r) / proxy.view_orthos + 0.5
+    v = 0.5 - ((P @ proxy.view_ups.T) - loc_u) / proxy.view_orthos
+    z = (P @ proxy.view_dirs.T) - tgt_d
+    cg = np.broadcast_to(np.arange(len(proxy.view_frames))[None, :], u.shape)
+    dres, tres = proxy.depth_res, proxy.tex_res
+    du = np.clip(np.round(u * (dres - 1)).astype(np.int32), 0, dres - 1)
+    dv = np.clip(np.round(v * (dres - 1)).astype(np.int32), 0, dres - 1)
+    unoccluded = z >= (proxy.view_z_stack[cg, dv, du] - OCCLUSION_BIAS_M)
+    tu = np.clip(np.round(u * (tres - 1)).astype(np.int32), 0, tres - 1)
+    tv = np.clip(np.round(v * (tres - 1)).astype(np.int32), 0, tres - 1)
+    return unoccluded & (proxy.view_alpha_stack[cg, tv, tu] > 0.25)
+
+
+def _shade_tris(proxy: OrbitVDTMProxy, tris: np.ndarray, R_vert: np.ndarray, v_to_cam: np.ndarray, sharpness: float) -> np.ndarray:
+    """Shade triangle centroids through the renderer's own fragment routine."""
+    n = len(tris)
+    bary = np.full((1, n, 3), 1.0 / 3.0, dtype=np.float32)
+    return proxy._shade_vdtm_pixels(
+        np.zeros(n, dtype=np.int64), np.arange(n), tris, bary, proxy.F, R_vert, v_to_cam, sharpness,
+    )
+
+
+def _visible_tris(V_live: np.ndarray, F: np.ndarray, cam: dict[str, Any], size: int) -> tuple[np.ndarray, np.ndarray]:
+    """`(visible_mask, screen_area_weight)` per triangle for an orthographic camera."""
+    zbuf, _, _ = rasterize_gbuffer(V_live, F, cam, size, cull_backface=True)
+    tv = V_live[F]
+    fn = np.cross(tv[:, 1] - tv[:, 0], tv[:, 2] - tv[:, 0])
+    area2 = np.maximum(np.linalg.norm(fn, axis=1), 1e-12)
+    cosv = (fn / area2[:, None]) @ np.asarray(cam["v_to_cam"], dtype=np.float64)
+    px, py, depth = project_verts_ortho(tv.mean(axis=1), cam, size)
+    ix = np.clip(np.floor(px).astype(np.int32), 0, size - 1)
+    iy = np.clip(np.floor(py).astype(np.int32), 0, size - 1)
+    inside = (px >= 0) & (px < size) & (py >= 0) & (py < size)
+    vis = inside & (cosv > 0.05) & (depth >= zbuf[iy, ix] - 0.03)
+    return vis, 0.5 * area2 * np.clip(cosv, 0.0, None)
+
+
+class _Continuity:
+    """Accumulates colour change of fixed surface points between consecutive samples."""
+
+    def __init__(self, tri_region: np.ndarray):
+        self.tri_region = tri_region
+        self.prev: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        self.labels: list[float] = []
+        self.step_mean: list[float] = []
+        self.step_hard: list[float] = []
+        self.deltas: list[np.ndarray] = []
+        self.weights: list[np.ndarray] = []
+        self.regions: list[np.ndarray] = []
+
+    def add(self, label: float, rgb: np.ndarray, vis: np.ndarray, w: np.ndarray) -> None:
+        if self.prev is not None:
+            p_rgb, p_vis, p_w = self.prev
+            both = vis & p_vis
+            if np.any(both):
+                d = np.abs(rgb[both] - p_rgb[both]).mean(axis=1)
+                ww = 0.5 * (w[both] + p_w[both])
+                tot = max(float(ww.sum()), 1e-12)
+                self.labels.append(label)
+                self.step_mean.append(float((d * ww).sum() / tot))
+                self.step_hard.append(float(ww[d > HARD_SWITCH_LEVELS].sum() / tot))
+                self.deltas.append(d.astype(np.float32))
+                self.weights.append(ww.astype(np.float32))
+                self.regions.append(self.tri_region[both])
+        self.prev = (rgb, vis, w)
+
+    def summary(self) -> dict[str, Any]:
+        if not self.step_mean:
+            return {}
+        means = np.asarray(self.step_mean)
+        hard = np.asarray(self.step_hard)
+        d = np.concatenate(self.deltas)
+        w = np.concatenate(self.weights)
+        reg = np.concatenate(self.regions)
+        i_worst, i_hard = int(np.argmax(means)), int(np.argmax(hard))
+        by_region: dict[str, Any] = {}
+        for ri, rname in enumerate(REGION_NAMES):
+            m = reg == ri
+            if np.any(m):
+                by_region[rname] = {
+                    "mean": _r((d[m] * w[m]).sum() / max(float(w[m].sum()), 1e-12), 3),
+                    "p99": _r(_wpercentile(d[m], w[m], 0.99), 2),
+                    "hard_switch_area": _r(w[m][d[m] > HARD_SWITCH_LEVELS].sum() / max(float(w[m].sum()), 1e-12)),
+                }
+        return {
+            "steps": len(means),
+            "mean": _r(means.mean(), 3),
+            "p99": _r(_wpercentile(d, w, 0.99), 2),
+            "pop_ratio": _r(means.max() / max(float(np.median(means)), 1e-6), 2),
+            "worst_step": {"at": _r(self.labels[i_worst], 3), "mean": _r(means[i_worst], 3)},
+            "hard_switch_area": {"mean": _r(hard.mean()), "max": _r(hard[i_hard]), "at": _r(self.labels[i_hard], 3)},
+            "by_region": by_region,
+            "worst_region": max(by_region, key=lambda k: by_region[k]["p99"]) if by_region else None,
+        }
+
+
+def _fit(proxy: OrbitVDTMProxy) -> dict[str, Any]:
+    cut, bare = [], []
+    for c in range(len(proxy.view_frames)):
+        on_proxy = proxy.view_zbuf[c] > -1e8
+        on_paint = proxy.view_alpha_stack[c] > 0.25
+        cut.append(float((on_paint & ~on_proxy).sum()) / max(1, int(on_paint.sum())))
+        bare.append(float((on_proxy & ~on_paint).sum()) / max(1, int(on_proxy.sum())))
+    i_cut = int(np.argmax(cut))
+    return {
+        "align_iou": proxy.align_info.get("mean_iou"),
+        "paint_cut_off": {"mean": _r(np.mean(cut)), "max": _r(cut[i_cut]), "frame": int(proxy.view_frames[i_cut])},
+        "proxy_without_paint": {"mean": _r(np.mean(bare)), "max": _r(np.max(bare))},
+    }
+
+
+def _coverage(proxy: OrbitVDTMProxy, tri_region: np.ndarray) -> dict[str, Any]:
+    tv = proxy.V_rest[proxy.F]
+    fn = np.cross(tv[:, 1] - tv[:, 0], tv[:, 2] - tv[:, 0])
+    area2 = np.maximum(np.linalg.norm(fn, axis=1), 1e-12)
+    facing = (fn / area2[:, None]) @ proxy.view_dirs.T
+    unseen = ~np.any(_valid_views(proxy, tv.mean(axis=1)) & (facing > 0.1), axis=1)
+    by_region = {
+        rname: _r(area2[unseen & (tri_region == ri)].sum() / max(float(area2[tri_region == ri].sum()), 1e-12))
+        for ri, rname in enumerate(REGION_NAMES)
+        if np.any(tri_region == ri)
+    }
+    return {
+        "unseen_area": _r(area2[unseen].sum() / area2.sum()),
+        "by_region": by_region,
+        "worst_region": max(by_region, key=by_region.get) if by_region else None,
+    }
+
+
+def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, block: int = 16) -> dict[str, Any]:
+    res = proxy.tex_res
+    R_id = np.broadcast_to(np.eye(3), (len(proxy.V_rest), 3, 3))
+    view_mae: list[float] = []
+    reg_sum = np.zeros(len(REGION_NAMES))
+    reg_cnt = np.zeros(len(REGION_NAMES))
+    worst_block: dict[str, Any] = {"mae": 0.0}
+    for c, cam in enumerate(proxy.view_cams):
+        _, tri, bary = rasterize_gbuffer(proxy.V_rest, proxy.F, cam, res, cull_backface=True)
+        ys, xs = np.nonzero(tri >= 0)
+        if len(ys) == 0:
+            continue
+        rgb = proxy._shade_vdtm_pixels(ys, xs, tri[ys, xs], bary, proxy.F, R_id, np.asarray(cam["v_to_cam"], dtype=np.float64), sharpness)
+        src = proxy.view_rgba[c]
+        err = np.full((res, res), np.nan)
+        err[ys, xs] = np.abs(rgb - src[ys, xs, :3]).mean(axis=1)
+        err[src[..., 3] <= 200.0] = np.nan
+        ok = ~np.isnan(err)
+        if not np.any(ok):
+            continue
+        view_mae.append(float(err[ok].mean()))
+        regs = tri_region[tri[ok]]
+        np.add.at(reg_sum, regs, err[ok])
+        np.add.at(reg_cnt, regs, 1.0)
+        nb = res // block
+        e_b = err[: nb * block, : nb * block].reshape(nb, block, nb, block).transpose(0, 2, 1, 3).reshape(nb, nb, -1)
+        filled = (~np.isnan(e_b)).sum(axis=2)
+        b_mae = np.where(filled >= (block * block) // 2, np.nansum(e_b, axis=2) / np.maximum(filled, 1), 0.0)
+        by, bx = np.unravel_index(int(np.argmax(b_mae)), b_mae.shape)
+        if float(b_mae[by, bx]) > worst_block["mae"]:
+            t_b = tri[by * block : (by + 1) * block, bx * block : (bx + 1) * block]
+            worst_block = {
+                "mae": _r(b_mae[by, bx], 2),
+                "frame": int(proxy.view_frames[c]),
+                "region": REGION_NAMES[int(np.bincount(tri_region[t_b[t_b >= 0]]).argmax())],
+                "at_uv": [_r((bx + 0.5) * block / res, 3), _r((by + 0.5) * block / res, 3)],
+            }
+    by_region = {REGION_NAMES[i]: _r(reg_sum[i] / reg_cnt[i], 2) for i in range(len(REGION_NAMES)) if reg_cnt[i] > 0}
+    return {
+        "mae": _r(np.mean(view_mae), 2) if view_mae else None,
+        "worst_view_mae": _r(np.max(view_mae), 2) if view_mae else None,
+        "by_region": by_region,
+        "worst_region": max(by_region, key=by_region.get) if by_region else None,
+        "worst_block": worst_block,
+    }
+
+
+def _rotation(proxy: OrbitVDTMProxy, tri_region: np.ndarray, pitch: float, step_deg: float, sharpness: float, size: int) -> dict[str, Any]:
+    R_id = np.broadcast_to(np.eye(3), (len(proxy.V_rest), 3, 3))
+    acc = _Continuity(tri_region)
+    n = int(round(360.0 / step_deg))
+    for k in range(n + 1):
+        az = -k * step_deg
+        cam = make_ortho_camera(az, pitch, proxy.target, proxy.ortho_scale * 1.18)
+        vis, w = _visible_tris(proxy.V_rest, proxy.F, cam, size)
+        rgb = np.zeros((len(proxy.F), 3), dtype=np.float32)
+        idx = np.nonzero(vis)[0]
+        rgb[idx] = _shade_tris(proxy, idx, R_id, np.asarray(cam["v_to_cam"], dtype=np.float64), sharpness)
+        acc.add(az, rgb, vis, w)
+    return {"pitch_deg": pitch, "step_deg": step_deg, **acc.summary()}
+
+
+def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float, az: float, substeps: int, sharpness: float, size: int) -> dict[str, Any]:
+    cam = make_ortho_camera(az, pitch, proxy.target, proxy.ortho_scale * 1.18)
+    v_to_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
+    acc = _Continuity(tri_region)
+    n = int(CLIP_DEFAULTS[clip]["frames"]) * substeps
+    cen_rest = proxy.V_rest[proxy.F].mean(axis=1)
+    fallback: list[float] = []
+    zero_align: list[float] = []
+    for k in range(n):
+        phase = k / float(n)
+        V_live, R_vert = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, phase)))
+        vis, w = _visible_tris(V_live, proxy.F, cam, size)
+        idx = np.nonzero(vis)[0]
+        rgb = np.zeros((len(proxy.F), 3), dtype=np.float32)
+        rgb[idx] = _shade_tris(proxy, idx, R_vert, v_to_cam, sharpness)
+        acc.add(phase, rgb, vis, w)
+
+        d_local = np.einsum("nji,j->ni", R_vert, v_to_cam)[proxy.F[idx]].mean(axis=1)
+        d_local /= np.maximum(np.linalg.norm(d_local, axis=1, keepdims=True), 1e-8)
+        aligned = (d_local @ proxy.view_dirs.T) > 0.0
+        tot = max(float(w[idx].sum()), 1e-12)
+        fallback.append(float(w[idx][~np.any(_valid_views(proxy, cen_rest[idx]) & aligned, axis=1)].sum() / tot))
+        zero_align.append(float(w[idx][~np.any(aligned, axis=1)].sum() / tot))
+    return {
+        "clip": clip,
+        "pitch_deg": pitch,
+        "az_deg": az,
+        "substeps_per_frame": substeps,
+        "no_valid_view": {"mean": _r(np.mean(fallback)), "max": _r(np.max(fallback))},
+        "no_aligned_view": {"mean": _r(np.mean(zero_align)), "max": _r(np.max(zero_align))},
+        **acc.summary(),
+    }
+
+
+def _save_worst_step(proxy: OrbitVDTMProxy, rot: dict[str, Any], sharpness: float, out_dir: Path, name: str) -> list[str]:
+    """Render the two frames either side of the worst rotation step plus a 4x amplified difference."""
+    rest = (dict(proxy.rest_joints), {p: np.eye(3) for p in _REST_PARTS}, {})
+    az1 = float(rot["hard_switch_area"]["at"])
+    az0 = az1 + float(rot["step_deg"])
+    ims = [
+        np.asarray(proxy.render_vdtm_frame(rest, cam_az_deg=a, pitch_deg=rot["pitch_deg"], size=384, sharpness=sharpness)[0], dtype=np.float32)
+        for a in (az0, az1)
+    ]
+    diff = np.clip(np.abs(ims[0][..., :3] - ims[1][..., :3]) * 4.0, 0, 255)
+    strip = np.concatenate([ims[0][..., :3], ims[1][..., :3], diff], axis=1).astype(np.uint8)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{name}_rot_p{rot['pitch_deg']:.0f}_az{az1:.1f}.png"
+    Image.fromarray(strip, "RGB").save(path)
+    return [str(path)]
+
+
+def vdtm_quality_report(
+    char_dir: Path,
+    *,
+    proxy_glb: Path | None = None,
+    bank_dir: Path | None = None,
+    sharpness: float = 10.0,
+    pitches: tuple[float, ...] = (0.0, 60.0),
+    clips: tuple[str, ...] = ("walk", "attack"),
+    sweep_step_deg: float = 1.0,
+    clip_az_deg: float = -20.0,
+    clip_substeps: int = 4,
+    res: int = 256,
+    raster_size: int = 192,
+    frames_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Measure one VDTM character on the CPU reference path. Colour figures are 8-bit levels."""
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    proxy = OrbitVDTMProxy(
+        bank_dir or (char_dir / ORBIT_DIR / "bank"),
+        proxy_glb or (vdir / "proxy.glb"),
+        tex_res=res, depth_res=res, cache_align=vdir / "aligned_mesh.npz",
+    )
+    tri_region = _tri_regions(proxy)
+    rep: dict[str, Any] = {
+        "name": char_dir.name,
+        "sharpness": sharpness,
+        "triangles": int(len(proxy.F)),
+        "views": len(proxy.view_frames),
+        "fit": _fit(proxy),
+        "coverage": _coverage(proxy, tri_region),
+        "own_view": _own_view(proxy, tri_region, sharpness),
+        "rotation": [_rotation(proxy, tri_region, p, sweep_step_deg, sharpness, raster_size) for p in pitches],
+        "clips": [
+            _clip(proxy, tri_region, c, p, clip_az_deg, clip_substeps, sharpness, raster_size)
+            for c in clips for p in pitches
+        ],
+    }
+    if frames_dir is not None:
+        rep["frames"] = [f for rot in rep["rotation"] for f in _save_worst_step(proxy, rot, sharpness, frames_dir, char_dir.name)]
+    return rep
+
+
+def format_reports(reports: list[dict[str, Any]]) -> str:
+    """Side-by-side text table, one column per character."""
+    def pct(x: float | None) -> str:
+        return "-" if x is None else f"{100.0 * x:.1f}%"
+
+    rows: list[tuple[str, list[str]]] = [
+        ("fit: align IoU", [str(r["fit"]["align_iou"]) for r in reports]),
+        ("fit: paint cut off (mean / max)", [f"{pct(r['fit']['paint_cut_off']['mean'])} / {pct(r['fit']['paint_cut_off']['max'])}" for r in reports]),
+        ("coverage: unseen area (worst region)", [f"{pct(r['coverage']['unseen_area'])} ({r['coverage']['worst_region']})" for r in reports]),
+        ("own view: error (worst region)", [f"{r['own_view']['mae']} ({r['own_view']['worst_region']} {r['own_view']['by_region'].get(r['own_view']['worst_region'])})" for r in reports]),
+        ("own view: head error", [str(r["own_view"]["by_region"].get("head", "-")) for r in reports]),
+        ("own view: worst block", [f"{r['own_view']['worst_block'].get('mae')} ({r['own_view']['worst_block'].get('region', '-')})" for r in reports]),
+    ]
+    for i, rot in enumerate(reports[0]["rotation"]):
+        tag = f"rotate p{rot['pitch_deg']:.0f}"
+        rows += [
+            (f"{tag}: change/step mean, p99", [f"{r['rotation'][i]['mean']}, {r['rotation'][i]['p99']}" for r in reports]),
+            (f"{tag}: pop ratio", [str(r["rotation"][i]["pop_ratio"]) for r in reports]),
+            (f"{tag}: hard-switch area max (region)", [f"{pct(r['rotation'][i]['hard_switch_area']['max'])} ({r['rotation'][i]['worst_region']})" for r in reports]),
+        ]
+    for i, cl in enumerate(reports[0]["clips"]):
+        tag = f"{cl['clip']} p{cl['pitch_deg']:.0f}"
+        rows += [
+            (f"{tag}: no valid view max", [pct(r["clips"][i]["no_valid_view"]["max"]) for r in reports]),
+            (f"{tag}: no aligned view max", [pct(r["clips"][i]["no_aligned_view"]["max"]) for r in reports]),
+            (f"{tag}: change p99, hard-switch max", [f"{r['clips'][i]['p99']}, {pct(r['clips'][i]['hard_switch_area']['max'])}" for r in reports]),
+        ]
+    head = ["metric"] + [r["name"] for r in reports]
+    table = [head] + [[label, *vals] for label, vals in rows]
+    widths = [max(len(row[c]) for row in table) for c in range(len(head))]
+    return "\n".join("  ".join(cell.ljust(widths[c]) for c, cell in enumerate(row)).rstrip() for row in table)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m puppet_studio.orbit_vdtm_report", description=__doc__.split("\n")[0])
+    ap.add_argument("chars", nargs="+", type=Path, help="Character folders containing orbit/bank and orbit/vdtm/proxy.glb")
+    ap.add_argument("--sharpness", type=float, default=10.0, help="View-alignment sharpness to evaluate (default 10)")
+    ap.add_argument("--pitches", default="0,60", help="Camera pitches for rotation and clip checks (default 0,60)")
+    ap.add_argument("--clips", default="walk,attack", help="Built-in clips to check (default walk,attack)")
+    ap.add_argument("--sweep-step", type=float, default=1.0, help="Rotation sweep step in degrees (default 1)")
+    ap.add_argument("--out", type=Path, default=None, help="Write the full JSON report here")
+    ap.add_argument("--json", action="store_true", help="Print the full JSON instead of the summary table")
+    ap.add_argument("--frames-dir", type=Path, default=None, help="Save before/after/difference strips of the worst rotation step")
+    args = ap.parse_args(argv)
+
+    reports = [
+        vdtm_quality_report(
+            c,
+            sharpness=args.sharpness,
+            pitches=tuple(float(p) for p in args.pitches.split(",") if p),
+            clips=tuple(c2 for c2 in args.clips.split(",") if c2),
+            sweep_step_deg=args.sweep_step,
+            frames_dir=args.frames_dir,
+        )
+        for c in args.chars
+    ]
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(reports, indent=2) + "\n")
+    print(json.dumps(reports, indent=2) if args.json else format_reports(reports))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
