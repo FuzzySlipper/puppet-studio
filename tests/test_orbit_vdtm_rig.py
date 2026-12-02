@@ -126,6 +126,16 @@ class TestRigDescriptions(unittest.TestCase):
         self.assertAlmostEqual(rigs.fit_radii(ring * [5.0, 1, 5.0], [(a, b, 0.1)])[0][2], 0.26, places=6)
         self.assertAlmostEqual(rigs.fit_radii(ring * [0.01, 1, 0.01], [(a, b, 0.1)])[0][2], 0.07, places=6)
 
+    def test_winged_guide_is_a_crouched_humanoid_with_wings(self) -> None:
+        joints, prims = rigs.winged_biped_guide()
+        humanoid = rigs.get_rig("humanoid")
+        self.assertEqual(len(humanoid.segments(joints)), 14)
+        lo, hi = rigs._prim_bounds(prims)
+        self.assertGreater(hi[0] - lo[0], 1.6)
+        self.assertLess(joints["l_knee"][1], 0.5 * (joints["l_hip"][1] + 0.6))
+        self.assertGreater(joints["l_knee"][2], joints["l_hip"][2] + 0.1)
+        self.assertLess(joints["wing_root_l"][2], joints["neck"][2])
+
     def test_proxy_json_overrides_the_bank_rig(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             glb = Path(tmp) / "proxy.glb"

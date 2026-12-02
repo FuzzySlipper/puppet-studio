@@ -3,7 +3,8 @@
 Scores how a character fails as well as how closely it matches its paintings, on the CPU
 reference path (`OrbitVDTMProxy`):
 
-- `fit`        proxy silhouette against each painting in that painting's own view
+- `fit`        proxy silhouette against each painting in that painting's own view, and how far
+               the paintings agree with each other at all
 - `coverage`   rest surface that no painting validly sees
 - `own_view`   error against each painting at its own camera, by body region and worst block,
                and separately where the baked fallback colour dominates
@@ -213,6 +214,43 @@ class _Continuity:
         }
 
 
+def _view_consistency(proxy: OrbitVDTMProxy, grid: int = 128) -> dict[str, Any]:
+    """Share of each painting that could belong to one solid shape seen from all of them.
+
+    Carves the space every view paints as figure, then looks back from each view. Paint outside
+    that carved shape is contradicted by another view, so no proxy can show it without drawing
+    past a silhouette somewhere else. It bounds the fit from above before any mesh exists."""
+    res = proxy.tex_res
+    half = 0.5 * float(np.max(proxy.view_orthos))
+    g = (np.arange(grid) + 0.5) / grid * 2.0 - 1.0
+    X, Y, Z = np.meshgrid(g * half + proxy.target[0], g * half + proxy.target[1], g * half + proxy.target[2], indexing="ij")
+    P = np.stack([X.ravel(), Y.ravel(), Z.ravel()], axis=1)
+    masks = proxy.view_alpha_stack > 0.5
+    inside = np.ones(len(P), dtype=bool)
+    pix: list[tuple[np.ndarray, np.ndarray]] = []
+    for c in range(len(proxy.view_frames)):
+        rel = P - proxy.view_locs[c]
+        px = ((rel @ proxy.view_rights[c]) / proxy.view_orthos[c] + 0.5) * res
+        py = (0.5 - (rel @ proxy.view_ups[c]) / proxy.view_orthos[c]) * res
+        ix = np.clip(px.astype(np.int32), 0, res - 1)
+        iy = np.clip(py.astype(np.int32), 0, res - 1)
+        inside &= (px >= 0) & (px < res) & (py >= 0) & (py < res) & masks[c, iy, ix]
+        pix.append((ix, iy))
+    kept: list[float] = []
+    for c, (ix, iy) in enumerate(pix):
+        seen = np.zeros((res, res), dtype=bool)
+        seen[iy[inside], ix[inside]] = True
+        # One pixel of growth covers the gaps between voxel centres.
+        grown = seen.copy()
+        grown[1:] |= seen[:-1]
+        grown[:-1] |= seen[1:]
+        grown[:, 1:] |= seen[:, :-1]
+        grown[:, :-1] |= seen[:, 1:]
+        kept.append(float((grown & masks[c]).sum()) / max(1, int(masks[c].sum())))
+    worst = int(np.argmin(kept))
+    return {"mean": _r(np.mean(kept)), "min": _r(kept[worst]), "frame": int(proxy.view_frames[worst])}
+
+
 def _fit(proxy: OrbitVDTMProxy) -> dict[str, Any]:
     cut, bare = [], []
     for c in range(len(proxy.view_frames)):
@@ -223,6 +261,7 @@ def _fit(proxy: OrbitVDTMProxy) -> dict[str, Any]:
     i_cut = int(np.argmax(cut))
     return {
         "align_iou": proxy.align_info.get("mean_iou"),
+        "views_agree": _view_consistency(proxy),
         "paint_cut_off": {"mean": _r(np.mean(cut)), "max": _r(cut[i_cut]), "frame": int(proxy.view_frames[i_cut])},
         "proxy_without_paint": {"mean": _r(np.mean(bare)), "max": _r(np.max(bare))},
     }
@@ -503,6 +542,7 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
 
     rows: list[tuple[str, list[str]]] = [
         ("fit: align IoU", [str(r["fit"]["align_iou"]) for r in reports]),
+        ("fit: paint the views agree on (mean / worst view)", [f"{pct(r['fit']['views_agree']['mean'])} / {pct(r['fit']['views_agree']['min'])}" for r in reports]),
         ("fit: paint cut off (mean / max)", [f"{pct(r['fit']['paint_cut_off']['mean'])} / {pct(r['fit']['paint_cut_off']['max'])}" for r in reports]),
         ("coverage: unseen area (worst region)", [f"{pct(r['coverage']['unseen_area'])} ({r['coverage']['worst_region']})" for r in reports]),
         ("own view: error (worst region)", [f"{r['own_view']['mae']} ({r['own_view']['worst_region']} {r['own_view']['by_region'].get(r['own_view']['worst_region'])})" for r in reports]),

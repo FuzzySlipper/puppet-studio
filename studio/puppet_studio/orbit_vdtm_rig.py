@@ -274,6 +274,10 @@ class WingedBipedRig(HumanoidRig):
     """Humanoid bones on a bulky winged body: capsules fitted to the mesh, wings carried by the upper spine."""
 
     id = "winged_biped"
+    orbit_stance = (
+        "The creature crouches perfectly still in the exact stance of <Video 1>, knees bent and feet planted wide, "
+        "arms held out wide and low, both wings spread open behind its shoulders"
+    )
 
     def segments(self, joints: dict[str, np.ndarray], V: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
         base = super().segments(joints)
@@ -645,11 +649,59 @@ def _prim_bounds(prims: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
     return lo, hi
 
 
+def winged_biped_guide() -> tuple[dict[str, np.ndarray], list[dict[str, Any]]]:
+    """A crouched biped with spread wings: the `lineup-front` skeleton bent at the knees and
+    hunched, plus a fan of wing bones and a membrane behind each shoulder.
+
+    A crouched winged creature orbited on a standing wingless mannequin leaves the video model
+    to invent the stance and the wings again in every frame, and the views stop agreeing."""
+    from . import orbit_guide as og
+    from .templates import load_template
+
+    template = load_template("lineup-front")
+    j, scale = og.skeleton_to_metres(template)
+    drop = 0.22
+    hunch = np.array([0.0, -drop - 0.06, 0.10])
+    for name in ("r_hip", "l_hip"):
+        j[name] = j[name] + np.array([0.0, -drop, -0.04])
+    for side, sgn in (("r", -1.0), ("l", 1.0)):
+        hip, ankle = j[f"{side}_hip"], j[f"{side}_ankle"]
+        j[f"{side}_knee"] = 0.5 * (hip + ankle) + np.array([sgn * 0.07, 0.03, 0.20])
+        sh = j[f"{side}_shoulder"] + hunch
+        j[f"{side}_shoulder"] = sh
+        j[f"{side}_elbow"] = sh + np.array([sgn * 0.24, -0.14, 0.06])
+        j[f"{side}_wrist"] = sh + np.array([sgn * 0.36, -0.32, 0.20])
+    j["neck"] = j["neck"] + hunch
+    j["head"] = j["head"] + hunch + np.array([0.0, -0.02, 0.05])
+
+    prims = og.build_primitives(j, template.get("widths", {}), scale, hands="fists")
+    shoulder_y = 0.5 * float(j["r_shoulder"][1] + j["l_shoulder"][1])
+    for side, sgn in (("r", -1.0), ("l", 1.0)):
+        root = np.array([sgn * 0.10, shoulder_y + 0.02, float(j["neck"][2]) - 0.16])
+        tips = (
+            root + np.array([sgn * 0.62, 0.56, -0.14]),
+            root + np.array([sgn * 0.86, 0.16, -0.14]),
+            root + np.array([sgn * 0.62, -0.26, -0.10]),
+        )
+        for tip in tips:
+            prims.append({"kind": "capsule", "part": "torso", "a": root, "b": tip, "r0": 0.035, "r1": 0.014})
+        prims.append({
+            "kind": "ellipsoid", "part": "torso",
+            "center": root + np.array([sgn * 0.48, 0.15, -0.13]),
+            "radii": np.array([0.40, 0.40, 0.025]),
+        })
+        j[f"wing_root_{side}"] = root
+        j[f"wing_tip_{side}"] = tips[1]
+    return j, prims
+
+
 def _rig_guide_parts(rig: Any) -> tuple[dict[str, np.ndarray], list[dict[str, Any]]]:
-    if rig.id != "quadruped":
-        raise ValueError(f"Rig {rig.id!r} draws its guide from a template; use `orbit guide --template`.")
-    joints = rig.default_joints()
-    return joints, quadruped_primitives(joints)
+    if rig.id == "quadruped":
+        joints = rig.default_joints()
+        return joints, quadruped_primitives(joints)
+    if rig.id == "winged_biped":
+        return winged_biped_guide()
+    raise ValueError(f"Rig {rig.id!r} draws its guide from a template; use `orbit guide --template`.")
 
 
 def compose_rig_orbit_prompt(rig: Any, subject: str, *, pitch_deg: float, style_desc: str = "") -> str:

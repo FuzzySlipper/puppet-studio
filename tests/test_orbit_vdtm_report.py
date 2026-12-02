@@ -138,6 +138,8 @@ class TestVdtmQualityReport(unittest.TestCase):
             self.assertGreaterEqual(rep["clips"][0]["no_valid_view"]["max"], rep["clips"][0]["no_aligned_view"]["max"])
             self.assertIn(rep["own_view"]["worst_region"], orbit_vdtm_report.REGION_NAMES)
             self.assertEqual(rep["rig"], "humanoid")
+            # The synthetic paintings are renders of one mannequin, so they agree with each other.
+            self.assertGreater(rep["fit"]["views_agree"]["mean"], 0.9)
             self.assertLess(rep["own_view"]["mae"], 60.0)
             self.assertTrue(all(Path(p).exists() for p in rep["frames"]))
 
