@@ -16,6 +16,7 @@ Implements Rung 4 of the orbit-puppet convergence ladder (#11306):
 
 from __future__ import annotations
 
+import io
 import json
 import math
 from pathlib import Path
@@ -36,8 +37,10 @@ from . import comfy
 from .orbit import FACING_NAMES, FACING_YAWS, ORBIT_DIR
 from .orbit_bake import CLIP_DEFAULTS, CLIPS, load_weapon_sprite, pose_skeleton_3d, sample_clip_pose
 from .orbit_guide import make_ortho_camera, project_point
+from .pipeline import _run_core
 
 VDTM_DIR = "vdtm"
+RVDTM_MAGIC = b"RVDTM\x00\x01\x00"
 
 # 14 smooth articulated bones (3-segment spine + rigid head + 8 limbs + 2 independent planted ankles)
 VDTM_BONES = (
@@ -844,6 +847,30 @@ def _bone_transforms_from_pose(
     return R_arr, t_arr
 
 
+def _pose_to_dual_quats(
+    rest_joints: dict[str, np.ndarray],
+    pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Convert one 3D pose state into 14 bone dual quaternions `(qr_14x4, qd_14x4)`."""
+    j_pose, part_R, _ = pose_state
+    R_b, t_b = _bone_transforms_from_pose(rest_joints, j_pose, part_R)
+    n_b = len(R_b)
+    qr_b = np.empty((n_b, 4), dtype=np.float64)
+    qd_b = np.empty((n_b, 4), dtype=np.float64)
+    for i in range(n_b):
+        q = _mat_to_quat(R_b[i])
+        w, x, y, z = q
+        tx, ty, tz = t_b[i]
+        qr_b[i] = q
+        qd_b[i] = np.array([
+            0.5 * (-tx * x - ty * y - tz * z),
+            0.5 * (tx * w + ty * z - tz * y),
+            0.5 * (-tx * z + ty * w + tz * x),
+            0.5 * (tx * y - ty * x + tz * w),
+        ], dtype=np.float64)
+    return qr_b, qd_b
+
+
 # --- Step 4: Bone-Local VDTM Renderer & Sprite-Sheet Baker -----------------------------------
 
 class OrbitVDTMProxy:
@@ -945,23 +972,8 @@ class OrbitVDTMProxy:
         self,
         pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Apply volume-preserving 12-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
-        j_pose, part_R, _ = pose_state
-        R_b, t_b = _bone_transforms_from_pose(self.rest_joints, j_pose, part_R)
-        n_b = len(R_b)
-        qr_b = np.empty((n_b, 4), dtype=np.float64)
-        qd_b = np.empty((n_b, 4), dtype=np.float64)
-        for i in range(n_b):
-            q = _mat_to_quat(R_b[i])
-            w, x, y, z = q
-            tx, ty, tz = t_b[i]
-            qr_b[i] = q
-            qd_b[i] = np.array([
-                0.5 * (-tx * x - ty * y - tz * z),
-                0.5 * (tx * w + ty * z - tz * y),
-                0.5 * (-tx * z + ty * w + tz * x),
-                0.5 * (tx * y - ty * x + tz * w),
-            ], dtype=np.float64)
+        """Apply volume-preserving 14-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
+        qr_b, qd_b = _pose_to_dual_quats(self.rest_joints, pose_state)
 
         # Blend dual quaternions with hemisphere alignment to the dominant bone (k=0)
         dom_qr = qr_b[self.bone_ids[:, 0]]
@@ -1353,3 +1365,382 @@ def bake_vdtm_sheet(
         "render_seconds": render_s,
         "per_facing_dirs": per_facing_dirs,
     }
+
+
+# --- Step 5: Compact Binary `.rvdtm` Runtime Exporter & GPU Baker (#11312) -------------------
+
+def _quantize_weights_u8(weights: np.ndarray) -> np.ndarray:
+    """Quantize `(N, 4)` float skin weights summing to 1.0 into `uint8` summing strictly to 255."""
+    scaled = np.clip(weights, 0.0, 1.0) * 255.0
+    base = np.floor(scaled).astype(np.int32)
+    rem = 255 - base.sum(axis=1)
+    frac = scaled - base
+    order = np.argsort(-frac, axis=1)
+    out = base.copy()
+    n = len(weights)
+    for k in range(4):
+        need = rem > k
+        if np.any(need):
+            rows = np.nonzero(need)[0]
+            cols = order[rows, k]
+            out[rows, cols] += 1
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _choose_vram_tex_dims(
+    u_span: float,
+    v_span: float,
+    num_views: int,
+    geom_bytes: int,
+    *,
+    max_tex_dim: int = 256,
+    max_vram_bytes: int = int(4.65 * 1024 * 1024),
+) -> tuple[int, int, int, int]:
+    """Pick multiples-of-8 `(tex_w, tex_h, depth_w, depth_h)` preserving aspect ratio under VRAM cap."""
+    aspect = max(0.35, min(2.0, u_span / max(v_span, 1e-4)))
+    if aspect <= 1.0:
+        th = max(32, (max_tex_dim // 8) * 8)
+        tw = max(32, int(round(th * aspect / 8.0)) * 8)
+    else:
+        tw = max(32, (max_tex_dim // 8) * 8)
+        th = max(32, int(round(tw / aspect / 8.0)) * 8)
+
+    def _vram(w: int, h: int) -> tuple[int, int, int]:
+        dw = max(32, ((w // 2 + 7) // 8) * 8)
+        dh = max(32, ((h // 2 + 7) // 8) * 8)
+        total = geom_bytes + 2576 + num_views * (w * h * 4 + dw * dh * 2)
+        return total, dw, dh
+
+    total, dw, dh = _vram(tw, th)
+    while total > max_vram_bytes and (tw > 48 or th > 48):
+        if th >= tw and th > 48:
+            th -= 8
+            tw = max(32, int(round(th * aspect / 8.0)) * 8)
+        elif tw > 48:
+            tw -= 8
+            th = max(32, int(round(tw / aspect / 8.0)) * 8)
+        else:
+            break
+        total, dw, dh = _vram(tw, th)
+    return tw, th, dw, dh
+
+
+def export_rvdtm(
+    char_dir: Path,
+    out_path: Path | None = None,
+    *,
+    proxy_glb: Path | None = None,
+    bank_dir: Path | None = None,
+    clips: list[str] | tuple[str, ...] = ("idle", "walk", "attack", "recoil"),
+    mocaps: list[tuple[str, Path, str | None, str | None]] | None = None,
+    weapon_hand: str = "l",
+    view_step: int = 1,
+    max_tex_dim: int = 256,
+    max_vram_mb: float = 4.65,
+    z_min: float = -1.5,
+    z_max: float = 1.5,
+) -> dict[str, Any]:
+    """Pack a 14-bone VDTM proxy, tight-cropped calibrated H3 views (<5 MB VRAM), modular
+    body/collar/head triangle slices, 3D weapon sockets, and skeletal clips into `.rvdtm` v1."""
+    from scipy.ndimage import distance_transform_edt
+
+    t0 = time.monotonic()
+    b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    p_glb = proxy_glb or (vdir / "proxy.glb")
+    if not p_glb.exists():
+        raise FileNotFoundError(f"VDTM proxy mesh not found at {p_glb}; run `puppet-studio orbit vdtm-proxy` first.")
+
+    proxy = OrbitVDTMProxy(
+        b_dir, p_glb, view_step=view_step, tex_res=256, depth_res=256,
+        cache_align=vdir / "aligned_mesh.npz",
+    )
+    n_v = len(proxy.V_rest)
+    if n_v > 65535:
+        raise ValueError(f"Proxy mesh has {n_v} vertices (> 65535 u16 index limit); remesh with --tris <= 20000.")
+
+    # Partition triangles into 3 contiguous slices so Full, BodyOnly, and HeadOnly are single draw ranges!
+    body_only_m = proxy.body_tri_mask & (~proxy.head_tri_mask)
+    collar_m = proxy.body_tri_mask & proxy.head_tri_mask
+    head_only_m = (~proxy.body_tri_mask) & proxy.head_tri_mask
+    F_sorted = np.concatenate([proxy.F[body_only_m], proxy.F[collar_m], proxy.F[head_only_m]], axis=0).astype("<u2")
+    body_only_indices = int(body_only_m.sum()) * 3
+    collar_end_index = (int(body_only_m.sum()) + int(collar_m.sum())) * 3
+    index_count = int(len(F_sorted)) * 3
+
+    # Pack 32-byte GPU vertices: pos_rest(3f), norm_rest(3f), bone_ids(4B), bone_weights(4B)
+    w_u8 = _quantize_weights_u8(proxy.bone_w)
+    b_u8 = np.clip(proxy.bone_ids, 0, 255).astype(np.uint8)
+    vtx_dtype = np.dtype([
+        ("pos", "<f4", (3,)),
+        ("norm", "<f4", (3,)),
+        ("bids", "u1", (4,)),
+        ("bw", "u1", (4,)),
+    ])
+    vtx_arr = np.empty(n_v, dtype=vtx_dtype)
+    vtx_arr["pos"] = proxy.V_rest.astype(np.float32)
+    vtx_arr["norm"] = proxy.N_rest.astype(np.float32)
+    vtx_arr["bids"] = b_u8
+    vtx_arr["bw"] = w_u8
+    vtx_bytes = vtx_arr.tobytes()
+    idx_bytes = F_sorted.tobytes()
+
+    # Compute union tight UV bounding box across all calibrated cutouts (+3% margin)
+    full_ims: list[Image.Image] = []
+    u_min, v_min, u_max, v_max = 1.0, 1.0, 0.0, 0.0
+    for f in proxy.view_frames:
+        im = Image.open(b_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA")
+        full_ims.append(im)
+        a = np.asarray(im)[..., 3] > 16
+        if np.any(a):
+            ys, xs = np.nonzero(a)
+            u_min = min(u_min, float(xs.min()) / im.width)
+            v_min = min(v_min, float(ys.min()) / im.height)
+            u_max = max(u_max, float(xs.max() + 1) / im.width)
+            v_max = max(v_max, float(ys.max() + 1) / im.height)
+    if u_max <= u_min or v_max <= v_min:
+        u_min, v_min, u_max, v_max = 0.0, 0.0, 1.0, 1.0
+    margin = 0.03
+    u_min = max(0.0, u_min - margin)
+    v_min = max(0.0, v_min - margin)
+    u_max = min(1.0, u_max + margin)
+    v_max = min(1.0, v_max + margin)
+
+    n_views = len(proxy.view_frames)
+    tex_w, tex_h, depth_w, depth_h = _choose_vram_tex_dims(
+        u_max - u_min,
+        v_max - v_min,
+        n_views,
+        len(vtx_bytes) + len(idx_bytes),
+        max_tex_dim=max_tex_dim,
+        max_vram_bytes=int(max_vram_mb * 1024 * 1024),
+    )
+
+    blob = bytearray()
+
+    def _append_chunk(data: bytes) -> dict[str, int]:
+        while len(blob) % 4 != 0:
+            blob.append(0)
+        off = len(blob)
+        blob.extend(data)
+        return {"offset": off, "length": len(data)}
+
+    vertices_chunk = _append_chunk(vtx_bytes)
+    indices_chunk = _append_chunk(idx_bytes)
+
+    view_color_chunks: list[dict[str, int]] = []
+    view_depth_chunks: list[dict[str, int]] = []
+    views_meta: list[dict[str, Any]] = []
+    z_span = max(z_max - z_min, 1e-4)
+
+    for ci, (f, cam, full_im) in enumerate(zip(proxy.view_frames, proxy.view_cams, full_ims)):
+        # Crop + resize color cutout, inpaint interior RGB into 10px edge margin while preserving true alpha
+        cx0 = int(round(u_min * full_im.width))
+        cy0 = int(round(v_min * full_im.height))
+        cx1 = max(cx0 + 1, int(round(u_max * full_im.width)))
+        cy1 = max(cy0 + 1, int(round(v_max * full_im.height)))
+        cropped = full_im.crop((cx0, cy0, cx1, cy1)).resize((tex_w, tex_h), Image.LANCZOS)
+        arr = np.asarray(cropped, dtype=np.float32)
+        fg = arr[..., 3] > 200.0
+        out_rgba = arr.copy()
+        if fg.any() and not fg.all():
+            dist, idx_ed = distance_transform_edt(~fg, return_indices=True)
+            near = (~fg) & (dist <= 10.0)
+            out_rgba[near, :3] = arr[idx_ed[0][near], idx_ed[1][near], :3]
+        buf_c = io.BytesIO()
+        Image.fromarray(out_rgba.clip(0, 255).astype(np.uint8), "RGBA").save(buf_c, format="PNG", optimize=True)
+        view_color_chunks.append(_append_chunk(buf_c.getvalue()))
+
+        # Crop rest-pose depth buffer to the exact same UV box and encode as lossless 16-bit PNG (0 = background)
+        zb = proxy.view_zbuf[ci]
+        dz_h, dz_w = zb.shape
+        dx0 = int(round(u_min * dz_w))
+        dy0 = int(round(v_min * dz_h))
+        dx1 = max(dx0 + 1, int(round(u_max * dz_w)))
+        dy1 = max(dy0 + 1, int(round(v_max * dz_h)))
+        zb_crop = zb[dy0:dy1, dx0:dx1]
+        ys_d = np.clip(np.round(np.linspace(0, zb_crop.shape[0] - 1, depth_h)).astype(np.int32), 0, zb_crop.shape[0] - 1)
+        xs_d = np.clip(np.round(np.linspace(0, zb_crop.shape[1] - 1, depth_w)).astype(np.int32), 0, zb_crop.shape[1] - 1)
+        zb_rs = zb_crop[np.ix_(ys_d, xs_d)]
+        valid = zb_rs > -1e8
+        norm_z = np.clip((zb_rs - z_min) / z_span, 0.0, 1.0)
+        z_u16 = np.where(valid, np.maximum(1, np.round(norm_z * 65535.0).astype(np.int32)), 0).astype(np.uint16)
+        buf_d = io.BytesIO()
+        Image.fromarray(z_u16).save(buf_d, format="PNG")
+        view_depth_chunks.append(_append_chunk(buf_d.getvalue()))
+
+        views_meta.append({
+            "frame": int(f),
+            "yaw_deg": float(cam.get("azimuth_deg", 0.0)),
+            "location": [float(x) for x in cam["location"]],
+            "target": [float(x) for x in cam["target"]],
+            "right": [float(x) for x in cam["right"]],
+            "up": [float(x) for x in cam["up"]],
+            "v_to_cam": [float(x) for x in cam["v_to_cam"]],
+            "ortho_scale": float(cam["ortho_scale"]),
+            "uv_min": [round(cx0 / full_im.width, 6), round(cy0 / full_im.height, 6)],
+            "uv_max": [round(cx1 / full_im.width, 6), round(cy1 / full_im.height, 6)],
+        })
+
+    # Pack embedded 3D skeletal clips (procedural + optional retargeted glTF mocaps)
+    clips_meta: list[dict[str, Any]] = []
+
+    def _pack_clip_frames(
+        cname: str,
+        fps_val: float,
+        looping: bool,
+        pose_list: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]],
+    ) -> None:
+        rows: list[np.ndarray] = []
+        for pstate in pose_list:
+            qr_b, qd_b = _pose_to_dual_quats(proxy.rest_joints, pstate)
+            dq_flat = np.concatenate([qr_b, qd_b], axis=1).astype("<f4").ravel()
+            sw = pstate[2]
+            side_v = sw.get("side")
+            if side_v is None:
+                side_v = _norm(np.cross(sw["dir"], sw["flat"]))
+            sock_flat = np.array([
+                sw["grip"][0], sw["grip"][1], sw["grip"][2],
+                sw["dir"][0], sw["dir"][1], sw["dir"][2],
+                side_v[0], side_v[1], side_v[2],
+                sw["flat"][0], sw["flat"][1], sw["flat"][2],
+                float(sw["len"]),
+            ], dtype="<f4")
+            rows.append(np.concatenate([dq_flat, sock_flat]))
+        raw_c = np.concatenate(rows).tobytes() if rows else b""
+        clips_meta.append({
+            "name": cname,
+            "fps": float(fps_val),
+            "looping": bool(looping),
+            "frame_count": len(pose_list),
+            "has_weapon": True,
+            "chunk": _append_chunk(raw_c),
+        })
+
+    for cname in clips:
+        if cname not in CLIPS:
+            raise ValueError(f"Unknown built-in clip {cname!r}; expected one of {CLIPS}")
+        cdef = CLIP_DEFAULTS[cname]
+        nf = int(cdef["frames"])
+        cfps = float(cdef["fps"])
+        cloop = bool(cdef.get("loop", True))
+        poses: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]] = []
+        for fi in range(nf):
+            pp = sample_clip_pose(cname, fi / float(nf))
+            pp["weapon_hand"] = weapon_hand
+            poses.append(pose_skeleton_3d(proxy.rest_joints, pp))
+        _pack_clip_frames(cname, cfps, cloop, poses)
+
+    if mocaps:
+        from .orbit_mocap import load_mocap_clip
+
+        for mname, mpath, mclip, mhand in mocaps:
+            mposes, mfps, _ = load_mocap_clip(
+                mpath, proxy.rest_joints, clip_name=mclip, frames_count=24, fps=16,
+                weapon_hand=mhand or weapon_hand,
+            )
+            _pack_clip_frames(mname, float(mfps), False, mposes)
+
+    # Canonical 3D attachment sockets
+    rj = proxy.rest_joints
+    l_grip = rj["l_wrist"] + 0.30 * (rj["l_wrist"] - rj["l_elbow"])
+    r_grip = rj["r_wrist"] + 0.30 * (rj["r_wrist"] - rj["r_elbow"])
+    sockets = [
+        {"name": "weapon_l", "bone_index": VDTM_BONES.index("forearm_l"), "rest_pos": [float(x) for x in l_grip], "rest_dir": [0.0, 1.0, 0.0]},
+        {"name": "weapon_r", "bone_index": VDTM_BONES.index("forearm_r"), "rest_pos": [float(x) for x in r_grip], "rest_dir": [0.0, 1.0, 0.0]},
+        {"name": "head_attach", "bone_index": VDTM_BONES.index("head"), "rest_pos": [float(x) for x in rj["head"]], "rest_dir": [0.0, 1.0, 0.0]},
+    ]
+
+    header = {
+        "version": 1,
+        "name": char_dir.name,
+        "target": [float(x) for x in proxy.target],
+        "ortho_scale": float(proxy.ortho_scale),
+        "pitch_deg": float(proxy.pitch_deg),
+        "z_min": float(z_min),
+        "z_max": float(z_max),
+        "bone_names": list(VDTM_BONES),
+        "rest_joints": {k: [float(x) for x in v] for k, v in rj.items()},
+        "vertex_count": n_v,
+        "index_count": index_count,
+        "body_only_indices": body_only_indices,
+        "collar_end_index": collar_end_index,
+        "tex_width": tex_w,
+        "tex_height": tex_h,
+        "depth_width": depth_w,
+        "depth_height": depth_h,
+        "views": views_meta,
+        "sockets": sockets,
+        "clips": clips_meta,
+        "vertices_chunk": vertices_chunk,
+        "indices_chunk": indices_chunk,
+        "view_color_chunks": view_color_chunks,
+        "view_depth_chunks": view_depth_chunks,
+    }
+    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+
+    dst = out_path or (char_dir / "build" / "vdtm.rvdtm")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with dst.open("wb") as fh:
+        fh.write(RVDTM_MAGIC)
+        fh.write(struct.pack("<II", len(header_bytes), len(blob)))
+        fh.write(header_bytes)
+        fh.write(blob)
+
+    disk_bytes = dst.stat().st_size
+    vram_bytes = len(vtx_bytes) + len(idx_bytes) + 2576 + n_views * (tex_w * tex_h * 4 + depth_w * depth_h * 2)
+    return {
+        "status": "ok",
+        "rvdtm": str(dst),
+        "name": char_dir.name,
+        "disk_bytes": disk_bytes,
+        "disk_mb": round(disk_bytes / (1024 * 1024), 3),
+        "vram_bytes": vram_bytes,
+        "vram_mb": round(vram_bytes / (1024 * 1024), 3),
+        "vertices": n_v,
+        "triangles": index_count // 3,
+        "views": n_views,
+        "tex_size": [tex_w, tex_h],
+        "depth_size": [depth_w, depth_h],
+        "clips": [c["name"] for c in clips_meta],
+        "seconds": round(time.monotonic() - t0, 2),
+    }
+
+
+def bake_rvdtm_gpu(
+    rvdtm_path: Path,
+    *,
+    clip: str = "walk",
+    facing: str = "all8",
+    out_dir: Path,
+    head_rvdtm: Path | None = None,
+    weapon_path: Path | None = None,
+    pitch_deg: float | None = None,
+    height: int = 160,
+    frames_count: int | None = None,
+    per_facing_root: Path | None = None,
+) -> dict[str, Any]:
+    """Bake an offline sprite sheet directly from a `.rvdtm` binary using `puppet-studio-core` on GPU."""
+    cmd = [
+        "vdtm-bake", str(rvdtm_path),
+        "--clip", clip,
+        "--facing", facing,
+        "--out-dir", str(out_dir),
+        "--height", str(height),
+    ]
+    if head_rvdtm is not None:
+        cmd.extend(["--head", str(head_rvdtm)])
+    if weapon_path is not None:
+        cmd.extend([
+            "--weapon", str(weapon_path),
+            "--weapon-grip-u", "0.5",
+            "--weapon-grip-v", "0.81",
+        ])
+    if pitch_deg is not None:
+        cmd.extend(["--pitch", f"{pitch_deg:.3f}"])
+    if frames_count is not None:
+        cmd.extend(["--frames", str(frames_count)])
+    if per_facing_root is not None:
+        cmd.extend(["--per-facing-root", str(per_facing_root)])
+    stdout, _ = _run_core(cmd)
+    return json.loads(stdout)

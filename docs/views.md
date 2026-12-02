@@ -265,14 +265,16 @@ baking, zero Blender):
 - `puppet-studio orbit bake <char> --clip walk|attack|... --facing all8 [--interp] [--mocap file.glb]`: bakes
   bone-local directional view-bank animations (or 2.5D optical-flow warped animations with `--interp`)
   with dynamic 3D Z-order directly into standard sprite sheets (`sheet.png` + `sheet-manifest.json`).
-- `puppet-studio orbit vdtm-proxy <char> --comfy HOST:PORT` + `puppet-studio orbit vdtm-bake <char> --clip ... --facing all8 [--outfit-dir <dir>] [--head-dir <dir>] [--pitch 35] [--weapon <png>] [--mocap <file.glb>]`:
+- `puppet-studio orbit vdtm-proxy <char> --comfy HOST:PORT` + `puppet-studio orbit vdtm-export <char> [--mocap name=file.glb]` + `puppet-studio orbit vdtm-bake <char> [--gpu] --clip ... --facing all8 [--outfit-dir <dir>] [--head-dir <dir>] [--pitch 35] [--weapon <png>] [--mocap <file.glb>]`:
   generates a fast ~20–35 s 4-view `Hunyuan3D-2mv` 3D proxy from the orbit's 4 cardinal cutouts
   with uniform Blender voxel remeshing (eliminating sliver triangles), aligns it to the calibrated
   8-view cutouts, computes topological Laplacian heat-diffusion skin weights onto a 14-bone
   Dual-Quaternion-skinned rig (3-segment curved spine, rigid isolated head/horns, independent
-  planted ankles), and bakes Bone-Local VDTM sprite sheets sampling the unbaked 24-angle H3
-  paintings directly (~20 FPS CPU, zero splat baking or distillation) with optional Z-buffered
-  modular `--outfit-dir` / `--head-dir` swaps across shared-guide proxies.
+  planted ankles), exports a portable compact binary `.rvdtm` runtime asset (<5 MB VRAM, tight-cropped
+  RGBA8 view array + 16-bit rest-depth array + modular body/collar/head triangle slices + sockets +
+  skeletal clips) rendered in real time by the zero-unsafe WGSL/wgpu crate `crates/rvdtm` (and
+  `puppet-studio-core vdtm-inspect|vdtm-render|vdtm-bake|vdtm-bench|vdtm-batch`), and bakes offline
+  sprite sheets on GPU (`--gpu`) or CPU from the exact same `.rvdtm` / proxy asset with zero splat baking.
 
 Not yet: wiring multi-facing walkers directly into Rusty Tales' live `overhead` area renderer.
 

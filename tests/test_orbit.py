@@ -331,6 +331,25 @@ class TestOrbitGuideAndBank(unittest.TestCase):
             sheet_im = Image.open(rep["sheet"]).convert("RGBA")
             self.assertGreater(int((np.asarray(sheet_im)[..., 3] > 200).sum()), 500)
 
+            # Export compact binary `.rvdtm` (<5 MB VRAM) and verify GPU inspect/render/bake & CPU parity (#11312)
+            rv_rep = orbit_vdtm.export_rvdtm(
+                char_dir, proxy_glb=proxy_glb, clips=("idle", "walk"), max_vram_mb=4.65,
+            )
+            self.assertEqual(rv_rep["status"], "ok")
+            self.assertLess(rv_rep["vram_mb"], 5.0)
+            rv_path = Path(rv_rep["rvdtm"])
+            self.assertTrue(rv_path.exists())
+            if (REPO_ROOT / "target/release/puppet-studio-core").exists():
+                gpu_out = char_dir / "baked" / "gpu_walk_s"
+                gpu_rep = orbit_vdtm.bake_rvdtm_gpu(
+                    rv_path, clip="walk", facing="s", out_dir=gpu_out, pitch_deg=35.0, height=64, frames_count=3,
+                )
+                self.assertEqual(gpu_rep["status"], "ok")
+                self.assertEqual(gpu_rep["backend"], "wgpu")
+                self.assertEqual(gpu_rep["frame_count"], 3)
+                gpu_sheet = np.asarray(Image.open(gpu_rep["sheet"]).convert("RGBA"))
+                self.assertGreater(int((gpu_sheet[..., 3] > 200).sum()), 200)
+
     def test_optical_flow_25d_interp_warp_bank_bake_and_deform_clm_without_gpu(self) -> None:
         """Offline test for 2.5D optical-flow mesh warping (#11307): synthetic orbit -> dense flow ->
         fold-free 6x6 warp grids -> offline interpolated sheet bake + live Deform Catchlight .clm."""

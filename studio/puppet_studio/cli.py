@@ -267,9 +267,22 @@ def main(argv: list[str] | None = None) -> int:
     o_vb.add_argument("--fps", type=int, default=None)
     o_vb.add_argument("--weapon", type=Path, default=None, help="Standalone weapon PNG composited with exact 3D Z-buffer occlusion")
     o_vb.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon (default: l)")
-    o_vb.add_argument("--mocap", type=Path, default=None, help="Humanoid glTF/GLB mocap file to retarget onto the 12-bone DQS rig")
+    o_vb.add_argument("--mocap", type=Path, default=None, help="Humanoid glTF/GLB mocap file to retarget onto the 14-bone DQS rig")
     o_vb.add_argument("--mocap-clip", default=None, help="Animation clip name inside --mocap (defaults to first animation)")
+    o_vb.add_argument("--rvdtm", type=Path, default=None, help="Bake directly on GPU from an exported `.rvdtm` binary via `puppet-studio-core`")
+    o_vb.add_argument("--head-rvdtm", type=Path, default=None, help="Modular head `.rvdtm` swapped on GPU during `--rvdtm` / `--gpu` bake")
+    o_vb.add_argument("--gpu", action="store_true", help="Use GPU `puppet-studio-core vdtm-bake` (auto-exporting `<char>/build/vdtm.rvdtm` if missing)")
     o_vb.add_argument("--out-dir", type=Path, default=None)
+
+    o_ve = osub.add_parser("vdtm-export", help="Export a portable compact binary `.rvdtm` runtime asset (<5 MB VRAM) with clips, sockets & modular slices")
+    o_ve.add_argument("char_dir", type=Path)
+    o_ve.add_argument("--out", type=Path, default=None, help="Output `.rvdtm` path (defaults to `<char>/build/vdtm.rvdtm`)")
+    o_ve.add_argument("--proxy", type=Path, default=None, help="Explicit `.glb` proxy mesh")
+    o_ve.add_argument("--clips", default="idle,walk,attack,recoil", help="Comma-separated built-in 3D clips to embed")
+    o_ve.add_argument("--mocap", action="append", default=[], help="Retargeted GLB/glTF mocap clip as NAME=PATH[:CLIP[:l|r]] (repeatable)")
+    o_ve.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon socket in built-in clips")
+    o_ve.add_argument("--max-tex-dim", type=int, default=256, help="Max tight-cropped view texture dimension (default 256)")
+    o_ve.add_argument("--max-vram-mb", type=float, default=4.65, help="Hard GPU VRAM budget in MB (default 4.65 < 5 MB)")
 
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
@@ -673,26 +686,81 @@ def main(argv: list[str] | None = None) -> int:
                     target_tris=args.tris,
                     four_view=not args.two_view,
                 )
+            elif args.orbit_cmd == "vdtm-export":
+                from . import orbit_vdtm
+
+                def _parse_vdtm_mocaps(items: list[str]) -> list[tuple[str, Path, str | None, str | None]]:
+                    out_mc: list[tuple[str, Path, str | None, str | None]] = []
+                    for item in items:
+                        if "=" not in item:
+                            raise ValueError(f"--mocap expects NAME=PATH[:CLIP[:l|r]], got {item!r}")
+                        name, rest = item.split("=", 1)
+                        parts = rest.split(":")
+                        mpath = Path(parts[0])
+                        mclip = parts[1] if len(parts) > 1 and parts[1] else None
+                        mhand = parts[2] if len(parts) > 2 and parts[2] else None
+                        out_mc.append((name.strip(), mpath, mclip, mhand))
+                    return out_mc
+
+                clips_list = [c.strip() for c in args.clips.split(",") if c.strip()]
+                rep = orbit_vdtm.export_rvdtm(
+                    args.char_dir,
+                    out_path=args.out,
+                    proxy_glb=args.proxy,
+                    clips=clips_list,
+                    mocaps=_parse_vdtm_mocaps(args.mocap) or None,
+                    weapon_hand=args.weapon_hand,
+                    max_tex_dim=args.max_tex_dim,
+                    max_vram_mb=args.max_vram_mb,
+                )
             elif args.orbit_cmd == "vdtm-bake":
                 from . import orbit_vdtm
 
-                rep = orbit_vdtm.bake_vdtm_sheet(
-                    args.char_dir,
-                    proxy_glb=args.proxy,
-                    outfit_dir=args.outfit_dir,
-                    head_dir=args.head_dir,
-                    clip=args.clip,
-                    facing=args.facing,
-                    height=args.height,
-                    pitch_deg=args.pitch,
-                    frames_count=args.frames,
-                    fps=args.fps,
-                    weapon_path=args.weapon,
-                    weapon_hand=args.weapon_hand,
-                    mocap_path=args.mocap,
-                    mocap_clip=args.mocap_clip,
-                    out_dir=args.out_dir,
-                )
+                if args.rvdtm is not None or args.gpu:
+                    body_root = args.outfit_dir or args.char_dir
+                    rv_path = args.rvdtm or (body_root / "build" / "vdtm.rvdtm")
+                    if not rv_path.exists():
+                        orbit_vdtm.export_rvdtm(body_root, out_path=rv_path, proxy_glb=args.proxy, weapon_hand=args.weapon_hand)
+                    head_rv = args.head_rvdtm
+                    if head_rv is None and args.head_dir is not None:
+                        head_rv = args.head_dir / "build" / "vdtm.rvdtm"
+                        if not head_rv.exists():
+                            orbit_vdtm.export_rvdtm(args.head_dir, out_path=head_rv, weapon_hand=args.weapon_hand)
+                    elif head_rv is None and args.outfit_dir is not None and args.outfit_dir.resolve() != args.char_dir.resolve():
+                        head_rv = args.char_dir / "build" / "vdtm.rvdtm"
+                        if not head_rv.exists():
+                            orbit_vdtm.export_rvdtm(args.char_dir, out_path=head_rv, weapon_hand=args.weapon_hand)
+                    out_dir = args.out_dir or (args.char_dir / "baked" / f"vdtm_{args.clip}_{args.facing}")
+                    rep = orbit_vdtm.bake_rvdtm_gpu(
+                        rv_path,
+                        clip=args.clip,
+                        facing=args.facing,
+                        out_dir=out_dir,
+                        head_rvdtm=head_rv,
+                        weapon_path=args.weapon,
+                        pitch_deg=args.pitch,
+                        height=args.height,
+                        frames_count=args.frames,
+                        per_facing_root=(args.char_dir / "baked") if args.out_dir is None else None,
+                    )
+                else:
+                    rep = orbit_vdtm.bake_vdtm_sheet(
+                        args.char_dir,
+                        proxy_glb=args.proxy,
+                        outfit_dir=args.outfit_dir,
+                        head_dir=args.head_dir,
+                        clip=args.clip,
+                        facing=args.facing,
+                        height=args.height,
+                        pitch_deg=args.pitch,
+                        frames_count=args.frames,
+                        fps=args.fps,
+                        weapon_path=args.weapon,
+                        weapon_hand=args.weapon_hand,
+                        mocap_path=args.mocap,
+                        mocap_clip=args.mocap_clip,
+                        out_dir=args.out_dir,
+                    )
             else:
                 rep = orbit.run_wardrobe_orbit(
                     args.wardrobe_dir,
