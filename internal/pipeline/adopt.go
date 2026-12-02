@@ -575,6 +575,9 @@ func Adopt(charDir string) (*Manifest, error) {
 			rigSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/vdtm/cloth.json"))
 		}
 	}
+	if art, ok := makeArtifact(absDir, "fitted_joints", "Mesh-Fitted Skeleton Joints", "orbit/vdtm/fitted_joints.json", ArtifactJSON); ok {
+		rigSt.Outputs = append(rigSt.Outputs, art)
+	}
 	if m.Concept.Rig == "" {
 		m.Concept.Rig = "humanoid"
 	}

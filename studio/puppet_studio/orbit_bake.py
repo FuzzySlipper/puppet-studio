@@ -176,8 +176,8 @@ def sample_clip_pose(clip: str, u: float, root_yaw: float = 0.0) -> dict[str, fl
             "head_yaw": 7.0 * s,
             "arm_r_out": -10.0, "arm_r_fwd": -28.0 * s + 4.0, "elbow_r_flex": 12.0 + 14.0 * max(0.0, -s),
             "arm_l_out": -6.0, "arm_l_fwd": 26.0 * s + 10.0, "elbow_l_flex": 18.0 + 12.0 * max(0.0, s),
-            "thigh_r_out": -4.0, "thigh_r_fwd": 28.0 * s, "knee_r_bend": 6.0 + 38.0 * max(0.0, c),
-            "thigh_l_out": -4.0, "thigh_l_fwd": -28.0 * s, "knee_l_bend": 6.0 + 38.0 * max(0.0, -c),
+            "thigh_r_out": -1.5, "thigh_r_fwd": 26.0 * s, "knee_r_bend": 6.0 + 34.0 * max(0.0, c),
+            "thigh_l_out": -1.5, "thigh_l_fwd": -26.0 * s, "knee_l_bend": 6.0 + 34.0 * max(0.0, -c),
             "bob_y": -0.025 * abs(s),
             "sword_pitch": -32.0 + 8.0 * s,
         }

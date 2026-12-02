@@ -983,14 +983,26 @@ def _stabilized_foot_rot(
     R_hip: np.ndarray,
     side: str,
 ) -> np.ndarray:
-    """Compute planted/level ankle rotation for `foot_r` / `foot_l` so feet never flip backward with the shin."""
+    """Compute planted/level ankle rotation for `foot_r` / `foot_l` so feet never flip backward with the shin
+    and rest-pose stance turnout straightens naturally toward the stride direction while walking."""
     ankle_live = j_pose[f"{side}_ankle"]
     ankle_rest = rest_j[f"{side}_ankle"]
     # Keep foot yaw aligned with character/leg facing (`R_hip`), and keep pitch near horizontal when planted!
     lift_m = max(0.0, float(ankle_live[1] - ankle_rest[1]))
+    stride_m = float(np.hypot(ankle_live[0] - ankle_rest[0], ankle_live[2] - ankle_rest[2]))
+    # Counter-rotate excessive outward stance toe-out (> 5 deg) during active locomotion to prevent duck-walking
+    R_base = R_hip
+    if f"{side}_toe" in rest_j and (stride_m > 0.015 or lift_m > 0.015):
+        fv = rest_j[f"{side}_toe"] - ankle_rest
+        turnout_deg = math.degrees(math.atan2(float(fv[0]), max(float(fv[2]), 1e-4)))
+        excess = turnout_deg - 5.0 if turnout_deg > 5.0 else (turnout_deg + 5.0 if turnout_deg < -5.0 else 0.0)
+        if abs(excess) > 0.5:
+            motion_blend = min(1.0, max(stride_m / 0.08, lift_m / 0.05))
+            corr_deg = float(np.clip(-0.70 * excess * motion_blend, -16.0, 16.0))
+            R_base = R_hip @ _rot_y(corr_deg)
     # Blend only 0..25% of shin tilt when foot is lifted mid-stride; stay 100% level on ground contact
     tilt_alpha = min(0.25, lift_m / 0.28 * 0.25)
-    return _slerp_rot(R_hip, R_shin, tilt_alpha)
+    return _slerp_rot(R_base, R_shin, tilt_alpha)
 
 
 def _bone_transforms_from_pose(
@@ -1352,6 +1364,29 @@ class OrbitVDTMProxy:
                 cache_align.parent.mkdir(parents=True, exist_ok=True)
                 np.savez(cache_align, verts=self.V_rest.astype(np.float32), faces=self.F.astype(np.int32))
                 cache_align.with_suffix(".json").write_text(json.dumps(self.align_info, indent=2) + "\n")
+
+        # Fit rest joints onto the actual aligned mesh anatomy (e.g., real neck, shoulders, wrists,
+        # and boot tips) before skinning, and honor any explicit per-character `joints_override.json`.
+        guide_joints = {k: v.copy() for k, v in self.rest_joints.items()}
+        if hasattr(self.rig, "fit_joints"):
+            self.rest_joints = self.rig.fit_joints(self.V_rest, self.rest_joints)
+        override_path = proxy_glb.parent / "joints_override.json"
+        if override_path.is_file():
+            ov = json.loads(override_path.read_text())
+            ov_map = ov.get("joints", ov) if isinstance(ov, dict) else {}
+            for k, v in ov_map.items():
+                if k in self.rest_joints and isinstance(v, (list, tuple)) and len(v) == 3:
+                    self.rest_joints[k] = np.array(v, dtype=np.float64)
+        if cache_align is not None:
+            fitted_doc = {
+                "rig": self.rig.id,
+                "joints": {k: [round(float(x), 4) for x in v] for k, v in self.rest_joints.items()},
+                "deltas_cm": {
+                    k: [round(float((self.rest_joints[k][i] - guide_joints[k][i]) * 100.0), 2) for i in range(3)]
+                    for k in self.rest_joints if k in guide_joints
+                },
+            }
+            (cache_align.parent / "fitted_joints.json").write_text(json.dumps(fitted_doc, indent=2) + "\n")
 
         self.N_rest = compute_vertex_normals(self.V_rest, self.F)
         base_bids, base_bw = self.rig.skin_weights(self.V_rest, self.F, self.rest_joints)

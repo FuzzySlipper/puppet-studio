@@ -432,6 +432,50 @@ class TestQuadrupedPipeline(unittest.TestCase):
             self.assertEqual({a["name"] for a in doc["animations"]}, {"idle", "walk", "attack", "recoil"})
             self.assertEqual(doc["nodes"][1 + bones.index("chest")]["children"][0], 1 + bones.index("neck"))
 
+    def test_fit_humanoid_joints_snaps_neck_and_preserves_robed_legs(self) -> None:
+        # Synthetic upright humanoid mesh whose real neck sits 8cm higher than a rough guide mannequin.
+        pts = []
+        rng = np.random.default_rng(7)
+        # Head ellipsoid centered at y=1.67
+        u = rng.normal(size=(400, 3)); u /= np.linalg.norm(u, axis=1, keepdims=True)
+        pts.append(u * np.array([0.085, 0.095, 0.09]) + np.array([0.0, 1.67, 0.0]))
+        # Narrow neck cylinder y=1.52..1.58
+        th = rng.uniform(0, 2 * np.pi, 200); yy = rng.uniform(1.52, 1.58, 200)
+        pts.append(np.column_stack([0.055 * np.cos(th), yy, 0.055 * np.sin(th)]))
+        # Wide shoulders + torso y=0.88..1.50
+        th = rng.uniform(0, 2 * np.pi, 1000); yy = rng.uniform(0.88, 1.50, 1000)
+        rx = np.where(yy > 1.38, 0.21, 0.14)
+        pts.append(np.column_stack([rx * np.cos(th), yy, 0.09 * np.sin(th)]))
+        # Floor-length skirt cone y=0.0..0.88 (no leg gap -> leg joints must stay at guide!)
+        th = rng.uniform(0, 2 * np.pi, 800); yy = rng.uniform(0.0, 0.88, 800)
+        pts.append(np.column_stack([0.18 * np.cos(th), yy, 0.14 * np.sin(th)]))
+        V = np.vstack(pts)
+
+        guide = {
+            "head": np.array([0.0, 1.59, 0.0]),
+            "neck": np.array([0.0, 1.43, 0.0]),
+            "r_shoulder": np.array([-0.19, 1.36, 0.0]),
+            "r_elbow": np.array([-0.28, 1.10, 0.0]),
+            "r_wrist": np.array([-0.36, 0.85, 0.0]),
+            "l_shoulder": np.array([0.19, 1.36, 0.0]),
+            "l_elbow": np.array([0.28, 1.10, 0.0]),
+            "l_wrist": np.array([0.36, 0.85, 0.0]),
+            "r_hip": np.array([-0.10, 0.88, 0.0]),
+            "r_knee": np.array([-0.11, 0.46, 0.0]),
+            "r_ankle": np.array([-0.12, 0.06, 0.0]),
+            "r_toe": np.array([-0.13, 0.0, 0.10]),
+            "l_hip": np.array([0.10, 0.88, 0.0]),
+            "l_knee": np.array([0.11, 0.46, 0.0]),
+            "l_ankle": np.array([0.12, 0.06, 0.0]),
+            "l_toe": np.array([0.13, 0.0, 0.10]),
+        }
+        fitted = rigs.fit_humanoid_joints_to_mesh(V, guide)
+        self.assertGreater(fitted["neck"][1], 1.48)
+        self.assertGreater(fitted["head"][1], 1.62)
+        # No leg gap in skirt -> hip/knee/ankle stay untouched
+        np.testing.assert_allclose(fitted["l_hip"], guide["l_hip"])
+        np.testing.assert_allclose(fitted["l_ankle"], guide["l_ankle"])
+
 
 if __name__ == "__main__":
     unittest.main()

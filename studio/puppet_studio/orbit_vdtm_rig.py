@@ -268,6 +268,168 @@ class HumanoidRig:
 
         return FIGURE_HEIGHT_M
 
+    def fit_joints(self, V: np.ndarray, guide_joints: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """Snap upright humanoid guide joints onto the actual aligned proxy mesh landmarks.
+
+        Each region (head/neck, left/right arms, legs/boots) only snaps when the mesh shows
+        clean anatomical separation and the delta stays within a sane envelope of the guide;
+        otherwise that region keeps its guide joint so robed/caped figures stay unaffected.
+        """
+        return fit_humanoid_joints_to_mesh(V, guide_joints)
+
+
+def fit_humanoid_joints_to_mesh(V: np.ndarray, guide: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Fit upright humanoid guide joints to the actual aligned proxy mesh silhouette & limb centerlines."""
+    out = {k: np.array(v, dtype=np.float64) for k, v in guide.items()}
+    if len(V) < 64:
+        return out
+
+    ymin = float(np.percentile(V[:, 1], 0.2))
+    ymax = float(np.percentile(V[:, 1], 99.9))
+    H = max(ymax - ymin, 0.4)
+    g_ymin = min(float(guide["r_toe"][1]), float(guide["l_toe"][1]))
+    g_head_top = float(guide["head"][1] + 0.55 * (guide["head"][1] - guide["neck"][1]))
+    g_H = max(g_head_top - g_ymin, 0.4)
+    h_scale = H / g_H
+
+    def y_scaled(k: str) -> float:
+        return ymin + (float(guide[k][1]) - g_ymin) * h_scale
+
+    def accept(k: str, cand: np.ndarray, max_dist: float = 0.16, max_dy: float = 0.14) -> None:
+        delta = cand - guide[k]
+        if abs(float(delta[1])) <= max_dy and float(np.linalg.norm(delta)) <= max_dist:
+            out[k] = cand.astype(np.float64)
+
+    x_mid = 0.5 * float(guide["r_hip"][0] + guide["l_hip"][0])
+    z_mid = 0.5 * float(guide["r_hip"][2] + guide["l_hip"][2])
+
+    # --- 1. Neck & Head ---
+    neck_cands = []
+    for y in np.linspace(ymin + 0.78 * H, ymin + 0.93 * H, 48):
+        sl = V[(np.abs(V[:, 1] - y) < 0.014) & (np.abs(V[:, 0] - x_mid) < 0.16) & (V[:, 2] > z_mid - 0.18)]
+        if len(sl) >= 8:
+            w = float(sl[:, 0].max() - sl[:, 0].min())
+            neck_cands.append((w, y, float(sl[:, 0].mean()), float(sl[:, 2].mean())))
+    if neck_cands:
+        nw, y_neck_narrow, ncx, ncz = min(neck_cands, key=lambda t: t[0])
+        if nw < 0.23:
+            neck_y = float(np.clip(y_neck_narrow - 0.032, ymin + 0.78 * H, ymax - 0.105 * H))
+            accept("neck", np.array([ncx, neck_y, ncz], dtype=np.float64), max_dist=0.14, max_dy=0.13)
+            hv = V[(V[:, 1] >= y_neck_narrow) & (np.abs(V[:, 0] - ncx) < 0.18)]
+            if len(hv) >= 12:
+                head_pt = np.array([float(hv[:, 0].mean()), float(hv[:, 1].mean()), float(hv[:, 2].mean())], dtype=np.float64)
+            else:
+                head_pt = np.array([ncx, neck_y + 0.50 * (ymax - neck_y), ncz], dtype=np.float64)
+            accept("head", head_pt, max_dist=0.14, max_dy=0.12)
+
+    # --- 2. Shoulders, Elbows, Wrists (only when arms have clear air gaps from torso) ---
+    neck_y = float(out["neck"][1])
+    neck_z = float(out["neck"][2])
+    sh_top_y = None
+    for y in np.linspace(neck_y, ymin + 0.72 * H, 35):
+        sl = V[(np.abs(V[:, 1] - y) < 0.015) & (V[:, 2] > neck_z - 0.16)]
+        if len(sl) >= 12:
+            hw = 0.5 * float(sl[:, 0].max() - sl[:, 0].min())
+            if hw >= 0.19:
+                sh_top_y = y
+                break
+
+    for side, sgn in (("r", -1.0), ("l", 1.0)):
+        arm_slices = []
+        y_hi = (sh_top_y - 0.04) if sh_top_y is not None else (neck_y - 0.08)
+        for y in np.linspace(y_hi, ymin + 0.34 * H, 70):
+            # Exclude trailing back capes (z < neck_z - 0.16)
+            sl_side = V[
+                (np.abs(V[:, 1] - y) < 0.015)
+                & ((V[:, 0] - x_mid) * sgn > 0.01)
+                & (V[:, 2] > neck_z - 0.16)
+            ]
+            if len(sl_side) < 10:
+                continue
+            xs = np.sort((sl_side[:, 0] - x_mid) * sgn)
+            gaps = np.diff(xs)
+            if len(gaps) == 0:
+                continue
+            gi = int(np.argmax(gaps))
+            if gaps[gi] >= 0.024 and 0.09 <= xs[gi] <= 0.25:
+                split_x = xs[gi] + 0.5 * gaps[gi]
+                arm_sl = sl_side[((sl_side[:, 0] - x_mid) * sgn) > split_x]
+                if len(arm_sl) >= 6:
+                    w = float(arm_sl[:, 0].max() - arm_sl[:, 0].min())
+                    if w < 0.22:
+                        arm_slices.append((y, arm_sl.mean(0), w, len(arm_sl)))
+
+        if len(arm_slices) >= 8 and sh_top_y is not None:
+            tip_y = min(t[0] for t in arm_slices)
+            sh_y = float(np.clip(sh_top_y - 0.052, neck_y - 0.14, neck_y - 0.06))
+            sh_sl = V[
+                (np.abs(V[:, 1] - sh_y) < 0.025)
+                & ((V[:, 0] - x_mid) * sgn > 0.12)
+                & (V[:, 2] > neck_z - 0.16)
+            ]
+            if len(sh_sl) >= 8:
+                sh_outer = float(np.percentile((sh_sl[:, 0] - x_mid) * sgn, 94))
+                sh_x = x_mid + sgn * max(0.16, sh_outer - 0.024)
+                sh_z = float(sh_sl[:, 2].mean())
+                accept(f"{side}_shoulder", np.array([sh_x, sh_y, sh_z], dtype=np.float64), max_dist=0.14, max_dy=0.12)
+
+            w_cands = [t for t in arm_slices if tip_y + 0.09 <= t[0] <= tip_y + 0.175]
+            if w_cands:
+                _, w_pt, _, _ = min(w_cands, key=lambda t: t[2])
+                accept(f"{side}_wrist", w_pt, max_dist=0.15, max_dy=0.13)
+
+            el_target_y = 0.49 * float(out[f"{side}_shoulder"][1]) + 0.51 * float(out[f"{side}_wrist"][1])
+            el_row = min(arm_slices, key=lambda t: abs(t[0] - el_target_y))
+            if abs(el_row[0] - el_target_y) < 0.07:
+                accept(f"{side}_elbow", el_row[1], max_dist=0.14, max_dy=0.12)
+
+    # --- 3. Pelvis / Hips / Knees / Ankles / Boots (only when legs separate cleanly, not floor-length robes) ---
+    leg_gaps = 0
+    for y in np.linspace(ymin + 0.10 * H, ymin + 0.34 * H, 12):
+        mid = V[(np.abs(V[:, 1] - y) < 0.015) & (np.abs(V[:, 0] - x_mid) < 0.22)]
+        if len(mid) >= 10:
+            xs = np.sort(mid[:, 0])
+            gaps = np.diff(xs)
+            if len(gaps) and gaps.max() >= 0.03:
+                gi = int(np.argmax(gaps))
+                if xs[gi] < x_mid + 0.04 and xs[gi + 1] > x_mid - 0.04:
+                    leg_gaps += 1
+
+    if leg_gaps >= 8:
+        crotch_y = None
+        for y in np.linspace(ymin + 0.55 * H, ymin + 0.34 * H, 45):
+            mid = V[(np.abs(V[:, 1] - y) < 0.015) & (np.abs(V[:, 0] - x_mid) < 0.22)]
+            if len(mid) >= 10:
+                xs = np.sort(mid[:, 0])
+                gaps = np.diff(xs)
+                if len(gaps) and gaps.max() >= 0.018:
+                    gi = int(np.argmax(gaps))
+                    if xs[gi] < x_mid + 0.04 and xs[gi + 1] > x_mid - 0.04:
+                        crotch_y = y
+                        break
+        hip_y = float(np.clip(max(y_scaled("l_hip"), (crotch_y + 0.14) if crotch_y else 0.0), ymin + 0.48 * H, ymin + 0.56 * H))
+        ank_y = ymin + 0.085
+        kn_y = 0.5 * (hip_y + ank_y)
+
+        for side, sgn in (("r", -1.0), ("l", 1.0)):
+            th_y = max(ymin + 0.34 * H, hip_y - 0.12)
+            th_sl = V[(np.abs(V[:, 1] - th_y) < 0.035) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.25)]
+            if len(th_sl) >= 8:
+                accept(f"{side}_hip", np.array([float(th_sl[:, 0].mean()), hip_y, float(th_sl[:, 2].mean())], dtype=np.float64), max_dist=0.10, max_dy=0.08)
+            kn_sl = V[(np.abs(V[:, 1] - kn_y) < 0.035) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.26)]
+            if len(kn_sl) >= 8:
+                accept(f"{side}_knee", np.array([float(kn_sl[:, 0].mean()), kn_y, float(kn_sl[:, 2].mean())], dtype=np.float64), max_dist=0.10, max_dy=0.08)
+            ank_sl = V[(np.abs(V[:, 1] - ank_y) < 0.03) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.28)]
+            if len(ank_sl) >= 8:
+                accept(f"{side}_ankle", np.array([float(ank_sl[:, 0].mean()), ank_y, float(ank_sl[:, 2].mean())], dtype=np.float64), max_dist=0.10, max_dy=0.06)
+            foot_sl = V[(V[:, 1] < ymin + 0.075) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.32)]
+            if len(foot_sl) >= 8:
+                z_th = float(np.percentile(foot_sl[:, 2], 88))
+                toe_pts = foot_sl[foot_sl[:, 2] >= z_th]
+                accept(f"{side}_toe", np.array([float(toe_pts[:, 0].mean()), ymin + 0.018, float(toe_pts[:, 2].mean())], dtype=np.float64), max_dist=0.12, max_dy=0.06)
+
+    return out
+
 
 class WingedBipedRig(HumanoidRig):
     """Humanoid bones on a bulky winged body: capsules fitted to the mesh, wings carried by the upper spine."""
@@ -277,6 +439,9 @@ class WingedBipedRig(HumanoidRig):
         "The creature crouches perfectly still in the exact stance of <Video 1>, knees bent and feet planted wide, "
         "arms held out wide and low, both wings spread open behind its shoulders"
     )
+
+    def fit_joints(self, V: np.ndarray, guide_joints: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        return {k: np.array(v, dtype=np.float64) for k, v in guide_joints.items()}
 
     def segments(self, joints: dict[str, np.ndarray], V: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
         base = super().segments(joints)
