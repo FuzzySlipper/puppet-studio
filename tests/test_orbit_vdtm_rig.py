@@ -68,6 +68,119 @@ def _boxes_glb(boxes: tuple[tuple[tuple[float, float, float], tuple[float, float
     )
 
 
+def _indexed_boxes_glb(boxes: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...]) -> bytes:
+    """Boxes as one indexed mesh, eight shared corners each, the way a reconstruction arrives."""
+    verts: list[list[float]] = []
+    faces: list[list[int]] = []
+    for (x0, y0, z0), (x1, y1, z1) in boxes:
+        base = len(verts)
+        verts += [
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+        ]
+        faces += (_BOX_FACES + base).tolist()
+    pos = np.asarray(verts, dtype=np.float32).tobytes()
+    idx = np.asarray(faces, dtype=np.uint32).tobytes()
+    doc = json.dumps({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": len(pos) + len(idx)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos)},
+            {"buffer": 0, "byteOffset": len(pos), "byteLength": len(idx)},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(verts), "type": "VEC3",
+             "min": np.min(verts, axis=0).tolist(), "max": np.max(verts, axis=0).tolist()},
+            {"bufferView": 1, "componentType": 5125, "count": len(faces) * 3, "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "nodes": [{"mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    }).encode("utf-8")
+    doc += b" " * (-len(doc) % 4)
+    blob = pos + idx
+    total = 12 + 8 + len(doc) + 8 + len(blob)
+    return (
+        b"glTF" + struct.pack("<II", 2, total)
+        + struct.pack("<II", len(doc), 0x4E4F534A) + doc
+        + struct.pack("<II", len(blob), 0x004E4942) + blob
+    )
+
+
+class TestProxyRemesh(unittest.TestCase):
+    # A 1 m body with a cape hanging 20 cm behind it; the cape is 8 mm thick, the voxel 21 mm.
+    _BODY_AND_CAPE = (
+        ((-0.2, 0.0, -0.1), (0.2, 1.0, 0.1)),
+        ((-0.5, 0.0, -0.3), (0.5, 1.0, -0.292)),
+    )
+
+    @unittest.skipUnless(shutil.which("blender"), "needs Blender")
+    def test_thickening_keeps_a_sheet_thinner_than_the_voxel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "proxy_raw.glb"
+            raw.write_bytes(_indexed_boxes_glb(self._BODY_AND_CAPE))
+            cape_cells = {}
+            for thicken in (0.0, 1.0):
+                out = Path(tmp) / f"proxy_{thicken:g}.glb"
+                info = orbit_vdtm.remesh_proxy_mesh(raw, out, voxel_div=48.0, thicken=thicken)
+                self.assertEqual(info, {"voxel_div": 48.0, "thicken": thicken})
+                V, F = orbit_vdtm.load_glb_trimesh(out)
+                centres = V[F].mean(axis=1)
+                centres = centres[centres[:, 2] < -0.2]
+                # Share of the cape's 5 cm squares that still hold surface.
+                cells = {(int(x), int(y)) for x, y in np.floor(centres[:, :2] / 0.05)}
+                cape_cells[thicken] = len(cells) / 400.0
+            self.assertLess(cape_cells[0.0], 0.5)
+            self.assertGreater(cape_cells[1.0], 0.95)
+
+    def test_remesh_only_reuses_the_raw_mesh_and_drops_the_alignment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            char_dir = Path(tmp) / "caped"
+            vdtm_dir = char_dir / "orbit" / "vdtm"
+            vdtm_dir.mkdir(parents=True)
+            with self.assertRaises(FileNotFoundError):
+                orbit_vdtm.generate_proxy_mesh(char_dir, "", remesh_only=True)
+            raw = _indexed_boxes_glb(self._BODY_AND_CAPE)
+            (vdtm_dir / "proxy_raw.glb").write_bytes(raw)
+            (vdtm_dir / "proxy.json").write_text(json.dumps({"rig": "winged_biped", "mesh_seconds": 31.0}))
+            (vdtm_dir / "aligned_mesh.npz").write_bytes(b"stale")
+            # No triangle target means no remesh, so this runs without Blender.
+            rec = orbit_vdtm.generate_proxy_mesh(char_dir, "", remesh_only=True, target_tris=0)
+            self.assertEqual((vdtm_dir / "proxy.glb").read_bytes(), raw)
+            self.assertFalse((vdtm_dir / "aligned_mesh.npz").exists())
+            self.assertEqual(rec["rig"], "winged_biped")
+            self.assertEqual(rec["mesh_seconds"], 31.0)
+            self.assertEqual(rec["thicken"], 0.0)
+            self.assertEqual(json.loads((vdtm_dir / "proxy.json").read_text()), rec)
+
+
+class TestProxyAlignment(unittest.TestCase):
+    def test_a_trailing_cloak_is_not_aligned_back_to_front(self) -> None:
+        """A body with a tall cloak trailing behind it, painted 30 cm behind where the mesh's
+        bounding box centres it: before any refinement the reversed mesh overlaps the paintings best."""
+        boxes = (((-0.25, 0.0, -0.15), (0.25, 1.7, 0.15)), ((-0.45, 0.0, -0.9), (0.45, 0.9, -0.15)))
+        with tempfile.TemporaryDirectory() as tmp:
+            bank_dir = Path(tmp)
+            (bank_dir / "cutouts").mkdir()
+            glb = bank_dir / "proxy.glb"
+            glb.write_bytes(_boxes_glb(boxes, cuts=3))
+            V, F = orbit_vdtm.load_glb_trimesh(glb)
+            cams, facing_frames = {}, {}
+            for i, name in enumerate(orbit_vdtm.FACING_NAMES):
+                frame = i * 9
+                cams[frame] = orbit_guide.make_ortho_camera(-45.0 * i, 25.0, np.array([0.0, 0.85, 0.0]), 3.4)
+                facing_frames[name] = frame
+                mask = orbit_vdtm._rasterize_silhouette_mask(V + np.array([0.0, 0.0, -0.3]), F, cams[frame], 256)
+                Image.fromarray(np.dstack([mask * 255] * 4).astype(np.uint8), "RGBA").save(bank_dir / "cutouts" / f"f{frame:02d}.png")
+            _, info = orbit_vdtm.align_proxy_to_orbit(V, F, bank_dir, cams, facing_frames, height_m=1.7)
+        tried = {entry["yaw"]: entry for entry in info["facings_tried"]}
+        self.assertGreater(tried[180.0]["coarse_iou"], tried[0.0]["coarse_iou"])
+        self.assertGreater(tried[0.0]["refined_iou"], tried[180.0]["refined_iou"] + 0.2)
+        self.assertLess(abs(info["params"][0]), 10.0)
+        self.assertGreater(info["mean_iou"], 0.9)
+
+
 class TestRigDescriptions(unittest.TestCase):
     def test_humanoid_rig_is_the_existing_tables(self) -> None:
         rig = rigs.get_rig(None)

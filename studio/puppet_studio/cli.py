@@ -267,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     o_vp.add_argument("--resolution", type=int, default=304)
     o_vp.add_argument("--tris", type=int, default=20000, help="Target triangle count after Blender voxel remesh (0 keeps raw mesh)")
     o_vp.add_argument("--voxel-div", type=float, default=160.0, help="Voxel remesh divisor h/voxel_div (default 160 ≈ 1.1 cm; higher preserves finer clearances)")
+    o_vp.add_argument("--thicken", type=float, default=1.0, help="Thicken the raw surface by this many voxels before the remesh so thin cloaks and hems are not left full of holes (0 turns it off)")
+    o_vp.add_argument("--remesh-only", action="store_true", help="Remesh the kept proxy_raw.glb again with --voxel-div/--thicken/--tris; no GPU or --comfy needed")
     o_vp.add_argument("--no-pitch-correct", action="store_true", help="Disable 1/cos(pitch) vertical un-foreshortening on conditioning cutouts")
     o_vp.add_argument("--two-view", action="store_true", help="Use front+back only instead of all 4 cardinal orbit cutouts")
 
@@ -741,8 +743,8 @@ def main(argv: list[str] | None = None) -> int:
             elif args.orbit_cmd == "vdtm-proxy":
                 from . import orbit_vdtm
 
-                if not args.comfy:
-                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+                if not args.comfy and not args.remesh_only:
+                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY), or --remesh-only")
                 from . import orbit_vdtm_rig
 
                 prev_json = args.char_dir / "orbit" / "vdtm" / "proxy.json"
@@ -755,8 +757,10 @@ def main(argv: list[str] | None = None) -> int:
                     resolution=args.resolution,
                     target_tris=args.tris,
                     voxel_div=args.voxel_div,
+                    thicken=args.thicken,
                     pitch_correct=not args.no_pitch_correct,
                     four_view=not args.two_view,
+                    remesh_only=args.remesh_only,
                 )
                 if keep_rig:
                     rep["rig"] = orbit_vdtm_rig.set_proxy_rig(args.char_dir, keep_rig)["rig"]

@@ -235,6 +235,99 @@ def prepare_multiview_conditioning(
     return out_paths, info
 
 
+_REMESH_SCRIPT = """\
+import sys, bpy
+inp, outp, tgt, vdiv, thick = sys.argv[-5], sys.argv[-4], int(sys.argv[-3]), float(sys.argv[-2]), float(sys.argv[-1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=inp)
+for o in bpy.context.scene.objects:
+  if o.type == 'MESH':
+    bpy.context.view_layer.objects.active = o
+    o.select_set(True)
+    zs = [v.co.z for v in o.data.vertices]
+    h = max(1e-3, max(zs) - min(zs)) if zs else 1.0
+    voxel = h / vdiv
+    if thick > 0.0:
+      so = o.modifiers.new('Thicken', 'SOLIDIFY')
+      so.thickness = voxel * thick
+      so.offset = 0.0
+      bpy.ops.object.modifier_apply(modifier=so.name)
+    rm = o.modifiers.new('Remesh', 'REMESH')
+    rm.mode = 'VOXEL'
+    rm.voxel_size = voxel
+    rm.use_smooth_shade = True
+    bpy.ops.object.modifier_apply(modifier=rm.name)
+    sm = o.modifiers.new('Smooth', 'SMOOTH')
+    sm.factor = 0.35
+    sm.iterations = 2
+    bpy.ops.object.modifier_apply(modifier=sm.name)
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.mesh.quads_convert_to_tris()
+    bpy.ops.mesh.remove_doubles(threshold=1e-4)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    tris = len(o.data.polygons)
+    if tris > tgt:
+      m = o.modifiers.new('Dec', 'DECIMATE')
+      m.ratio = max(0.05, tgt / float(tris))
+      bpy.ops.object.modifier_apply(modifier=m.name)
+bpy.ops.export_scene.gltf(filepath=outp, export_format='GLB', export_yup=True, export_materials='NONE')
+"""
+
+
+def remesh_proxy_mesh(
+    raw_glb: Path,
+    proxy_glb: Path,
+    *,
+    target_tris: int = 20000,
+    voxel_div: float = 160.0,
+    thicken: float = 1.0,
+) -> dict[str, Any]:
+    """Voxel-remesh a raw reconstruction in Blender into the sliver-free proxy and decimate it.
+
+    The voxel is `height / voxel_div` (`h / 160` is about 1.1 cm on a biped), fine enough not to fuse
+    near-touching hands, pouches, arms and capes (#11336). A voxel remesh cannot hold a sheet thinner
+    than its voxel: a cloak or robe hem that Hunyuan3D returns as a near-zero-thickness shell comes
+    out as lace, full of small holes. So the raw surface is first thickened by `thicken` voxels in
+    all (half to each side), which makes every sheet at least one voxel thick; 0 turns that off.
+    Without Blender, or with `target_tris` 0, the raw mesh is copied as it is."""
+    use_voxel_div = max(48.0, float(voxel_div))
+    use_thicken = max(0.0, float(thicken))
+    if shutil.which("blender") and target_tris > 0:
+        tmp_py = proxy_glb.parent / "_remesh.py"
+        tmp_py.write_text(_REMESH_SCRIPT)
+        try:
+            subprocess.run(
+                ["blender", "--background", "--python", str(tmp_py), "--", str(raw_glb), str(proxy_glb),
+                 str(target_tris), f"{use_voxel_div:.3f}", f"{use_thicken:.3f}"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        finally:
+            tmp_py.unlink(missing_ok=True)
+        return {"voxel_div": use_voxel_div, "thicken": use_thicken}
+    shutil.copy2(raw_glb, proxy_glb)
+    return {"voxel_div": None, "thicken": 0.0}
+
+
+def _remesh_only(char_dir: Path, *, target_tris: int, voxel_div: float, thicken: float) -> dict[str, Any]:
+    """Remesh the kept raw reconstruction again and update `proxy.json`, with no GPU step."""
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    raw_glb = vdir / "proxy_raw.glb"
+    if not raw_glb.is_file():
+        raise FileNotFoundError(f"{raw_glb} is missing: run the proxy step without --remesh-only first")
+    proxy_glb = vdir / "proxy.glb"
+    remesh = remesh_proxy_mesh(raw_glb, proxy_glb, target_tris=target_tris, voxel_div=voxel_div, thicken=thicken)
+    (vdir / "aligned_mesh.npz").unlink(missing_ok=True)
+    (vdir / "aligned_mesh.json").unlink(missing_ok=True)
+    pj = vdir / "proxy.json"
+    rec = json.loads(pj.read_text()) if pj.is_file() else {"status": "ok", "raw_glb": str(raw_glb)}
+    rec.update({"proxy_glb": str(proxy_glb), **remesh})
+    pj.write_text(json.dumps(rec, indent=2) + "\n")
+    return rec
+
+
 def generate_proxy_mesh(
     char_dir: Path,
     host: str,
@@ -245,12 +338,19 @@ def generate_proxy_mesh(
     resolution: int = 304,
     target_tris: int = 20000,
     voxel_div: float = 160.0,
+    thicken: float = 1.0,
     pitch_correct: bool = True,
     four_view: bool = True,
     timeout_s: float = 300.0,
+    remesh_only: bool = False,
 ) -> dict[str, Any]:
     """Generate a fast ~16–22 s 3D proxy mesh via ComfyUI `Hunyuan3D-2mv` from uniformly cropped,
-    pitch-corrected 4-cardinal orbit cutouts and voxel-remesh in Blender for clean sliver-free triangles."""
+    pitch-corrected 4-cardinal orbit cutouts and voxel-remesh in Blender for clean sliver-free triangles.
+
+    `remesh_only` skips the GPU step and remeshes the kept `proxy_raw.glb` again (no `host` needed),
+    for trying another `voxel_div` or `thicken` on the same reconstruction."""
+    if remesh_only:
+        return _remesh_only(char_dir, target_tris=target_tris, voxel_div=voxel_div, thicken=thicken)
     b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
     manifest = json.loads((b_dir / "manifest.json").read_text())
     ff = manifest["facing_frames"]
@@ -339,53 +439,7 @@ def generate_proxy_mesh(
     mesh_s = round(time.monotonic() - t0, 2)
 
     proxy_glb = vdir / "proxy.glb"
-    use_voxel_div = max(48.0, float(voxel_div))
-    if shutil.which("blender") and target_tris > 0:
-        # Fine watertight Voxel Remesh (`h / 160` ≈ 1.07 cm) eliminates long sliver triangles without
-        # fusing near-touching hands/pouches/arms/capes (#11336), then gently decimates to target_tris.
-        remesh_script = (
-            "import sys, bpy\n"
-            "inp, outp, tgt, vdiv = sys.argv[-4], sys.argv[-3], int(sys.argv[-2]), float(sys.argv[-1])\n"
-            "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
-            "bpy.ops.import_scene.gltf(filepath=inp)\n"
-            "for o in bpy.context.scene.objects:\n"
-            "  if o.type == 'MESH':\n"
-            "    bpy.context.view_layer.objects.active = o\n"
-            "    o.select_set(True)\n"
-            "    zs = [v.co.z for v in o.data.vertices]\n"
-            "    h = max(1e-3, max(zs) - min(zs)) if zs else 1.0\n"
-            "    rm = o.modifiers.new('Remesh', 'REMESH')\n"
-            "    rm.mode = 'VOXEL'\n"
-            "    rm.voxel_size = h / vdiv\n"
-            "    rm.use_smooth_shade = True\n"
-            "    bpy.ops.object.modifier_apply(modifier=rm.name)\n"
-            "    sm = o.modifiers.new('Smooth', 'SMOOTH')\n"
-            "    sm.factor = 0.35\n"
-            "    sm.iterations = 2\n"
-            "    bpy.ops.object.modifier_apply(modifier=sm.name)\n"
-            "    bpy.ops.object.mode_set(mode='EDIT')\n"
-            "    bpy.ops.mesh.select_all(action='SELECT')\n"
-            "    bpy.ops.mesh.quads_convert_to_tris()\n"
-            "    bpy.ops.mesh.remove_doubles(threshold=1e-4)\n"
-            "    bpy.ops.object.mode_set(mode='OBJECT')\n"
-            "    tris = len(o.data.polygons)\n"
-            "    if tris > tgt:\n"
-            "      m = o.modifiers.new('Dec', 'DECIMATE')\n"
-            "      m.ratio = max(0.05, tgt / float(tris))\n"
-            "      bpy.ops.object.modifier_apply(modifier=m.name)\n"
-            "bpy.ops.export_scene.gltf(filepath=outp, export_format='GLB', export_yup=True, export_materials='NONE')\n"
-        )
-        tmp_py = vdir / "_remesh.py"
-        tmp_py.write_text(remesh_script)
-        subprocess.run(
-            ["blender", "--background", "--python", str(tmp_py), "--", str(raw_glb), str(proxy_glb), str(target_tris), f"{use_voxel_div:.3f}"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        tmp_py.unlink(missing_ok=True)
-    else:
-        shutil.copy2(raw_glb, proxy_glb)
+    remesh = remesh_proxy_mesh(raw_glb, proxy_glb, target_tris=target_tris, voxel_div=voxel_div, thicken=thicken)
 
     # Invalidate any stale alignment cache when regenerating the proxy
     (vdir / "aligned_mesh.npz").unlink(missing_ok=True)
@@ -397,7 +451,7 @@ def generate_proxy_mesh(
         "raw_glb": str(raw_glb),
         "mesh_seconds": mesh_s,
         "views": list(view_files.keys()),
-        "voxel_div": use_voxel_div,
+        **remesh,
         "conditioning": cond_info,
         "host": host,
     }
@@ -673,6 +727,7 @@ def align_proxy_to_orbit(
     *,
     align_sz: int = 128,
     height_m: float = 1.72,
+    yaw_starts: tuple[float, ...] = (0.0, 90.0, 180.0, 270.0),
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Align raw Hunyuan3D-2mv mesh to calibrated 8-view H3 orbit cutouts via exact filled-triangle silhouette IoU.
 
@@ -706,35 +761,48 @@ def align_proxy_to_orbit(
             ious.append(float((pm & tm).sum()) / max(1, int((pm | tm).sum())))
         return sum(ious) / max(1, len(ious)), ious
 
-    # Coarse cardinal yaw check
+    # Coarse score of each cardinal facing. It is recorded but cannot be trusted to pick one: the
+    # mesh is only centred on its bounding box here, so a figure with a cloak trailing behind it
+    # sits forward of its true place, and a robed or caped body, close to a cone, can then score
+    # better back to front than the right way round (the archmage: 0.63 the right way, 0.69 reversed).
+    coarse: dict[float, float] = {}
+    for y0 in yaw_starts:
+        coarse[float(y0)], _ = eval_iou((float(y0), 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0))
+
+    def refine(start: list[float], start_sc: float) -> tuple[float, list[float]]:
+        """Coordinate refinement over (yaw, pitch, sy, sx, sz, tx, ty, tz) from one starting facing."""
+        best_sc, best_p = start_sc, list(start)
+        for deltas in [
+            (8.0, 6.0, 0.06, 0.06, 0.06, 0.05, 0.05, 0.05),
+            (3.0, 2.5, 0.025, 0.025, 0.025, 0.02, 0.02, 0.02),
+            (1.0, 1.0, 0.01, 0.01, 0.01, 0.008, 0.008, 0.008),
+        ]:
+            improved = True
+            while improved:
+                improved = False
+                for dim, d in enumerate(deltas):
+                    for sgn in (-1.0, 1.0):
+                        cand = list(best_p)
+                        cand[dim] += sgn * d
+                        # Keep pitch modest so Hunyuan3D doesn't tilt excessively
+                        if dim == 1 and abs(cand[1]) > 14.0:
+                            continue
+                        sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
+                        if sc > best_sc + 2e-4:
+                            best_sc, best_p = sc, cand
+                            improved = True
+        return best_sc, best_p
+
+    # So every facing is refined in full and the fit after refinement decides (the archmage: 0.90
+    # the right way, 0.77 reversed). A tie goes to the earlier start, the reconstruction's own front.
     best_sc = -1.0
     best_p: list[float] = [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
-    for y0 in (0.0, 90.0, 180.0, 270.0):
-        cand = [y0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
-        sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
+    refined: dict[float, float] = {}
+    for y0, c_sc in coarse.items():
+        sc, cand = refine([y0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], c_sc)
+        refined[y0] = sc
         if sc > best_sc:
             best_sc, best_p = sc, cand
-
-    # Coordinate refinement over (yaw, pitch, sy, sx, sz, tx, ty, tz)
-    for deltas in [
-        (8.0, 6.0, 0.06, 0.06, 0.06, 0.05, 0.05, 0.05),
-        (3.0, 2.5, 0.025, 0.025, 0.025, 0.02, 0.02, 0.02),
-        (1.0, 1.0, 0.01, 0.01, 0.01, 0.008, 0.008, 0.008),
-    ]:
-        improved = True
-        while improved:
-            improved = False
-            for dim, d in enumerate(deltas):
-                for sgn in (-1.0, 1.0):
-                    cand = list(best_p)
-                    cand[dim] += sgn * d
-                    # Keep pitch modest so Hunyuan3D doesn't tilt excessively
-                    if dim == 1 and abs(cand[1]) > 14.0:
-                        continue
-                    sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
-                    if sc > best_sc + 2e-4:
-                        best_sc, best_p = sc, cand
-                        improved = True
 
     final_iou, per_f = eval_iou(tuple(best_p))  # type: ignore[arg-type]
     V_aligned = transform_v(V0, tuple(best_p))  # type: ignore[arg-type]
@@ -742,6 +810,10 @@ def align_proxy_to_orbit(
         "mean_iou": round(final_iou, 4),
         "per_facing_iou": [round(x, 3) for x in per_f],
         "params": [round(x, 4) for x in best_p],
+        "facings_tried": [
+            {"yaw": y0, "coarse_iou": round(c_sc, 4), "refined_iou": round(refined[y0], 4)}
+            for y0, c_sc in coarse.items()
+        ],
     }
 
 

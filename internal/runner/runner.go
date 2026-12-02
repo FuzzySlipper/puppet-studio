@@ -117,6 +117,8 @@ func Registry() []StageSpec {
 			desc:     "Reconstruct multi-view 3D proxy mesh, remesh, and align to orbit silhouettes.",
 			args: []ArgDoc{
 				{Flag: "--voxel-div", Type: "float", Default: "160", Description: "Voxel remesh divisor (h/N)"},
+				{Flag: "--thicken", Type: "float", Default: "1", Description: "Voxels of thickness added to the raw surface before the remesh, so thin cloaks and hems keep no holes (0 = off)"},
+				{Flag: "--remesh-only", Type: "bool", Default: "false", Description: "Remesh the kept proxy_raw.glb again; no GPU host needed"},
 				{Flag: "--rig", Type: "string", Default: "humanoid", Description: "Rig layout for alignment"},
 			},
 		},

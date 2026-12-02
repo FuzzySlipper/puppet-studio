@@ -553,11 +553,12 @@ def vdtm_quality_report(
     frames_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Measure one VDTM character on the CPU reference path. Colour figures are 8-bit levels."""
-    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    proxy_glb = proxy_glb or (char_dir / ORBIT_DIR / VDTM_DIR / "proxy.glb")
+    # The alignment cache belongs to the mesh, so it sits beside whichever proxy is measured.
     proxy = OrbitVDTMProxy(
         bank_dir or (char_dir / ORBIT_DIR / "bank"),
-        proxy_glb or (vdir / "proxy.glb"),
-        tex_res=res, depth_res=res, cache_align=vdir / "aligned_mesh.npz",
+        proxy_glb,
+        tex_res=res, depth_res=res, cache_align=proxy_glb.parent / "aligned_mesh.npz",
     )
     tri_region = _tri_regions(proxy)
     rep: dict[str, Any] = {

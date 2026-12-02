@@ -423,6 +423,10 @@ func Adopt(charDir string) (*Manifest, error) {
 		} else {
 			proxySt.Metrics["voxel_div"] = 96.0 // legacy default before h/160
 		}
+		if th, ok := floatVal(pdoc, "thicken"); ok {
+			proxySt.Args["thicken"] = th
+			proxySt.Metrics["thicken"] = th
+		}
 		if rig := strVal(pdoc, "rig"); rig != "" {
 			m.Concept.Rig = rig
 			proxySt.Args["rig"] = rig
