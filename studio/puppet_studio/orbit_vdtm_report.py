@@ -33,6 +33,7 @@ from .orbit import ORBIT_DIR
 from .orbit_guide import make_ortho_camera
 from .orbit_vdtm_rig import HumanoidRig
 from .orbit_vdtm import (
+    _rasterize_silhouette_mask,
     VDTM_DIR,
     OrbitVDTMProxy,
     project_verts_ortho,
@@ -251,6 +252,44 @@ def _view_consistency(proxy: OrbitVDTMProxy, grid: int = 128) -> dict[str, Any]:
     return {"mean": _r(np.mean(kept)), "min": _r(kept[worst]), "frame": int(proxy.view_frames[worst])}
 
 
+def _perforation(proxy: OrbitVDTMProxy) -> dict[str, Any]:
+    """Small see-through holes in the rest mesh where its painting is solid.
+
+    A remesh voxel about the size of the gap between two near parts (a sleeve against a cloak)
+    bridges them with a perforated web. It shows the background through the figure in every
+    pose, which looks like torn skinning but is in the mesh before anything moves."""
+    from scipy import ndimage
+
+    res = proxy.tex_res
+    counts: list[int] = []
+    areas: list[float] = []
+    for c, cam in enumerate(proxy.view_cams):
+        sil = _rasterize_silhouette_mask(proxy.V_rest, proxy.F, cam, res)
+        labels, n = ndimage.label(~sil)
+        sizes = np.bincount(labels.ravel(), minlength=n + 1)
+        open_air = set(np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])).tolist())
+        painted = proxy.view_alpha_stack[c] > 0.5
+        limit = 0.004 * float(sil.sum())
+        holes = 0
+        area = 0
+        for k in range(1, n + 1):
+            if k in open_air or sizes[k] >= limit:
+                continue
+            inside = int((painted & (labels == k)).sum())
+            if 2 * inside >= sizes[k]:
+                holes += 1
+                area += int(sizes[k])
+        counts.append(holes)
+        areas.append(area / max(1.0, float(sil.sum())))
+    worst = int(np.argmax(counts))
+    return {
+        "holes_mean": _r(np.mean(counts), 2),
+        "holes_max": int(counts[worst]),
+        "area_max": _r(np.max(areas)),
+        "frame": int(proxy.view_frames[worst]),
+    }
+
+
 def _fit(proxy: OrbitVDTMProxy) -> dict[str, Any]:
     cut, bare = [], []
     for c in range(len(proxy.view_frames)):
@@ -262,6 +301,7 @@ def _fit(proxy: OrbitVDTMProxy) -> dict[str, Any]:
     return {
         "align_iou": proxy.align_info.get("mean_iou"),
         "views_agree": _view_consistency(proxy),
+        "perforation": _perforation(proxy),
         "paint_cut_off": {"mean": _r(np.mean(cut)), "max": _r(cut[i_cut]), "frame": int(proxy.view_frames[i_cut])},
         "proxy_without_paint": {"mean": _r(np.mean(bare)), "max": _r(np.max(bare))},
     }
@@ -414,7 +454,8 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
 def _zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """`(edges, rest_lengths, edge_zone_masks, triangle_zone_masks)`. Zones are positional
     heuristics, not a cloth mask: `below_pelvis` is where a skirt or robe hangs and
-    `behind_torso` where a cape does. Both are empty on a rig with no upright torso."""
+    `behind_torso` where a cape does. Both are empty on a rig with no upright torso. A proxy
+    with declared cloth also gets `cloth` and one zone per piece from its own masks."""
     F, V = proxy.F, proxy.V_rest
     E = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
     L0 = np.maximum(np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1), 1e-9)
@@ -431,6 +472,11 @@ def _zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str, np.
         verts["behind_torso"] = loose & (V[:, 2] < float(proxy.rest_joints["neck"][2]) - BEHIND_TORSO_M)
     else:
         verts["below_pelvis"] = verts["behind_torso"] = np.zeros(len(V), dtype=bool)
+    pieces = {k: np.asarray(m) > 0.5 for k, m in (getattr(proxy, "cloth_masks", None) or {}).items()}
+    pieces = {k: m for k, m in pieces.items() if m.any()}
+    if pieces:
+        verts["cloth"] = np.any(list(pieces.values()), axis=0)
+        verts.update(pieces)
     return (
         E,
         L0,
@@ -543,6 +589,7 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
     rows: list[tuple[str, list[str]]] = [
         ("fit: align IoU", [str(r["fit"]["align_iou"]) for r in reports]),
         ("fit: paint the views agree on (mean / worst view)", [f"{pct(r['fit']['views_agree']['mean'])} / {pct(r['fit']['views_agree']['min'])}" for r in reports]),
+        ("fit: see-through holes in the rest mesh, per view (mean / worst)", [f"{r['fit']['perforation']['holes_mean']} / {r['fit']['perforation']['holes_max']}" for r in reports]),
         ("fit: paint cut off (mean / max)", [f"{pct(r['fit']['paint_cut_off']['mean'])} / {pct(r['fit']['paint_cut_off']['max'])}" for r in reports]),
         ("coverage: unseen area (worst region)", [f"{pct(r['coverage']['unseen_area'])} ({r['coverage']['worst_region']})" for r in reports]),
         ("own view: error (worst region)", [f"{r['own_view']['mae']} ({r['own_view']['worst_region']} {r['own_view']['by_region'].get(r['own_view']['worst_region'])})" for r in reports]),
@@ -583,6 +630,14 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
             f"{st['clip']}: surface inside out, worst frame (same zones)",
             [" / ".join(pct(r["stretch"][i]["zones"][z]["flipped_max"]) for z in zone_names) for r in reports],
         ))
+    pieces = sorted({z for r in reports for st in r["stretch"] for z in st["zones"]} - set(zone_names))
+    if pieces:
+        for i, st in enumerate(reports[0]["stretch"]):
+            for label, key in (("edges >1.5x", "stretched_max"), ("inside out", "flipped_max")):
+                rows.append((
+                    f"{st['clip']}: {label} in declared cloth ({' / '.join(pieces)})",
+                    [" / ".join(pct(r["stretch"][i]["zones"][z][key]) if z in r["stretch"][i]["zones"] else "-" for z in pieces) for r in reports],
+                ))
     head = ["metric"] + [r["name"] for r in reports]
     table = [head] + [[label, *vals] for label, vals in rows]
     widths = [max(len(row[c]) for row in table) for c in range(len(head))]

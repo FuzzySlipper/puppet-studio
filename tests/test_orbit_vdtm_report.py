@@ -140,6 +140,7 @@ class TestVdtmQualityReport(unittest.TestCase):
             self.assertEqual(rep["rig"], "humanoid")
             # The synthetic paintings are renders of one mannequin, so they agree with each other.
             self.assertGreater(rep["fit"]["views_agree"]["mean"], 0.9)
+            self.assertEqual(rep["fit"]["perforation"]["holes_max"], 0)
             self.assertLess(rep["own_view"]["mae"], 60.0)
             self.assertTrue(all(Path(p).exists() for p in rep["frames"]))
 
