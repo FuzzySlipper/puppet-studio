@@ -68,6 +68,7 @@ def _resolve_splat_vendor_file(rel: str) -> Path | None:
         "viggle-splat/": "@viggle/splat-engine/dist/",
         "playcanvas/": "playcanvas/build/",
         "three/": "three/",
+        "spz-js/": "spz-js/dist/",
     }
     mapped = None
     for prefix, target_prefix in pkg_map.items():

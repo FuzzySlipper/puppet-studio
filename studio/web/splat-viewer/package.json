@@ -7,6 +7,7 @@
   "dependencies": {
     "@viggle/splat-engine": "0.3.2",
     "playcanvas": "2.23.3",
+    "spz-js": "^0.3.0",
     "three": "^0.175.0"
   }
 }
