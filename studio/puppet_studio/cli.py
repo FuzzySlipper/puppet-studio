@@ -245,17 +245,20 @@ def main(argv: list[str] | None = None) -> int:
     o_ward.add_argument("--depth-strength", type=float, default=0.5)
     o_ward.add_argument("--skip-run", action="store_true", help="Only rebuild the bank from already-generated orbit frames")
 
-    o_vp = osub.add_parser("vdtm-proxy", help="Generate a fast ~16-20s Hunyuan3D-2mv proxy mesh from the orbit's front + back cutouts")
+    o_vp = osub.add_parser("vdtm-proxy", help="Generate a fast ~20-35s 4-view Hunyuan3D-2mv proxy mesh + uniform voxel remesh from the orbit cutouts")
     o_vp.add_argument("char_dir", type=Path)
     o_vp.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Hunyuan3D-2mv nodes")
     o_vp.add_argument("--seed", type=int, default=42)
     o_vp.add_argument("--steps", type=int, default=20)
-    o_vp.add_argument("--resolution", type=int, default=256)
-    o_vp.add_argument("--tris", type=int, default=16000, help="Target triangle count after Blender decimation (0 keeps raw mesh)")
+    o_vp.add_argument("--resolution", type=int, default=304)
+    o_vp.add_argument("--tris", type=int, default=20000, help="Target triangle count after Blender voxel remesh (0 keeps raw mesh)")
+    o_vp.add_argument("--two-view", action="store_true", help="Use front+back only instead of all 4 cardinal orbit cutouts")
 
-    o_vb = osub.add_parser("vdtm-bake", help="Bake seamless 3D-skinned Bone-Local VDTM sprite sheets from the fast proxy + unbaked H3 orbit paintings")
+    o_vb = osub.add_parser("vdtm-bake", help="Bake seamless 14-bone DQS Bone-Local VDTM sprite sheets (with optional modular head/outfit swaps)")
     o_vb.add_argument("char_dir", type=Path)
     o_vb.add_argument("--proxy", type=Path, default=None, help="Explicit .glb proxy mesh (defaults to <char>/orbit/vdtm/proxy.glb)")
+    o_vb.add_argument("--outfit-dir", type=Path, default=None, help="Swap body/armor from another shared-guide VDTM character folder")
+    o_vb.add_argument("--head-dir", type=Path, default=None, help="Swap head/helmet from another shared-guide VDTM character folder")
     o_vb.add_argument("--clip", default="walk", help="Built-in clip (walk, idle, attack, recoil, turn360) or output clip name with --mocap")
     o_vb.add_argument("--facing", default="all8", help="all8, or one of s, sw, w, nw, n, ne, e, se")
     o_vb.add_argument("--height", type=int, default=160, help="Target frame height in pixels")
@@ -668,6 +671,7 @@ def main(argv: list[str] | None = None) -> int:
                     steps=args.steps,
                     resolution=args.resolution,
                     target_tris=args.tris,
+                    four_view=not args.two_view,
                 )
             elif args.orbit_cmd == "vdtm-bake":
                 from . import orbit_vdtm
@@ -675,6 +679,8 @@ def main(argv: list[str] | None = None) -> int:
                 rep = orbit_vdtm.bake_vdtm_sheet(
                     args.char_dir,
                     proxy_glb=args.proxy,
+                    outfit_dir=args.outfit_dir,
+                    head_dir=args.head_dir,
                     clip=args.clip,
                     facing=args.facing,
                     height=args.height,

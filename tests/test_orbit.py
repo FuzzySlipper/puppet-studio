@@ -296,14 +296,29 @@ class TestOrbitGuideAndBank(unittest.TestCase):
                 shutil.copy2(guide_dir / "shaded" / f"{f:03d}.png", frames_dir / f"frame_{f + 1:05d}_.png")
             orbit.build_bank(char_dir, guide_dir=guide_dir, step=2)
 
-            # Verify DQS rotation matrices are strictly orthogonal (det = +1) on an extreme hunched attack pose
+            # Verify 14-bone DQS (including planted ankles), rigid head isolation above neck, and strict orthogonality
+            self.assertIn("foot_r", orbit_vdtm.VDTM_BONES)
+            self.assertIn("foot_l", orbit_vdtm.VDTM_BONES)
+            self.assertEqual(len(orbit_vdtm.VDTM_BONES), 14)
+
             proxy = orbit_vdtm.OrbitVDTMProxy(char_dir / "orbit" / "bank", proxy_glb, tex_res=160, depth_res=96)
+            head_bi = orbit_vdtm.VDTM_BONES.index("head")
+            neck_y = float(proxy.rest_joints["neck"][1])
+            crown_m = proxy.V_rest[:, 1] > neck_y + 0.08
+            self.assertTrue(np.any(crown_m))
+            w_crown = np.where(proxy.bone_ids[crown_m] == head_bi, proxy.bone_w[crown_m], 0.0).sum(axis=1)
+            self.assertTrue(np.all(w_crown > 0.99))
+
             pp = orbit_bake.sample_clip_pose("attack", 0.5)
             pstate = orbit_bake.pose_skeleton_3d(proxy.rest_joints, pp)
             V_live, R_vert = proxy.skin_pose(pstate)
             self.assertEqual(V_live.shape, proxy.V_rest.shape)
             dets = np.linalg.det(R_vert)
             self.assertTrue(np.allclose(dets, 1.0, atol=1e-5))
+
+            # Verify Z-buffered modular head_proxy swap renders cleanly
+            im_swap, _ = proxy.render_vdtm_frame(pstate, cam_az_deg=0.0, size=128, head_proxy=proxy)
+            self.assertGreater(int((np.asarray(im_swap)[..., 3] > 200).sum()), 200)
 
             # Bake a re-angled 35-deg tactical pitch 8-direction walk sheet
             rep = orbit_vdtm.bake_vdtm_sheet(
@@ -366,6 +381,36 @@ class TestOrbitGuideAndBank(unittest.TestCase):
                 self.assertGreater(clm_rep["deform_bindings"], 0)
                 self.assertEqual(clm_rep["compile"]["failed"], [])
                 self.assertIn("PS04_ZERO_TRIANGLE_FOLDS", clm_rep["compile"]["passed"])
+
+    def test_cutout_handles_chroma_speckles_pale_mint_and_studio_grey_shadow(self) -> None:
+        """cutout_orbit_frame cleanly strips chroma green + stray specks, pale mint, and neutral studio grey + floor shadow."""
+        # 1. Saturated chroma green with stray 2x2 non-green compression speckles in the background
+        img_g = np.full((128, 128, 3), [20, 180, 20], dtype=np.uint8)
+        img_g[24:108, 44:84] = [140, 40, 40]  # dark crimson figure
+        img_g[10:12, 10:12] = [120, 125, 120]  # stray compression speck
+        co_g = np.asarray(orbit.cutout_orbit_frame(Image.fromarray(img_g, "RGB")))
+        self.assertEqual(int(co_g[10, 10, 3]), 0)
+        self.assertEqual(int(co_g[64, 64, 3]), 255)
+
+        # 2. Pale mint backdrop (g - r ≈ 20) like H3 cultist output
+        img_m = np.full((128, 128, 3), [231, 252, 231], dtype=np.uint8)
+        img_m[24:108, 44:84] = [25, 22, 22]  # ink border
+        img_m[28:104, 48:80] = [165, 40, 40]
+        img_m[12:14, 96:98] = [235, 240, 235]  # low-green speck
+        co_m = np.asarray(orbit.cutout_orbit_frame(Image.fromarray(img_m, "RGB")))
+        self.assertEqual(int(co_m[5, 5, 3]), 0)
+        self.assertEqual(int(co_m[12, 96, 3]), 0)
+        self.assertEqual(int(co_m[64, 64, 3]), 255)
+
+        # 3. Neutral studio grey backdrop with soft floor cast shadow below inked boots
+        img_s = np.full((128, 128, 3), [212, 212, 211], dtype=np.uint8)
+        img_s[104:120, 28:100] = [162, 162, 162]  # soft floor shadow
+        img_s[20:112, 46:82] = [18, 22, 28]  # dark inked silhouette
+        img_s[24:108, 50:78] = [60, 75, 110]  # steel armor fill
+        co_s = np.asarray(orbit.cutout_orbit_frame(Image.fromarray(img_s, "RGB")))
+        self.assertEqual(int(co_s[5, 5, 3]), 0)
+        self.assertEqual(int(co_s[110, 34, 3]), 0)  # floor shadow stripped
+        self.assertEqual(int(co_s[64, 64, 3]), 255)  # figure preserved
 
 
 if __name__ == "__main__":

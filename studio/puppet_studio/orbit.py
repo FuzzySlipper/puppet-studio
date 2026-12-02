@@ -14,7 +14,6 @@ and alternate heads land pixel-registered on the same 3D skeleton across all 360
 
 from __future__ import annotations
 
-from collections import deque
 import json
 import math
 from pathlib import Path
@@ -522,40 +521,81 @@ def run_orbit(
 # --- Step 3: Chroma cutout & 24-angle 3D-depth-aware part view bank --------------------------
 
 def cutout_orbit_frame(im: Image.Image) -> Image.Image:
-    """Cut figure from chroma-green orbit backdrop, cleanly clearing green floor shadow and interior pockets."""
+    """Cut figure from chroma-green, pale-tinted, or neutral studio orbit backdrops.
+
+    Handles three H3 output regimes automatically by inspecting the border strips:
+      1. Saturated chroma-green (`#38d838`) — green flood-fill + interior green pockets + despill.
+      2. Pale-tinted studio (e.g. pale mint `#e7fce7`) — tint+luminance border flood-fill + green despill + bright-edge feather.
+      3. Neutral studio grey/white with radial vignette and soft floor cast shadow — border flood-fill with
+         lower-band neutral-shadow suppression, interior backdrop pockets, and bright-edge feather.
+    All regimes finish with connected-component speckle cleanup to strip isolated H3 compression specks.
+    """
     arr = np.asarray(im.convert("RGBA"), dtype=np.float32)
-    r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
+    rgb = arr[..., :3]
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     h, w = r.shape
-    is_green = (g > r + 18.0) & (g > b + 18.0) & (g > 35.0)
-    vis = np.zeros((h, w), dtype=bool)
-    q: deque[tuple[int, int]] = deque()
-    for x in range(w):
-        for y in (0, h - 1):
-            if is_green[y, x] and not vis[y, x]:
-                vis[y, x] = True
-                q.append((y, x))
-    for y in range(h):
-        for x in (0, w - 1):
-            if is_green[y, x] and not vis[y, x]:
-                vis[y, x] = True
-                q.append((y, x))
-    while q:
-        y, x = q.popleft()
-        for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
-            if 0 <= ny < h and 0 <= nx < w and not vis[ny, nx] and is_green[ny, nx]:
-                vis[ny, nx] = True
-                q.append((ny, nx))
-    pocket = (~vis) & (g > np.maximum(r, b) + 32.0) & (g > 70.0)
-    bg = vis | pocket
+
+    border = np.concatenate([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]], axis=0)
+    bg_med = np.median(border, axis=0)
+    bg_green_excess = float(bg_med[1] - max(bg_med[0], bg_med[2]))
+
+    def _border_flood(cand: np.ndarray) -> np.ndarray:
+        comp, n = cc_label(cand)
+        if n == 0:
+            return np.zeros((h, w), dtype=bool)
+        edge_ids = np.unique(np.concatenate([comp[0, :], comp[-1, :], comp[:, 0], comp[:, -1]]))
+        edge_ids = edge_ids[edge_ids > 0]
+        if len(edge_ids) == 0:
+            return np.zeros((h, w), dtype=bool)
+        return np.isin(comp, edge_ids)
+
+    lum = rgb.mean(axis=-1)
+    lum0 = float(bg_med.mean())
+    bg_hue = bg_med - lum0
+    tint_dist = np.linalg.norm((rgb - lum[..., None]) - bg_hue[None, None, :], axis=-1)
+
+    if bg_green_excess >= 40.0:
+        is_green = (g > r + 18.0) & (g > b + 18.0) & (g > 35.0)
+        vis = _border_flood(is_green)
+        pocket = (~vis) & (g > np.maximum(r, b) + 32.0) & (g > 70.0)
+        bg = vis | pocket
+    else:
+        rgb_dist = np.linalg.norm(rgb - bg_med[None, None, :], axis=-1)
+        bg_cand = (rgb_dist <= 32.0) | ((tint_dist <= 14.0) & (lum >= lum0 - 42.0))
+        yy = np.arange(h, dtype=np.float32)[:, None]
+        floor_band = yy >= (0.76 * h)
+        shadow_cand = floor_band & (tint_dist <= 13.0) & (lum >= max(95.0, lum0 - 115.0)) & (lum <= lum0 + 35.0)
+        vis = _border_flood(bg_cand | shadow_cand)
+        pocket = (~vis) & (tint_dist <= 10.0) & (lum >= lum0 - 16.0)
+        if bg_green_excess >= 10.0:
+            pocket &= (g > np.maximum(r, b) + 6.0)
+        bg = vis | pocket
+
+    # Connected-component speckle cleanup: drop tiny isolated background specks (<0.5% of main figure)
+    fg = ~bg
+    fcomp, fn = cc_label(fg)
+    if fn > 1:
+        counts = np.bincount(fcomp.ravel())
+        counts[0] = 0
+        biggest = int(counts.max())
+        min_keep = min(max(12, int(0.005 * biggest)), 250)
+        tiny = (fcomp > 0) & (counts[fcomp] < min_keep)
+        bg = bg | tiny
 
     out_arr = arr.copy()
     out_arr[bg, 3] = 0.0
     near = binary_dilation(bg, iterations=2) & (~bg)
-    cap = np.maximum(r, b) + 6.0
-    green_excess = g - np.maximum(r, b)
-    fringe = near & (green_excess > 12.0)
-    out_arr[fringe, 3] = np.clip(255.0 * (1.0 - (green_excess[fringe] - 12.0) / 35.0), 0.0, 255.0)
-    out_arr[near, 1] = np.minimum(out_arr[near, 1], cap[near])
+    if bg_green_excess >= 10.0:
+        cap = np.maximum(r, b) + 6.0
+        green_excess = g - np.maximum(r, b)
+        fringe = near & (green_excess > 12.0)
+        out_arr[fringe, 3] = np.clip(255.0 * (1.0 - (green_excess[fringe] - 12.0) / 35.0), 0.0, 255.0)
+        out_arr[near, 1] = np.minimum(out_arr[near, 1], cap[near])
+    if bg_green_excess < 40.0 and lum0 >= 140.0:
+        near1 = binary_dilation(bg, iterations=1) & (~bg)
+        fringe = near1 & (tint_dist <= 16.0) & (lum >= lum0 - 60.0)
+        feather = np.clip(255.0 * (lum0 - lum[fringe]) / 75.0, 0.0, 255.0)
+        out_arr[fringe, 3] = np.minimum(out_arr[fringe, 3], feather)
     return Image.fromarray(out_arr.clip(0, 255).astype(np.uint8), "RGBA")
 
 

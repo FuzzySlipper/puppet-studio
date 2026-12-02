@@ -14,13 +14,22 @@ from pathlib import Path
 from typing import Any
 
 
-def upload(host: str, path: Path) -> str:
-    out = subprocess.run(
-        ["curl", "-s", "--max-time", "120", "-F", f"image=@{path}", "--form-string", "overwrite=true",
-         f"http://{host}/upload/image"],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    return json.loads(out)["name"]
+def upload(host: str, path: Path, retries: int = 3) -> str:
+    last_err: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            out = subprocess.run(
+                ["curl", "-s", "--max-time", "120", "-F", f"image=@{path}", "--form-string", "overwrite=true",
+                 f"http://{host}/upload/image"],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            return json.loads(out)["name"]
+        except (subprocess.CalledProcessError, ValueError, KeyError) as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(2.0 * (attempt + 1))
+    assert last_err is not None
+    raise last_err
 
 
 def img2img_graph(style: dict[str, Any], init_name: str, prompt: str, seed: int, denoise: float) -> dict[str, Any]:
