@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Puppet Studio — 3D Mannequin &amp; Framing Editor</title>
+  <link rel="stylesheet" href="mannequin-editor.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../vendor/three/build/three.module.js",
+      "three/addons/": "../vendor/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="me-shell">
+    <section class="me-stage">
+      <div class="me-toolbar">
+        <div class="me-seg" id="me-view-seg" title="Switch between Free 3D editing and calibrated Orbit Framing views">
+          <button data-view="free" class="active">Free 3D</button>
+          <button data-view="front">Front (0°)</button>
+          <button data-view="side">Side (-90°)</button>
+          <button data-view="back">Back (-180°)</button>
+          <button data-view="depth">H3 Depth</button>
+        </div>
+        <div class="me-toggles">
+          <button id="me-btn-mirror" class="me-btn active" title="Mirror left/right joint edits symmetrically across X=0">Mirror L↔R</button>
+          <button id="me-btn-bones" class="me-btn active" title="Show/hide draggable skeleton joints and bone sticks">Bones</button>
+          <button id="me-btn-ring" class="me-btn active" title="Show/hide orbit camera path ring at current pitch">Orbit Ring</button>
+          <button id="me-btn-undo" class="me-btn" disabled title="Undo last joint or slider change (Ctrl+Z)">Undo</button>
+        </div>
+      </div>
+
+      <div class="me-canvas-wrap" id="me-canvas-wrap">
+        <canvas id="me-canvas"></canvas>
+        <!-- Square calibrated framing overlay shown in Front / Side / Back / H3 Depth modes -->
+        <div id="me-frame-overlay" class="me-frame-overlay hidden">
+          <div class="me-frame-square" id="me-frame-square">
+            <div class="me-safe-box" id="me-safe-box">
+              <span class="me-safe-lbl" id="me-safe-lbl">SAFE FRAME 87%</span>
+            </div>
+            <div class="me-cross-v"></div>
+            <div class="me-cross-h"></div>
+          </div>
+        </div>
+
+        <div id="me-empty-overlay" class="me-empty-overlay hidden">
+          <div class="me-empty-card">
+            <h3>No 3D Mannequin Yet</h3>
+            <p>Initialize a structured <code>mannequin.json</code> from a body archetype preset or import directly from this character's rigged scaffold.</p>
+            <div class="me-empty-actions">
+              <button id="me-empty-scaffold" class="me-btn primary hidden">Import from scaffold.glb</button>
+              <button id="me-empty-humanoid" class="me-btn primary">Create Humanoid Mannequin</button>
+              <button id="me-empty-winged" class="me-btn">Winged Biped</button>
+              <button id="me-empty-quad" class="me-btn">Quadruped</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="me-hud">
+        <span id="me-hud-joint" class="me-mono">Click any yellow joint sphere to drag in 3D</span>
+        <span class="me-sep">·</span>
+        <span id="me-hud-framing" class="me-mono">—</span>
+        <span id="me-hud-gate" class="me-pill">READY</span>
+      </div>
+    </section>
+
+    <aside class="me-sidebar">
+      <div class="me-scroll">
+        <div class="me-card">
+          <div class="me-card-head">
+            <h4>Source / Archetype</h4>
+            <span id="me-source-tag" class="me-mono me-muted">—</span>
+          </div>
+          <div class="me-row">
+            <select id="me-preset-sel" class="me-select"></select>
+            <button id="me-btn-apply-preset" class="me-btn">Load</button>
+          </div>
+          <div class="me-row" style="margin-top:6px;">
+            <button id="me-btn-import-scaffold" class="me-btn" style="flex:1;" disabled>Import from scaffold.glb</button>
+            <button id="me-btn-reset-pose" class="me-btn" title="Reload saved mannequin.json from disk">Revert</button>
+          </div>
+        </div>
+
+        <div class="me-card">
+          <div class="me-card-head">
+            <h4>Orbit Camera Framing</h4>
+            <span id="me-framing-badge" class="me-mono me-muted">25°</span>
+          </div>
+          <label class="me-slider-row">
+            <span>Pitch (°)</span>
+            <input id="me-pitch" type="range" min="0" max="45" step="1" value="25" />
+            <span id="me-pitch-val" class="me-mono">25°</span>
+          </label>
+          <label class="me-slider-row">
+            <span>Canvas Fill</span>
+            <input id="me-fill" type="range" min="0.65" max="0.95" step="0.01" value="0.87" />
+            <span id="me-fill-val" class="me-mono">87%</span>
+          </label>
+          <div class="me-grid2" style="margin-top:6px;">
+            <label class="me-mini-field">
+              <span>Path</span>
+              <select id="me-path" class="me-select">
+                <option value="level">level</option>
+                <option value="rise2">rise2</option>
+              </select>
+            </label>
+            <label class="me-mini-field">
+              <span>Lighting</span>
+              <select id="me-lighting" class="me-select">
+                <option value="even">even</option>
+                <option value="top-soft">top-soft</option>
+                <option value="keyfill">keyfill</option>
+                <option value="flat">flat</option>
+              </select>
+            </label>
+            <label class="me-mini-field">
+              <span>Hands</span>
+              <select id="me-hands" class="me-select">
+                <option value="fists">fists</option>
+                <option value="open">open</option>
+              </select>
+            </label>
+            <div class="me-mini-field">
+              <span>Arm Spread</span>
+              <div class="me-row">
+                <button id="me-arms-in" class="me-btn" style="flex:1;" title="Bring arms inward 4°">-4°</button>
+                <button id="me-arms-out" class="me-btn" style="flex:1;" title="Spread arms outward 4°">+4°</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="me-card">
+          <div class="me-card-head">
+            <h4>Body Proportions (m)</h4>
+            <div class="me-row">
+              <button id="me-scale-down" class="me-btn" title="Scale skeleton height -5%">-5%</button>
+              <button id="me-scale-up" class="me-btn" title="Scale skeleton height +5%">+5%</button>
+            </div>
+          </div>
+          <div id="me-prop-sliders" class="me-prop-sliders"></div>
+        </div>
+
+        <div class="me-card">
+          <div class="me-card-head">
+            <h4>Blockout Primitives <span class="me-muted">(img2threejs)</span></h4>
+            <span id="me-prim-count" class="me-mono me-muted">0</span>
+          </div>
+          <div class="me-chip-grid">
+            <button class="me-btn" data-add-prim="antlers">+ Antlers</button>
+            <button class="me-btn" data-add-prim="wings">+ Wings</button>
+            <button class="me-btn" data-add-prim="cape">+ Cape</button>
+            <button class="me-btn" data-add-prim="staff">+ Staff</button>
+            <button class="me-btn" data-add-prim="shield">+ Shield</button>
+            <button class="me-btn" data-add-prim="tail">+ Tail</button>
+          </div>
+          <div id="me-prim-list" class="me-prim-list"></div>
+          <details class="me-json-details">
+            <summary>Edit raw mannequin.json</summary>
+            <textarea id="me-json-area" spellcheck="false"></textarea>
+            <button id="me-btn-apply-json" class="me-btn" style="width:100%;margin-top:6px;">Apply JSON to Viewport</button>
+          </details>
+        </div>
+      </div>
+
+      <div class="me-footer">
+        <div id="me-status-line" class="me-status-line me-muted">Ready</div>
+        <button id="me-btn-save" class="me-btn primary me-save-btn">Save mannequin.json &amp; Check Gate</button>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="editor.js"></script>
+</body>
+</html>

@@ -110,3 +110,50 @@ func TestAdoptSplatAndHybridDownstream(t *testing.T) {
 		t.Fatalf("downstream mismatch: got %v want %v", ds, want)
 	}
 }
+
+func TestAdoptMannequinStageAndOrbitGuideStaleness(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("generation.json", `{"name":"Antlered Sprite","prompt":"forest sprite"}`)
+	mustWrite("source.png", "fake-png")
+	mustWrite("orbit/guide/mannequin.json", `{"spec":"puppet-mannequin/1","archetype":"humanoid","source":"preset:humanoid-neutral","hands":"open","framing":{"pitch_deg":25,"fill_frac":0.87},"primitives":[{"id":"antler_r","kind":"capsule"}]}`)
+	mustWrite("orbit/guide/mannequin_gate.json", `{"gate":"pass","clipped_pixels":0,"pitch_deg":25,"extra_primitives":1}`)
+	mustWrite("orbit/guide/mannequin_check.png", "fake-check-png")
+	mustWrite("orbit/guide/guide.json", `{"frames":73,"pitch_deg":25}`)
+
+	m, err := Adopt(dir)
+	if err != nil {
+		t.Fatalf("Adopt failed: %v", err)
+	}
+	manSt := m.Stages["mannequin"]
+	if manSt == nil || manSt.Status != StatusDone || manSt.Gate != "pass" {
+		t.Fatalf("expected mannequin done/pass, got %+v", manSt)
+	}
+	if err := Save(dir, m); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutating mannequin.json should invalidate orbit-guide via upstream hash change!
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite("orbit/guide/mannequin.json", `{"spec":"puppet-mannequin/1","archetype":"winged_biped","source":"preset:winged-biped","hands":"open","framing":{"pitch_deg":30,"fill_frac":0.85},"primitives":[]}`)
+	for i := range loaded.Stages["mannequin"].Outputs {
+		loaded.Stages["mannequin"].Outputs[i].SHA256 = ""
+	}
+	RefreshStaleness(dir, loaded)
+	if !loaded.Stages["orbit-guide"].Stale {
+		t.Fatalf("expected orbit-guide to be marked stale when mannequin.json changes")
+	}
+}

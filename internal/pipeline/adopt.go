@@ -310,7 +310,65 @@ func Adopt(charDir string) (*Manifest, error) {
 		}
 	}
 
-	// --- Stage 3: Orbit Guide ---
+	// --- Stage 3: Mannequin & Framing (orbit/guide/mannequin.json + gate sheet) ---
+	manSt := m.Stages["mannequin"]
+	if mdoc, ok := readJSONMap(filepath.Join(absDir, "orbit/guide/mannequin.json")); ok {
+		manSt.Status = StatusDone
+		manSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/guide/mannequin.json"))
+		if arch := strVal(mdoc, "archetype"); arch != "" {
+			manSt.Args["archetype"] = arch
+			manSt.Metrics["archetype"] = arch
+			if m.Concept.Rig == "" {
+				m.Concept.Rig = arch
+			}
+		}
+		if src := strVal(mdoc, "source"); src != "" {
+			manSt.Args["source"] = src
+		}
+		if h := strVal(mdoc, "hands"); h != "" {
+			manSt.Args["hands"] = h
+		}
+		if fr, ok := mdoc["framing"].(map[string]any); ok {
+			if pitch, ok := floatVal(fr, "pitch_deg"); ok {
+				manSt.Metrics["pitch_deg"] = pitch
+			}
+			if fill, ok := floatVal(fr, "fill_frac"); ok {
+				manSt.Args["fill_frac"] = fill
+			}
+		}
+		if prims, ok := mdoc["primitives"].([]any); ok {
+			manSt.Metrics["extra_primitives"] = len(prims)
+		}
+		if art, ok := makeArtifact(absDir, "mannequin_json", "Mannequin Spec", "orbit/guide/mannequin.json", ArtifactJSON); ok {
+			manSt.Outputs = append(manSt.Outputs, art)
+		}
+	}
+	if mgdoc, ok := readJSONMap(filepath.Join(absDir, "orbit/guide/mannequin_gate.json")); ok {
+		if g := strVal(mgdoc, "gate"); g != "" {
+			manSt.Gate = g
+			if g == "warn" {
+				manSt.Status = StatusWarn
+			} else if g == "pass" && manSt.Status == StatusPending {
+				manSt.Status = StatusDone
+			}
+		}
+		for _, k := range []string{"figure_height_m", "ortho_scale", "pitch_deg", "fill_y_pct", "fill_x_pct", "clipped_pixels", "arm_torso_clearance_cm", "symmetry_error_cm", "primitive_count", "extra_primitives"} {
+			if v, ok := floatVal(mgdoc, k); ok {
+				manSt.Metrics[k] = v
+			}
+		}
+		if art, ok := makeArtifact(absDir, "mannequin_gate", "Framing Gate Report", "orbit/guide/mannequin_gate.json", ArtifactReport); ok {
+			manSt.Outputs = append(manSt.Outputs, art)
+		}
+	}
+	if art, ok := makeArtifact(absDir, "mannequin_check", "Mannequin & Depth Framing Sheet", "orbit/guide/mannequin_check.png", ArtifactContactSheet); ok {
+		manSt.Outputs = append(manSt.Outputs, art)
+		if manSt.Status == StatusPending {
+			manSt.Status = StatusDone
+		}
+	}
+
+	// --- Stage 4: Orbit Guide ---
 	guideSt := m.Stages["orbit-guide"]
 	if gdoc, ok := readJSONMap(filepath.Join(absDir, "orbit/guide/guide.json")); ok {
 		guideSt.Status = StatusDone

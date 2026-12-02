@@ -876,3 +876,18 @@ details.settled[open] > summary { margin-bottom: 10px; }
 }
 .lin-lightbox-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .lin-lightbox-inner img { max-width: 88vw; max-height: 82vh; object-fit: contain; border-radius: 6px; }
+
+.lin-mannequin-wrap {
+  width: 100%;
+  height: 590px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0c1017;
+}
+.lin-mannequin-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}

@@ -57,6 +57,13 @@
     const m = info.metrics || {};
     if (id === "concept") return info.args?.style || (info.outputs?.length ? "prompt ready" : "pending");
     if (id === "reference") return m.candidates ? `${m.candidates} drafts` : (info.outputs?.length ? `${info.outputs.length} imgs` : "pending");
+    if (id === "mannequin") {
+      const parts = [];
+      if (m.archetype || info.args?.archetype) parts.push(m.archetype || info.args.archetype);
+      if (m.pitch_deg != null) parts.push(`${Math.round(Number(m.pitch_deg))}°`);
+      if (m.extra_primitives) parts.push(`+${m.extra_primitives} prims`);
+      return parts.join(" · ") || (info.status || "pending");
+    }
     if (id === "orbit-guide") return m.frames ? `${m.frames}f · ${m.pitch_deg ?? 25}°` : (info.status || "pending");
     if (id === "orbit-bank") return m.views ? `${m.views} views · ${m.cutouts || 0} cut` : (m.raw_frames ? `${m.raw_frames} raw f` : (info.status || "pending"));
     if (id === "proxy-mesh") {
@@ -172,14 +179,15 @@
     const dlLink = art.url ? `<a class="btn small" href="${esc(art.url)}" target="_blank" rel="noopener">Raw</a>` : "";
 
     if ((art.kind === "image" || art.kind === "contact_sheet") && art.url) {
+      const imgUrl = art.sha256 ? `${art.url}?h=${encodeURIComponent(art.sha256)}` : art.url;
       return `
         <div class="lin-art-card lin-art-visual ${art.kind === "contact_sheet" ? "lin-art-wide" : ""}">
           <div class="lin-art-head">
             <strong>${esc(art.label)}</strong>
             <span class="muted small">${sizeStr}</span>
           </div>
-          <div class="lin-art-imgwrap" data-lb-url="${esc(art.url)}" data-lb-label="${esc(art.label)}">
-            <img src="${esc(art.url)}" alt="${esc(art.label)}" loading="lazy" />
+          <div class="lin-art-imgwrap" data-lb-url="${esc(imgUrl)}" data-lb-label="${esc(art.label)}">
+            <img src="${esc(imgUrl)}" alt="${esc(art.label)}" loading="lazy" />
           </div>
           <div class="lin-art-foot">
             <code class="small">${esc(art.path)}</code>
@@ -390,6 +398,12 @@
 
           ${st.showLog ? `<pre class="splat-code" id="lin-log-pre">${esc(st.logText || "(no log captured for this stage yet)")}</pre>` : ""}
 
+          ${selDef.id === "mannequin" ? `
+            <div class="lin-mannequin-wrap">
+              <iframe class="lin-mannequin-frame" src="mannequin-editor/embed.html?char=${encodeURIComponent(d.id)}" title="Interactive 3D Mannequin &amp; Framing Editor"></iframe>
+            </div>
+          ` : ""}
+
           <div class="lin-meta-cols">
             <div class="lin-meta-card">
               <h4>Arguments / Config</h4>
@@ -587,6 +601,15 @@
       document.querySelectorAll("#lineage-filter button").forEach((b) => b.classList.toggle("active", b === btn));
       renderSidebar();
     };
+  });
+
+  window.addEventListener("message", async (ev) => {
+    if (ev.data?.type === "mannequin-saved" && ev.data.charId === st.selectedId) {
+      const gateStr = ev.data.gate?.gate ? ` · gate ${String(ev.data.gate.gate).toUpperCase()}` : "";
+      toast(`Saved mannequin.json for ${ev.data.charId}${gateStr}`);
+      await loadAssets(false);
+      await loadDetail(st.selectedId);
+    }
   });
 
   window.PuppetStudioLineage = { load: () => loadAssets(true) };

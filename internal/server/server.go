@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,9 +9,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/FuzzySlipper/puppet-studio/internal/pipeline"
 	"github.com/FuzzySlipper/puppet-studio/internal/runner"
@@ -23,6 +28,9 @@ type Server struct {
 	RepoRoot     string
 	Runner       *runner.Runner
 	mux          *http.ServeMux
+
+	presetsMu    sync.Mutex
+	presetsCache map[string]any
 }
 
 // New creates a configured Puppet Studio HTTP server.
@@ -58,6 +66,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/pipeline/stages", s.handlePipelineStages)
 	s.mux.HandleFunc("/api/pipeline/assets", s.handlePipelineAssets)
 	s.mux.HandleFunc("/api/pipeline/", s.handlePipelineChar)
+	s.mux.HandleFunc("/api/mannequin/presets", s.handleMannequinPresets)
 	s.mux.HandleFunc("/api/vdtm/list", s.handleVdtmList)
 	s.mux.HandleFunc("/api/vdtm/file/", s.handleVdtmFile)
 	s.mux.HandleFunc("/api/splat/characters", s.handleSplatCharacters)
@@ -359,9 +368,190 @@ func (s *Server) handlePipelineChar(w http.ResponseWriter, r *http.Request) {
 			"log":   text,
 		})
 
+	case sub == "mannequin" && r.Method == http.MethodGet:
+		s.handleGetMannequin(w, r, charID, charDir)
+
+	case sub == "mannequin" && r.Method == http.MethodPost:
+		s.handleSaveMannequin(w, r, charID, charDir)
+
 	default:
 		writeErr(w, http.StatusNotFound, "unknown pipeline endpoint")
 	}
+}
+
+func (s *Server) runMannequinWorker(ctx context.Context, args ...string) ([]byte, error) {
+	cmdArgs := append([]string{"-m", "puppet_studio.mannequin"}, args...)
+	cmd := exec.CommandContext(ctx, s.Runner.Python, cmdArgs...)
+	cmd.Dir = s.RepoRoot
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(s.RepoRoot, "studio"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return out, fmt.Errorf("mannequin worker failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+func (s *Server) getMannequinPresets(ctx context.Context) map[string]any {
+	s.presetsMu.Lock()
+	defer s.presetsMu.Unlock()
+	if s.presetsCache != nil {
+		return s.presetsCache
+	}
+	fallback := map[string]any{
+		"presets":   []any{},
+		"templates": []any{},
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := s.runMannequinWorker(cctx, "presets")
+	if err != nil {
+		return fallback
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return fallback
+	}
+	s.presetsCache = parsed
+	return parsed
+}
+
+func (s *Server) handleMannequinPresets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.getMannequinPresets(r.Context()))
+}
+
+func (s *Server) mannequinResponse(ctx context.Context, charID, charDir string) map[string]any {
+	mPath := filepath.Join(charDir, "orbit", "guide", "mannequin.json")
+	gatePath := filepath.Join(charDir, "orbit", "guide", "mannequin_gate.json")
+	checkPath := filepath.Join(charDir, "orbit", "guide", "mannequin_check.png")
+
+	var doc any
+	exists := false
+	if raw, err := os.ReadFile(mPath); err == nil {
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) == nil {
+			doc = parsed
+			exists = true
+		}
+	}
+	var gate any
+	if raw, err := os.ReadFile(gatePath); err == nil {
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) == nil {
+			gate = parsed
+		}
+	}
+	checkURL := ""
+	if info, err := os.Stat(checkPath); err == nil && !info.IsDir() {
+		if rel, err := filepath.Rel(s.WorkspaceDir, checkPath); err == nil && !strings.HasPrefix(rel, "..") {
+			checkURL = fmt.Sprintf("media/%s?v=%d", encodePathSegments(filepath.ToSlash(rel)), info.ModTime().UnixNano())
+		}
+	}
+	hasScaffold := false
+	for _, cand := range []string{"rig/scaffold.glb", "02-guide/scaffold/scaffold.glb", "orbit/vdtm/proxy.glb"} {
+		if _, err := os.Stat(filepath.Join(charDir, filepath.FromSlash(cand))); err == nil {
+			hasScaffold = true
+			break
+		}
+	}
+	presets := s.getMannequinPresets(ctx)
+	return map[string]any{
+		"char_id":      charID,
+		"exists":       exists,
+		"has_scaffold": hasScaffold,
+		"mannequin":    doc,
+		"gate":         gate,
+		"check_url":    checkURL,
+		"presets":      presets["presets"],
+		"templates":    presets["templates"],
+	}
+}
+
+func (s *Server) handleGetMannequin(w http.ResponseWriter, r *http.Request, charID, charDir string) {
+	writeJSON(w, http.StatusOK, s.mannequinResponse(r.Context(), charID, charDir))
+}
+
+func (s *Server) handleSaveMannequin(w http.ResponseWriter, r *http.Request, charID, charDir string) {
+	var body struct {
+		Action       string         `json:"action"`
+		Preset       string         `json:"preset"`
+		Template     string         `json:"template"`
+		FromScaffold bool           `json:"from_scaffold"`
+		Pitch        *float64       `json:"pitch"`
+		Hands        string         `json:"hands"`
+		SpreadArms   *float64       `json:"spread_arms"`
+		Mannequin    map[string]any `json:"mannequin"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	cctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	if body.Mannequin != nil && body.Action != "build" {
+		mPath := filepath.Join(charDir, "orbit", "guide", "mannequin.json")
+		if err := os.MkdirAll(filepath.Dir(mPath), 0o755); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		raw, err := json.MarshalIndent(body.Mannequin, "", "  ")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		raw = append(raw, '\n')
+		if err := os.WriteFile(mPath, raw, 0o644); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if _, err := s.runMannequinWorker(cctx, "gate", charDir); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	} else {
+		args := []string{"build", charDir}
+		if body.FromScaffold {
+			args = append(args, "--from-scaffold")
+		} else if body.Template != "" {
+			args = append(args, "--template", body.Template)
+		} else if body.Preset != "" {
+			args = append(args, "--preset", body.Preset)
+		}
+		if body.Pitch != nil {
+			args = append(args, "--pitch", strconv.FormatFloat(*body.Pitch, 'f', 2, 64))
+		}
+		if body.Hands != "" {
+			args = append(args, "--hands", body.Hands)
+		}
+		if body.SpreadArms != nil {
+			args = append(args, "--spread-arms", strconv.FormatFloat(*body.SpreadArms, 'f', 2, 64))
+		}
+		if _, err := s.runMannequinWorker(cctx, args...); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	// Refresh unified pipeline.json so mannequin outputs + downstream staleness update immediately.
+	var staleStages []string
+	if m, err := pipeline.Adopt(charDir); err == nil {
+		if st := m.Stages["mannequin"]; st != nil {
+			st.FinishedAt = pipeline.NowISO()
+		}
+		pipeline.RefreshStaleness(charDir, m)
+		for _, def := range pipeline.StagesForTracks(m.Tracks) {
+			if st := m.Stages[def.ID]; st != nil && st.Stale {
+				staleStages = append(staleStages, def.ID)
+			}
+		}
+		_ = pipeline.Save(charDir, m)
+	}
+
+	resp := s.mannequinResponse(r.Context(), charID, charDir)
+	resp["ok"] = true
+	resp["stale_stages"] = staleStages
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleVdtmList(w http.ResponseWriter, _ *http.Request) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -92,5 +93,69 @@ func TestServerPipelineAndVdtmRoutes(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for traversal, got %d", rec.Code)
+	}
+}
+
+func TestServerMannequinBuildAndEditRoutes(t *testing.T) {
+	// Locate real repo root (two levels up from internal/server) so python mannequin worker runs
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot, "studio", "puppet_studio", "mannequin.py")); err != nil {
+		t.Skip("mannequin.py not found relative to test dir")
+	}
+
+	ws := t.TempDir()
+	charDir := filepath.Join(ws, "mannequin_demo")
+	_ = os.MkdirAll(filepath.Join(charDir, "orbit", "guide"), 0o755)
+	_ = os.WriteFile(filepath.Join(charDir, "generation.json"), []byte(`{"name":"Mannequin Demo","prompt":"winged ranger"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(charDir, "orbit", "guide", "guide.json"), []byte(`{"frames":73,"pitch_deg":25}`), 0o644)
+
+	srv := New(ws, repoRoot)
+
+	// 1. GET /api/mannequin/presets returns presets
+	req := httptest.NewRequest(http.MethodGet, "/api/mannequin/presets", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("presets expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. POST build preset creates mannequin.json + mannequin_check.png + gate
+	body := []byte(`{"action":"build","preset":"winged-biped","pitch":22}`)
+	req = httptest.NewRequest(http.MethodPost, "/api/pipeline/mannequin_demo/mannequin", bytes.NewReader(body))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("build expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK        bool           `json:"ok"`
+		Exists    bool           `json:"exists"`
+		Mannequin map[string]any `json:"mannequin"`
+		Gate      map[string]any `json:"gate"`
+		CheckURL  string         `json:"check_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || !resp.Exists || resp.Gate["gate"] != "pass" || resp.CheckURL == "" {
+		t.Fatalf("unexpected build response: %+v", resp)
+	}
+
+	// 3. POST edited mannequin saves & re-gates cleanly
+	resp.Mannequin["hands"] = "open"
+	saveBody, _ := json.Marshal(map[string]any{"mannequin": resp.Mannequin})
+	req = httptest.NewRequest(http.MethodPost, "/api/pipeline/mannequin_demo/mannequin", bytes.NewReader(saveBody))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var saved map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &saved)
+	if saved["mannequin"].(map[string]any)["hands"] != "open" {
+		t.Fatalf("expected updated hands=open, got %+v", saved["mannequin"])
 	}
 }

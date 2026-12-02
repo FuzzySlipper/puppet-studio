@@ -94,6 +94,19 @@ func Registry() []StageSpec {
 				{Flag: "--seeds", Type: "int", Default: "3", Description: "Number of draft seeds to paint"},
 			},
 		},
+		"mannequin": {
+			engine:   "python-worker",
+			runnable: true,
+			desc:     "Author or import editable 3D stick-figure mannequin, proportions, img2threejs-style blockout primitives, and framing gate.",
+			args: []ArgDoc{
+				{Flag: "--preset", Type: "string", Default: "humanoid-neutral", Description: "Built-in preset (humanoid-neutral, broad-brute, slender-elf, crouched-goblin, winged-biped, quadruped)"},
+				{Flag: "--template", Type: "string", Description: "Import from template ID under templates/"},
+				{Flag: "--from-scaffold", Type: "path", Description: "Import skeleton joints + crown/antler clearance from rig/scaffold.glb"},
+				{Flag: "--pitch", Type: "float", Default: "25", Description: "Orbit camera elevation pitch in degrees"},
+				{Flag: "--hands", Type: "string", Default: "fists", Description: "Hand silhouette mode (fists | open)"},
+				{Flag: "--spread-arms", Type: "float", Default: "0", Description: "Outward arm spread adjustment in degrees"},
+			},
+		},
 		"orbit-guide": {
 			engine:   "python-worker",
 			runnable: true,
@@ -206,7 +219,16 @@ func (r *Runner) BuildCommand(charDir, stageID string, m *pipeline.Manifest, ext
 		cmd := append(cliMod, "generate", absChar)
 		cmd = append(cmd, extraArgs...)
 		return cmd, "local", nil
+	case "mannequin":
+		cmd := []string{r.Python, "-m", "puppet_studio.mannequin", "build", absChar}
+		cmd = append(cmd, extraArgs...)
+		return cmd, "local", nil
 	case "orbit-guide":
+		if _, err := os.Stat(filepath.Join(absChar, "orbit", "guide", "mannequin.json")); err == nil {
+			cmd := []string{r.Python, "-m", "puppet_studio.mannequin", "render-guide", absChar}
+			cmd = append(cmd, extraArgs...)
+			return cmd, "local", nil
+		}
 		cmd := append(cliMod, "orbit", "guide", absChar)
 		if m != nil && m.Concept.Rig != "" && !hasFlag(extraArgs, "--rig") {
 			cmd = append(cmd, "--rig", m.Concept.Rig)
