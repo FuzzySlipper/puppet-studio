@@ -5,7 +5,8 @@ reference path (`OrbitVDTMProxy`):
 
 - `fit`        proxy silhouette against each painting in that painting's own view
 - `coverage`   rest surface that no painting validly sees
-- `own_view`   error against each painting at its own camera, by body region and worst block
+- `own_view`   error against each painting at its own camera, by body region and worst block,
+               and separately where the baked fallback colour dominates
 - `rotation`   colour change of fixed surface points per camera step (pops at view switches)
 - `clips`      the same under animation, plus fragments that have no valid painting to sample
 - `stretch`    mesh edges pulled past their rest length during clips and surface turned inside
@@ -54,6 +55,8 @@ HARD_SWITCH_LEVELS = 32.0
 OCCLUSION_BIAS_M = 0.045
 # An edge longer than this multiple of its rest length smears the paint across it.
 STRETCH_LIMIT = 1.5
+# A fragment counts as fallback when more than this share of its colour is the baked fallback.
+FALLBACK_DOMINATES = 0.5
 # Geometry further than this many capsule radii from every bone is "loose": cloth, armour bulk, wings.
 LOOSE_CAPSULE_RADII = 1.5
 BEHIND_TORSO_M = 0.12
@@ -111,6 +114,23 @@ def _shade_tris(proxy: OrbitVDTMProxy, tris: np.ndarray, R_vert: np.ndarray, v_t
     return proxy._shade_vdtm_pixels(
         np.zeros(n, dtype=np.int64), np.arange(n), tris, bary, proxy.F, R_vert, v_to_cam, sharpness,
     )
+
+
+def _fallback_weight(proxy: Any, shade: Any) -> np.ndarray | None:
+    """Share of each shaded colour that comes from the baked per-vertex fallback, or None when
+    the proxy has none. Read off the renderer by shading with the fallback set to black and to
+    white, so no blending rule is repeated here."""
+    baked = getattr(proxy, "fallback_rgb", None)
+    if baked is None:
+        return None
+    try:
+        proxy.fallback_rgb = np.zeros_like(baked)
+        lo = np.asarray(shade(), dtype=np.float64)
+        proxy.fallback_rgb = np.full_like(baked, 255.0)
+        hi = np.asarray(shade(), dtype=np.float64)
+    finally:
+        proxy.fallback_rgb = baked
+    return np.clip((hi - lo).mean(axis=1) / 255.0, 0.0, 1.0)
 
 
 def _visible_tris(V_live: np.ndarray, F: np.ndarray, cam: dict[str, Any], size: int) -> tuple[np.ndarray, np.ndarray]:
@@ -227,12 +247,19 @@ def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, b
     reg_sum = np.zeros(len(REGION_NAMES))
     reg_cnt = np.zeros(len(REGION_NAMES))
     worst_block: dict[str, Any] = {"mae": 0.0}
+    fb_n = fb_err = fb_weight = rest_n = rest_err = 0.0
+    has_fallback = False
     for c, cam in enumerate(proxy.view_cams):
         _, tri, bary = rasterize_gbuffer(proxy.V_rest, proxy.F, cam, res, cull_backface=True)
         ys, xs = np.nonzero(tri >= 0)
         if len(ys) == 0:
             continue
-        rgb = proxy._shade_vdtm_pixels(ys, xs, tri[ys, xs], bary, proxy.F, R_id, np.asarray(cam["v_to_cam"], dtype=np.float64), sharpness)
+        v_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
+
+        def shade() -> np.ndarray:
+            return proxy._shade_vdtm_pixels(ys, xs, tri[ys, xs], bary, proxy.F, R_id, v_cam, sharpness)
+
+        rgb = shade()
         src = proxy.view_rgba[c]
         err = np.full((res, res), np.nan)
         err[ys, xs] = np.abs(rgb - src[ys, xs, :3]).mean(axis=1)
@@ -240,6 +267,17 @@ def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, b
         ok = ~np.isnan(err)
         if not np.any(ok):
             continue
+        fw = _fallback_weight(proxy, shade)
+        if fw is not None:
+            has_fallback = True
+            fw_img = np.zeros((res, res))
+            fw_img[ys, xs] = fw
+            dominated = ok & (fw_img > FALLBACK_DOMINATES)
+            fb_n += float(dominated.sum())
+            fb_err += float(err[dominated].sum())
+            fb_weight += float(fw_img[ok].sum())
+            rest_n += float((ok & ~dominated).sum())
+            rest_err += float(err[ok & ~dominated].sum())
         view_mae.append(float(err[ok].mean()))
         regs = tri_region[tri[ok]]
         np.add.at(reg_sum, regs, err[ok])
@@ -264,6 +302,12 @@ def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, b
         "by_region": by_region,
         "worst_region": max(by_region, key=by_region.get) if by_region else None,
         "worst_block": worst_block,
+        "fallback": {
+            "area": _r(fb_n / max(fb_n + rest_n, 1.0)),
+            "mean_weight": _r(fb_weight / max(fb_n + rest_n, 1.0)),
+            "mae": _r(fb_err / fb_n, 2) if fb_n > 0 else None,
+            "mae_elsewhere": _r(rest_err / rest_n, 2) if rest_n > 0 else None,
+        } if has_fallback else None,
     }
 
 
@@ -290,6 +334,7 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
     cen_rest = proxy.V_rest[proxy.F].mean(axis=1)
     fallback: list[float] = []
     zero_align: list[float] = []
+    baked: list[float] = []
     for k in range(n):
         phase = k / float(n)
         V_live, R_vert = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, phase)))
@@ -298,6 +343,9 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
         rgb = np.zeros((len(proxy.F), 3), dtype=np.float32)
         rgb[idx] = _shade_tris(proxy, idx, R_vert, v_to_cam, sharpness)
         acc.add(phase, rgb, vis, w)
+        fw = _fallback_weight(proxy, lambda: _shade_tris(proxy, idx, R_vert, v_to_cam, sharpness))
+        if fw is not None:
+            baked.append(float((w[idx] * fw).sum() / max(float(w[idx].sum()), 1e-12)))
 
         d_local = np.einsum("nji,j->ni", R_vert, v_to_cam)[proxy.F[idx]].mean(axis=1)
         d_local /= np.maximum(np.linalg.norm(d_local, axis=1, keepdims=True), 1e-8)
@@ -312,6 +360,7 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
         "substeps_per_frame": substeps,
         "no_valid_view": {"mean": _r(np.mean(fallback)), "max": _r(np.max(fallback))},
         "no_aligned_view": {"mean": _r(np.mean(zero_align)), "max": _r(np.max(zero_align))},
+        "baked_fallback": {"mean": _r(np.mean(baked)), "max": _r(np.max(baked))} if baked else None,
         **acc.summary(),
     }
 
@@ -451,6 +500,11 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
         ("coverage: unseen area (worst region)", [f"{pct(r['coverage']['unseen_area'])} ({r['coverage']['worst_region']})" for r in reports]),
         ("own view: error (worst region)", [f"{r['own_view']['mae']} ({r['own_view']['worst_region']} {r['own_view']['by_region'].get(r['own_view']['worst_region'])})" for r in reports]),
         ("own view: head error", [str(r["own_view"]["by_region"].get("head", "-")) for r in reports]),
+        ("own view: fallback area, error there / elsewhere", [
+            "-" if not r["own_view"].get("fallback") else
+            f"{pct(r['own_view']['fallback']['area'])}, {r['own_view']['fallback']['mae']} / {r['own_view']['fallback']['mae_elsewhere']}"
+            for r in reports
+        ]),
         ("own view: worst block", [f"{r['own_view']['worst_block'].get('mae')} ({r['own_view']['worst_block'].get('region', '-')})" for r in reports]),
     ]
     for i, rot in enumerate(reports[0]["rotation"]):
@@ -465,6 +519,7 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
         rows += [
             (f"{tag}: no valid view max", [pct(r["clips"][i]["no_valid_view"]["max"]) for r in reports]),
             (f"{tag}: no aligned view max", [pct(r["clips"][i]["no_aligned_view"]["max"]) for r in reports]),
+            (f"{tag}: picture drawn from baked fallback, max", [pct((r["clips"][i].get("baked_fallback") or {}).get("max")) for r in reports]),
             (f"{tag}: change p99, hard-switch max", [f"{r['clips'][i]['p99']}, {pct(r['clips'][i]['hard_switch_area']['max'])}" for r in reports]),
         ]
     zone_names = ("all", "loose", "below_pelvis", "behind_torso")

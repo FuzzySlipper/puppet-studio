@@ -84,6 +84,22 @@ class TestVdtmQualityReport(unittest.TestCase):
         hidden.add(1.0, jump, np.zeros(4, dtype=bool), w)
         self.assertEqual(hidden.summary(), {})
 
+    def test_fallback_weight_is_read_off_the_shader_and_restored(self) -> None:
+        class Proxy:
+            fallback_rgb = np.full((3, 3), 40.0, dtype=np.float32)
+
+        proxy = Proxy()
+        share = np.array([0.0, 0.25, 1.0])
+        paint = np.full((3, 3), 200.0)
+
+        def shade() -> np.ndarray:
+            return paint * (1.0 - share[:, None]) + proxy.fallback_rgb * share[:, None]
+
+        weight = orbit_vdtm_report._fallback_weight(proxy, shade)
+        np.testing.assert_allclose(weight, share, atol=1e-6)
+        np.testing.assert_array_equal(proxy.fallback_rgb, np.full((3, 3), 40.0, dtype=np.float32))
+        self.assertIsNone(orbit_vdtm_report._fallback_weight(object(), shade))
+
     def test_report_on_synthetic_character(self) -> None:
         tpl = load_template("lineup-front")
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,6 +140,10 @@ class TestVdtmQualityReport(unittest.TestCase):
             self.assertLess(rep["own_view"]["mae"], 60.0)
             self.assertTrue(all(Path(p).exists() for p in rep["frames"]))
 
+            own_fb = rep["own_view"]["fallback"]
+            self.assertGreaterEqual(own_fb["area"], 0.0)
+            self.assertLessEqual(own_fb["mean_weight"], 1.0)
+            self.assertLessEqual(rep["clips"][0]["baked_fallback"]["max"], 1.0)
             zones = rep["stretch"][0]["zones"]
             self.assertEqual(zones["all"]["share"], 1.0)
             self.assertLessEqual(zones["below_pelvis"]["share"], zones["loose"]["share"])
