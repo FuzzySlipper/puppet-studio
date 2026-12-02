@@ -14,12 +14,17 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import threading
 from typing import Any
 from urllib.parse import unquote, urlparse
 import uuid
 
 from . import ALL_PARTS, PART_COLORS
+from .splat.bake import run_bake_stage
+from .splat.export import run_export_stage
 from .splat.pipeline import PIPELINE_FILE, discover_splat_characters, load_pipeline
+from .splat.prep import run_prep_stage
+from .splat.rig import run_rig_stage
 from .pipeline import (
     add_review_flag,
     apply_mask_brush_edit,
@@ -138,6 +143,80 @@ def _save_splat_ticket(char_dir: Path, cid: str, payload: dict[str, Any]) -> dic
     })
     flags_path.write_text(json.dumps(flags_doc, indent=2) + "\n", encoding="utf-8")
     return ticket
+
+
+def _list_splat_tickets(char_dir: Path) -> list[dict[str, Any]]:
+    troot = char_dir / "splat-tickets"
+    if not troot.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for p in sorted(troot.glob("*/ticket.json"), reverse=True):
+        try:
+            out.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return out
+
+
+def _resolve_splat_ticket(char_dir: Path, tid: str, resolved: bool = True) -> dict[str, Any] | None:
+    tpath = _safe_child(char_dir / "splat-tickets", f"{tid}/ticket.json")
+    if tpath is None or not tpath.is_file():
+        return None
+    ticket = json.loads(tpath.read_text(encoding="utf-8"))
+    ticket["status"] = "resolved" if resolved else "open"
+    tpath.write_text(json.dumps(ticket, indent=2) + "\n", encoding="utf-8")
+    flags_path = char_dir / "review-flags.json"
+    if flags_path.is_file():
+        try:
+            fdoc = json.loads(flags_path.read_text(encoding="utf-8"))
+            for fl in fdoc.get("flags", []):
+                if fl.get("id") == tid:
+                    fl["resolved"] = resolved
+            flags_path.write_text(json.dumps(fdoc, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+    return ticket
+
+
+_SPLAT_JOBS_LOCK = threading.Lock()
+_SPLAT_ACTIVE_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _start_splat_stage_job(char_dir: Path, cid: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    stage = str(body.get("stage") or "").strip()
+    if stage not in ("rig", "prep", "bake", "export"):
+        return 400, {"error": f"invalid stage '{stage}' (expected rig, prep, bake, export)"}
+    key = str(char_dir.resolve())
+    with _SPLAT_JOBS_LOCK:
+        cur = _SPLAT_ACTIVE_JOBS.get(key)
+        if cur and cur.get("running"):
+            return 409, {"error": f"stage '{cur['stage']}' is already running for '{cid}'"}
+        _SPLAT_ACTIVE_JOBS[key] = {"running": True, "stage": stage, "character": cid}
+
+    mode = body.get("mode")
+    gpu = body.get("gpu")
+    publish_target = bool(body.get("publish_target", False))
+
+    def _worker() -> None:
+        try:
+            if stage == "rig":
+                run_rig_stage(char_dir)
+            elif stage == "prep":
+                run_prep_stage(char_dir, mode=mode)
+            elif stage == "bake":
+                run_bake_stage(char_dir, mode=mode, gpu_host=gpu)
+            elif stage == "export":
+                modes = [mode] if mode else None
+                run_export_stage(char_dir, modes=modes, publish_target=publish_target)
+        except Exception:
+            # Stage runners already record failure into splat_pipeline.json
+            pass
+        finally:
+            with _SPLAT_JOBS_LOCK:
+                _SPLAT_ACTIVE_JOBS[key] = {"running": False, "stage": stage, "character": cid}
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return 202, {"ok": True, "character": cid, "stage": stage, "status": "running"}
 
 
 def _discover_vdtm_files(root: Path) -> tuple[Path, list[dict[str, Any]]]:
@@ -261,14 +340,45 @@ def make_handler(workspace_dir: Path):
                     self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
                     return
                 doc = load_pipeline(cdir)
-                media_prefix = "/media/." if cid == "." else f"/media/{cid}"
+                media_prefix = "../media/." if cid == "." else f"../media/{cid}"
                 viewer_url = None
                 if (cdir / "playable/character.json").exists():
                     viewer_url = (
-                        f"/splat-viewer/embed.html?manifest={media_prefix}/playable/character.json"
-                        f"&tickets=/api/splat/{cid}/tickets&char={cid}"
+                        f"splat-viewer/embed.html?manifest={media_prefix}/playable/character.json"
+                        f"&tickets=../api/splat/{cid}/tickets&char={cid}"
                     )
-                self._send_json({"pipeline": doc, "viewer_url": viewer_url})
+                with _SPLAT_JOBS_LOCK:
+                    active_job = _SPLAT_ACTIVE_JOBS.get(str(cdir.resolve()))
+                self._send_json({
+                    "pipeline": doc,
+                    "viewer_url": viewer_url,
+                    "tickets": _list_splat_tickets(cdir),
+                    "active_job": active_job,
+                })
+                return
+
+            if path.startswith("/api/splat/") and path.endswith("/tickets"):
+                cid = path[len("/api/splat/") : -len("/tickets")].strip("/")
+                cdir = ws if cid == "." else _safe_child(ws, cid)
+                if cdir is None or not cdir.is_dir():
+                    self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
+                    return
+                self._send_json({"character": cid, "tickets": _list_splat_tickets(cdir)})
+                return
+
+            if path.startswith("/api/splat/") and path.endswith("/log"):
+                cid = path[len("/api/splat/") : -len("/log")].strip("/")
+                cdir = ws if cid == "." else _safe_child(ws, cid)
+                if cdir is None or not cdir.is_dir():
+                    self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
+                    return
+                qs = dict(p.split("=", 1) for p in parsed.query.split("&") if "=" in p)
+                stage = qs.get("stage", "bake")
+                mode = qs.get("mode", "fast")
+                candidates = [cdir / "rig/rig.log"] if stage == "rig" else [cdir / f"bake/{mode}/bake.log", cdir / "bake/r1/bake.log", cdir / "bake/fast/bake.log"]
+                log_file = next((p for p in candidates if p.is_file()), None)
+                text = "\n".join(log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-120:]) if log_file else ""
+                self._send_json({"character": cid, "stage": stage, "file": str(log_file) if log_file else None, "tail": text})
                 return
 
             if path.startswith("/vendor/"):
@@ -328,6 +438,33 @@ def make_handler(workspace_dir: Path):
                 body = self._read_json()
             except Exception as exc:
                 self._send_json({"error": f"bad json: {exc}"}, 400)
+                return
+
+            # /api/splat/<id>/run — trigger a splat pipeline stage asynchronously
+            if path.startswith("/api/splat/") and path.endswith("/run"):
+                cid = path[len("/api/splat/") : -len("/run")].strip("/")
+                cdir = ws if cid == "." else _safe_child(ws, cid)
+                if cdir is None or not (cdir / PIPELINE_FILE).exists():
+                    self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
+                    return
+                code, resp = _start_splat_stage_job(cdir, cid, body)
+                self._send_json(resp, code)
+                return
+
+            # /api/splat/<id>/tickets/<tid>/resolve — toggle ticket resolved state
+            if path.startswith("/api/splat/") and "/tickets/" in path and path.endswith("/resolve"):
+                rest = path[len("/api/splat/") : -len("/resolve")]
+                cid, _, tid = rest.partition("/tickets/")
+                cid, tid = cid.strip("/"), tid.strip("/")
+                cdir = ws if cid == "." else _safe_child(ws, cid)
+                if cdir is None or not cdir.is_dir():
+                    self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
+                    return
+                updated = _resolve_splat_ticket(cdir, tid, bool(body.get("resolved", True)))
+                if updated is None:
+                    self._send_json({"error": f"ticket '{tid}' not found"}, 404)
+                    return
+                self._send_json({"ok": True, "ticket": updated})
                 return
 
             # /api/splat/<id>/tickets — save spatial splat defect ticket & bridge into review-flags.json

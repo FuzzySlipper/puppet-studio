@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Puppet Studio — Monkey+Agent Character Workbench</title>
-  <link rel="stylesheet" href="/studio.css" />
+  <link rel="stylesheet" href="studio.css" />
 </head>
 <body>
   <header class="topbar">
@@ -16,6 +16,7 @@
         <button data-view="wall" class="active" title="Built puppets looping at game scale">Triage Wall</button>
         <button data-view="drafts" title="Rounds of drafts to mark and pick from">Drafts</button>
         <button data-view="vdtm" title="Interactive WebGL2 3D runtime orbit &amp; zoom viewer for .rvdtm assets">VDTM 3D Orbit</button>
+        <button data-view="splats" title="Bound 3DGS splat character pipeline, pre-bake rig gates, and interactive viewer">Splats Pipeline</button>
       </div>
     </div>
     <div class="topbar-actions">
@@ -62,6 +63,16 @@
 
   <main id="vdtm-view" class="vdtm-view hidden">
     <iframe id="vdtm-frame" title="VDTM 3D Runtime Orbit Viewer"></iframe>
+  </main>
+
+  <main id="splats-view" class="splats-view hidden">
+    <aside class="splat-sidebar">
+      <div class="splat-side-head">
+        <strong>Splat Characters</strong>
+      </div>
+      <div id="splat-char-list" class="splat-char-list"></div>
+    </aside>
+    <section id="splat-main" class="splat-main"></section>
   </main>
 
   <main id="inspector-view" class="inspector-view hidden">
@@ -181,7 +192,8 @@
   </main>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/studio.js"></script>
-  <script src="/drafts.js"></script>
+  <script src="studio.js"></script>
+  <script src="splats.js"></script>
+  <script src="drafts.js"></script>
 </body>
 </html>

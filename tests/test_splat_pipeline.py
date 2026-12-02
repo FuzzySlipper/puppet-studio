@@ -227,6 +227,28 @@ def test_server_splat_endpoints_and_shared_viewer(tmp_path: Path):
         assert (cdir / "splat-tickets" / tid / "overlay.png").exists()
         flags = json.loads((cdir / "review-flags.json").read_text())
         assert any(f["id"] == tid and f["source"] == "splat-viewer" for f in flags["flags"])
+
+        # GET tickets + resolve toggle + log endpoint + invalid stage rejection
+        tlist = json.loads(urllib.request.urlopen(f"{base}/api/splat/c010/tickets").read())
+        assert len(tlist["tickets"]) == 1 and tlist["tickets"][0]["id"] == tid
+
+        rreq = urllib.request.Request(
+            f"{base}/api/splat/c010/tickets/{tid}/resolve",
+            data=json.dumps({"resolved": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        rresp = json.loads(urllib.request.urlopen(rreq).read())
+        assert rresp["ticket"]["status"] == "resolved"
+        flags2 = json.loads((cdir / "review-flags.json").read_text())
+        assert all(f["resolved"] is True for f in flags2["flags"] if f["id"] == tid)
+
+        log_resp = json.loads(urllib.request.urlopen(f"{base}/api/splat/c010/log?stage=bake").read())
+        assert log_resp["character"] == "c010"
+
+        # UI assets served cleanly
+        splats_js = urllib.request.urlopen(f"{base}/splats.js").read().decode("utf-8")
+        assert "PuppetStudioSplats" in splats_js
     finally:
         srv.shutdown()
         srv.server_close()

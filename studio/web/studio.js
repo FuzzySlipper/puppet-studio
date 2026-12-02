@@ -67,9 +67,9 @@
 
   /** The folder holding the preview the wall and inspector show: a character's combat_reel, a wardrobe look's bake. */
   function previewBase(c) {
-    if (!isWardrobe(c)) return `/media/${c.id}/baked/combat_reel`;
+    if (!isWardrobe(c)) return `media/${c.id}/baked/combat_reel`;
     const look = currentLook(c);
-    return `/media/${c.id}/baked/looks/${encodeURIComponent(look.outfit)}/${encodeURIComponent(look.head)}`;
+    return `media/${c.id}/baked/looks/${encodeURIComponent(look.outfit)}/${encodeURIComponent(look.head)}`;
   }
 
   function framesKey(c) {
@@ -169,14 +169,18 @@
     showToast._timer = setTimeout(() => t.classList.add("hidden"), 3200);
   }
 
+  function _relUrl(url) {
+    return typeof url === "string" && url.startsWith("/") ? url.slice(1) : url;
+  }
+
   async function apiGet(url) {
-    const r = await fetch(url);
+    const r = await fetch(_relUrl(url));
     if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
     return r.json();
   }
 
   async function apiPost(url, payload) {
-    const r = await fetch(url, {
+    const r = await fetch(_relUrl(url), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -370,7 +374,7 @@
     });
 
     // Load editing images (a wardrobe has only its bakes)
-    const own = (rel) => (isWardrobe(c) ? Promise.resolve(null) : loadImage(`/media/${c.id}/${rel}?t=${state.cacheBust}`));
+    const own = (rel) => (isWardrobe(c) ? Promise.resolve(null) : loadImage(`media/${c.id}/${rel}?t=${state.cacheBust}`));
     const [srcIm, ovIm, insIm, shIm] = await Promise.all([
       own("source_rgba.png"),
       own("label_overlay.png"),
@@ -456,7 +460,7 @@
       .map(
         (f) => `
       <div class="flag-item ${f.resolved ? "resolved" : ""}">
-        ${f.crop ? `<img src="/media/${c.id}/${f.crop}?t=${state.cacheBust}" />` : ""}
+        ${f.crop ? `<img src="media/${c.id}/${f.crop}?t=${state.cacheBust}" />` : ""}
         <div class="flag-meta">
           <div><strong>${f.id}</strong> <span class="pill warn">${f.tag}</span> <span class="mono small">f${f.frame}</span></div>
           ${f.look ? `<div class="small muted">look: ${f.look.outfit} / ${f.look.head}</div>` : ""}

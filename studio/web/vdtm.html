@@ -239,7 +239,7 @@
     </aside>
   </div>
 
-  <script src="/vdtm-viewer.js"></script>
+  <script src="vdtm-viewer.js"></script>
   <script>
     (async function () {
       const qs = new URLSearchParams(location.search);
@@ -282,9 +282,9 @@
 
       let items = [];
       try {
-        const res = await fetch('/api/vdtm/list');
+        const res = await fetch('api/vdtm/list');
         const data = await res.json();
-        items = data.items || [];
+        items = (data.items || []).map((it) => ({ ...it, url: typeof it.url === 'string' ? it.url.replace(/^\//, '') : it.url }));
       } catch (e) {
         console.error(e);
       }
