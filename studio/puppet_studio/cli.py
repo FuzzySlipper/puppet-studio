@@ -333,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8975)
 
+    from .splat.cli import register_splat_subparser
+
+    register_splat_subparser(sub)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
@@ -907,6 +911,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         serve_studio(args.workspace, host=args.host, port=args.port)
         return 0
+    if args.cmd == "splat":
+        from .splat.cli import dispatch_splat_cmd
+
+        return dispatch_splat_cmd(args)
     return 2
 
 

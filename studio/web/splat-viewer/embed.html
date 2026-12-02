@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Splat Character Viewer</title>
+  <link rel="stylesheet" href="./splat-viewer.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/",
+        "@viggle/splat-engine": "/vendor/viggle-splat/index.js",
+        "playcanvas": "/vendor/playcanvas/playcanvas.mjs"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="sv-shell">
+    <div class="sv-toolbar">
+      <span class="sv-title" id="sv-title">Splat Viewer</span>
+      <select class="sv-select" id="sv-clip" aria-label="Clip"></select>
+      <select class="sv-select hidden" id="sv-variant" aria-label="Variant"></select>
+      <button class="sv-btn" id="sv-play" type="button">Pause</button>
+      <button class="sv-btn" id="sv-bones" type="button" title="Toggle skeleton overlay (K)">Bones (K)</button>
+      <button class="sv-btn" id="sv-mark" type="button" title="Mark surface defect for agent repair (D)">Mark Defect (D)</button>
+      <span class="sv-spacer"></span>
+      <span id="sv-status" style="color:#94a3b8;">Loading…</span>
+    </div>
+    <div class="sv-stage" id="sv-stage"></div>
+  </div>
+  <div class="sv-toast" id="sv-toast"></div>
+  <script type="module">
+    import { mountSplatPreview, mountSplatAnnotator, loadSplatSource } from './index.js';
+
+    const params = new URLSearchParams(location.search);
+    const manifestUrl = params.get('manifest') || '';
+    const ticketsEndpoint = params.get('tickets') || '/api/splat-tickets';
+    const charId = params.get('char') || 'character';
+    const title = params.get('title') || charId;
+
+    const elTitle = document.getElementById('sv-title');
+    const elClip = document.getElementById('sv-clip');
+    const elVariant = document.getElementById('sv-variant');
+    const elPlay = document.getElementById('sv-play');
+    const elBones = document.getElementById('sv-bones');
+    const elMark = document.getElementById('sv-mark');
+    const elStatus = document.getElementById('sv-status');
+    const elStage = document.getElementById('sv-stage');
+    const elToast = document.getElementById('sv-toast');
+    elTitle.textContent = title;
+
+    let toastTimer = null;
+    function showToast(msg) {
+      elToast.textContent = msg;
+      elToast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => elToast.classList.remove('show'), 2800);
+    }
+
+    if (!manifestUrl) {
+      elStatus.textContent = 'Pass ?manifest=/path/to/character.json';
+    } else {
+      let preview = null;
+      let annotator = null;
+      let showBones = false;
+      let playing = true;
+      let currentVariant = null;
+
+      async function boot(variantOverride = null) {
+        if (annotator) { annotator.dispose(); annotator = null; elMark.classList.remove('active'); }
+        if (preview) { preview.dispose(); preview = null; }
+        elStatus.textContent = 'Loading splat…';
+        try {
+          const src = await loadSplatSource(manifestUrl, variantOverride);
+          // Populate clips
+          elClip.innerHTML = '';
+          const clipEntries = [['rest', 'Rest'], ...Object.entries(src.clips || {}).map(([k, v]) => [k, v.label || k])];
+          for (const [k, lbl] of clipEntries) {
+            const opt = document.createElement('option');
+            opt.value = k; opt.textContent = lbl;
+            elClip.appendChild(opt);
+          }
+          // Populate variants if present
+          const variants = src.variants ? Object.keys(src.variants) : [];
+          if (variants.length) {
+            elVariant.classList.remove('hidden');
+            elVariant.innerHTML = '';
+            const defOpt = document.createElement('option');
+            defOpt.value = ''; defOpt.textContent = 'default';
+            elVariant.appendChild(defOpt);
+            for (const v of variants) {
+              const opt = document.createElement('option');
+              opt.value = v; opt.textContent = v;
+              elVariant.appendChild(opt);
+            }
+            elVariant.value = variantOverride || '';
+          }
+          preview = await mountSplatPreview(elStage, src, {
+            initial: { clip: clipEntries.length > 1 ? clipEntries[1][0] : 'rest' },
+            onState: (st) => {
+              elClip.value = st.clip;
+              playing = st.playing !== false;
+              elPlay.textContent = playing ? 'Pause' : 'Play';
+            },
+          });
+          preview.setShowBones?.(showBones);
+          elStatus.textContent = 'Ready';
+        } catch (err) {
+          elStatus.textContent = `Error: ${err.message}`;
+        }
+      }
+
+      elClip.onchange = () => preview?.setClip?.(elClip.value);
+      elVariant.onchange = () => { currentVariant = elVariant.value || null; boot(currentVariant); };
+      elPlay.onclick = () => { playing = !playing; preview?.setPlaying?.(playing); elPlay.textContent = playing ? 'Pause' : 'Play'; };
+      elBones.onclick = () => {
+        showBones = !showBones;
+        elBones.classList.toggle('active', showBones);
+        preview?.setShowBones?.(showBones);
+      };
+      elMark.onclick = () => {
+        if (annotator) {
+          annotator.dispose(); annotator = null;
+          elMark.classList.remove('active');
+          return;
+        }
+        elMark.classList.add('active');
+        annotator = mountSplatAnnotator(elStage, {
+          ticketsEndpoint,
+          getContext: () => preview?.getAnnotationContext?.(),
+          getAssetMeta: () => ({ root: 'puppet-studio', id: charId, title }),
+          showToast,
+          onClose: () => { annotator?.dispose(); annotator = null; elMark.classList.remove('active'); },
+          onSaved: () => { annotator?.dispose(); annotator = null; elMark.classList.remove('active'); },
+        });
+      };
+      window.addEventListener('keydown', (e) => {
+        if (annotator?.handleKey?.(e)) return;
+        if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.key.toLowerCase() === 'k') elBones.click();
+        if (e.key.toLowerCase() === 'd') elMark.click();
+      });
+      boot();
+    }
+  </script>
+</body>
+</html>

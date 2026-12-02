@@ -8,13 +8,18 @@ from __future__ import annotations
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
+from datetime import datetime, timezone
 import json
 import mimetypes
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
+import uuid
 
 from . import ALL_PARTS, PART_COLORS
+from .splat.pipeline import PIPELINE_FILE, discover_splat_characters, load_pipeline
 from .pipeline import (
     add_review_flag,
     apply_mask_brush_edit,
@@ -38,6 +43,101 @@ def _safe_child(base: Path, rel: str) -> Path | None:
         return candidate
     except Exception:
         return None
+
+
+def _splat_vendor_roots() -> list[Path]:
+    """Candidate `node_modules` roots providing `@viggle/splat-engine`, `playcanvas`, and `three`."""
+    roots: list[Path] = []
+    env = os.environ.get("PUPPET_STUDIO_SPLAT_VENDOR")
+    if env:
+        roots.append(Path(env))
+    roots.append(WEB_DIR / "splat-viewer" / "node_modules")
+    roots.append(Path(__file__).resolve().parents[2] / "node_modules")
+    roots.append(Path("/home/agent/dev/asset-pipeline/src/AssetWorkbench.Web/web/node_modules"))
+    return [r for r in roots if r.is_dir()]
+
+
+def _resolve_splat_vendor_file(rel: str) -> Path | None:
+    """Map `/vendor/<pkg>/<subpath>` to the underlying npm package directory."""
+    pkg_map = {
+        "viggle-splat/": "@viggle/splat-engine/dist/",
+        "playcanvas/": "playcanvas/build/",
+        "three/": "three/",
+    }
+    mapped = None
+    for prefix, target_prefix in pkg_map.items():
+        if rel.startswith(prefix):
+            mapped = target_prefix + rel[len(prefix) :]
+            break
+    if mapped is None:
+        return None
+    for root in _splat_vendor_roots():
+        cand = _safe_child(root, mapped)
+        if cand is not None and cand.is_file():
+            return cand
+    return None
+
+
+def _decode_data_url_png(data_url: str | None) -> bytes | None:
+    if not data_url or not isinstance(data_url, str):
+        return None
+    if "," in data_url:
+        data_url = data_url.split(",", 1)[1]
+    try:
+        return base64.b64decode(data_url)
+    except Exception:
+        return None
+
+
+def _save_splat_ticket(char_dir: Path, cid: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist a spatial splat defect ticket from `splat-viewer/annotate.js` and bridge into `review-flags.json`."""
+    now = datetime.now(timezone.utc)
+    tid = f"ticket-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    tdir = char_dir / "splat-tickets" / tid
+    tdir.mkdir(parents=True, exist_ok=True)
+
+    saved_files: dict[str, str] = {}
+    for field, fname in (
+        ("beforePng", "before.png"),
+        ("overlayPng", "overlay.png"),
+        ("targetMaskPng", "target-mask.png"),
+        ("sampleMaskPng", "sample-mask.png"),
+    ):
+        raw = _decode_data_url_png(payload.get(field))
+        if raw:
+            (tdir / fname).write_bytes(raw)
+            saved_files[field] = f"splat-tickets/{tid}/{fname}"
+
+    ticket = {
+        "id": tid,
+        "createdAt": now.isoformat(),
+        "status": "open",
+        "character": cid,
+        "kind": str(payload.get("kind") or "color_smear"),
+        "note": str(payload.get("note") or "").strip(),
+        "pose": payload.get("pose"),
+        "camera": payload.get("camera"),
+        "anchors": payload.get("anchors") or [],
+        "jointFilter": payload.get("jointFilter"),
+        "files": saved_files,
+    }
+    (tdir / "ticket.json").write_text(json.dumps(ticket, indent=2) + "\n", encoding="utf-8")
+
+    # Mirror summary into puppet-studio's unified `review-flags.json`
+    flags_path = char_dir / "review-flags.json"
+    flags_doc = json.loads(flags_path.read_text(encoding="utf-8")) if flags_path.exists() else {"flags": []}
+    flags_doc.setdefault("flags", []).append({
+        "id": tid,
+        "source": "splat-viewer",
+        "created_at": ticket["createdAt"],
+        "tag": ticket["kind"],
+        "note": ticket["note"],
+        "resolved": False,
+        "ticket_path": f"splat-tickets/{tid}/ticket.json",
+        "overlay": saved_files.get("overlayPng"),
+    })
+    flags_path.write_text(json.dumps(flags_doc, indent=2) + "\n", encoding="utf-8")
+    return ticket
 
 
 def _discover_vdtm_files(root: Path) -> tuple[Path, list[dict[str, Any]]]:
@@ -150,6 +250,35 @@ def make_handler(workspace_dir: Path):
                 self._send_json({"workspace": str(ws), "characters": list_drafts(ws)})
                 return
 
+            if path == "/api/splat/characters":
+                self._send_json({"workspace": str(ws), "characters": discover_splat_characters(ws)})
+                return
+
+            if path.startswith("/api/splat/") and path.endswith("/pipeline"):
+                cid = path[len("/api/splat/") : -len("/pipeline")].strip("/")
+                cdir = ws if cid == "." else _safe_child(ws, cid)
+                if cdir is None or not (cdir / PIPELINE_FILE).exists():
+                    self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
+                    return
+                doc = load_pipeline(cdir)
+                media_prefix = "/media/." if cid == "." else f"/media/{cid}"
+                viewer_url = None
+                if (cdir / "playable/character.json").exists():
+                    viewer_url = (
+                        f"/splat-viewer/embed.html?manifest={media_prefix}/playable/character.json"
+                        f"&tickets=/api/splat/{cid}/tickets&char={cid}"
+                    )
+                self._send_json({"pipeline": doc, "viewer_url": viewer_url})
+                return
+
+            if path.startswith("/vendor/"):
+                vendor_file = _resolve_splat_vendor_file(path[len("/vendor/") :])
+                if vendor_file is None or not vendor_file.is_file():
+                    self._send_json({"error": "vendor asset not found"}, 404)
+                    return
+                self._send_file(vendor_file)
+                return
+
             if path == "/api/vdtm/list":
                 _, items = _discover_vdtm_files(ws_input)
                 pub = [{k: v for k, v in it.items() if k != "path"} for it in items]
@@ -199,6 +328,17 @@ def make_handler(workspace_dir: Path):
                 body = self._read_json()
             except Exception as exc:
                 self._send_json({"error": f"bad json: {exc}"}, 400)
+                return
+
+            # /api/splat/<id>/tickets — save spatial splat defect ticket & bridge into review-flags.json
+            if path.startswith("/api/splat/") and path.endswith("/tickets"):
+                cid = path[len("/api/splat/") : -len("/tickets")].strip("/")
+                cdir = ws if cid == "." else _safe_child(ws, cid)
+                if cdir is None or not cdir.is_dir():
+                    self._send_json({"error": f"unknown splat character '{cid}'"}, 404)
+                    return
+                ticket = _save_splat_ticket(cdir, cid, body)
+                self._send_json({"ok": True, "ticket": ticket}, 201)
                 return
 
             # /api/characters/<id>/<action>
