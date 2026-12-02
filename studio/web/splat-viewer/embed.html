@@ -24,20 +24,24 @@
       <select class="sv-select" id="sv-clip" aria-label="Clip"></select>
       <select class="sv-select hidden" id="sv-variant" aria-label="Variant"></select>
       <button class="sv-btn" id="sv-play" type="button">Pause</button>
+      <button class="sv-btn" id="sv-fit" type="button" title="Frame character (F)">Fit (F)</button>
       <button class="sv-btn" id="sv-bones" type="button" title="Toggle skeleton overlay (K)">Bones (K)</button>
       <button class="sv-btn" id="sv-mark" type="button" title="Mark surface defect for agent repair (D)">Mark Defect (D)</button>
       <span class="sv-spacer"></span>
       <span id="sv-status" style="color:#94a3b8;">Loading…</span>
     </div>
-    <div class="sv-stage" id="sv-stage"></div>
+    <div class="sv-stage" id="sv-stage">
+      <div id="sv-options" class="sv-options-slot"></div>
+    </div>
   </div>
   <div class="sv-toast" id="sv-toast"></div>
   <script type="module">
-    import { mountSplatPreview, mountSplatAnnotator, loadSplatSource } from './index.js';
+    import { mountSplatPreview, mountSplatAnnotator, fetchJson } from './index.js';
+    import { CHARACTER_MEDIA_TYPE } from './source.js';
 
     const params = new URLSearchParams(location.search);
-    const manifestUrl = params.get('manifest') || '';
-    const ticketsEndpoint = params.get('tickets') || '/api/splat-tickets';
+    const manifestParam = params.get('manifest') || '';
+    const ticketsEndpoint = params.get('tickets') || '../api/splat-tickets';
     const charId = params.get('char') || 'character';
     const title = params.get('title') || charId;
 
@@ -45,10 +49,12 @@
     const elClip = document.getElementById('sv-clip');
     const elVariant = document.getElementById('sv-variant');
     const elPlay = document.getElementById('sv-play');
+    const elFit = document.getElementById('sv-fit');
     const elBones = document.getElementById('sv-bones');
     const elMark = document.getElementById('sv-mark');
     const elStatus = document.getElementById('sv-status');
     const elStage = document.getElementById('sv-stage');
+    const elOptions = document.getElementById('sv-options');
     const elToast = document.getElementById('sv-toast');
     elTitle.textContent = title;
 
@@ -60,62 +66,100 @@
       toastTimer = setTimeout(() => elToast.classList.remove('show'), 2800);
     }
 
-    if (!manifestUrl) {
+    if (!manifestParam) {
       elStatus.textContent = 'Pass ?manifest=/path/to/character.json';
     } else {
+      const manifestAbs = new URL(manifestParam, location.href).href;
+      let manifest = null;
       let preview = null;
       let annotator = null;
       let showBones = false;
       let playing = true;
-      let currentVariant = null;
+      let clipsPopulated = false;
 
-      async function boot(variantOverride = null) {
+      function buildSyntheticAsset(m, baseUrl) {
+        const urls = new Set([baseUrl]);
+        const add = (rel) => { if (typeof rel === 'string') urls.add(new URL(rel, baseUrl).href); };
+        add(m.body);
+        add(m.rig);
+        for (const v of Object.values(m.variants || {})) add(typeof v === 'string' ? v : v?.body);
+        for (const c of Object.values(m.clips || {})) add(c?.file);
+        for (const l of Object.values(m.layers || {})) { add(l?.file); add(l?.body); }
+        const artifacts = [...urls].map((u) => ({
+          uri: u,
+          path: u.split('/').pop(),
+          mediaType: u === baseUrl ? CHARACTER_MEDIA_TYPE : 'application/octet-stream',
+        }));
+        return { artifacts };
+      }
+
+      async function boot(variantBodyRel = null) {
         if (annotator) { annotator.dispose(); annotator = null; elMark.classList.remove('active'); }
         if (preview) { preview.dispose(); preview = null; }
+        clipsPopulated = false;
         elStatus.textContent = 'Loading splat…';
         try {
-          const src = await loadSplatSource(manifestUrl, variantOverride);
-          // Populate clips
-          elClip.innerHTML = '';
-          const clipEntries = [['rest', 'Rest'], ...Object.entries(src.clips || {}).map(([k, v]) => [k, v.label || k])];
-          for (const [k, lbl] of clipEntries) {
-            const opt = document.createElement('option');
-            opt.value = k; opt.textContent = lbl;
-            elClip.appendChild(opt);
-          }
-          // Populate variants if present
-          const variants = src.variants ? Object.keys(src.variants) : [];
-          if (variants.length) {
-            elVariant.classList.remove('hidden');
-            elVariant.innerHTML = '';
-            const defOpt = document.createElement('option');
-            defOpt.value = ''; defOpt.textContent = 'default';
-            elVariant.appendChild(defOpt);
-            for (const v of variants) {
-              const opt = document.createElement('option');
-              opt.value = v; opt.textContent = v;
-              elVariant.appendChild(opt);
+          if (!manifest) {
+            manifest = await fetchJson(manifestAbs);
+            const variants = Object.entries(manifest.variants || {});
+            if (variants.length) {
+              elVariant.classList.remove('hidden');
+              elVariant.innerHTML = '';
+              const defOpt = document.createElement('option');
+              defOpt.value = '';
+              defOpt.textContent = (manifest.body || 'default').replace(/\.vsplat$/i, '');
+              elVariant.appendChild(defOpt);
+              for (const [k, v] of variants) {
+                const opt = document.createElement('option');
+                opt.value = typeof v === 'string' ? v : v.body;
+                opt.textContent = k;
+                elVariant.appendChild(opt);
+              }
             }
-            elVariant.value = variantOverride || '';
           }
-          preview = await mountSplatPreview(elStage, src, {
-            initial: { clip: clipEntries.length > 1 ? clipEntries[1][0] : 'rest' },
-            onState: (st) => {
-              elClip.value = st.clip;
-              playing = st.playing !== false;
+
+          const asset = buildSyntheticAsset(manifest, manifestAbs);
+          const targetUri = variantBodyRel ? new URL(variantBodyRel, manifestAbs).href : manifestAbs;
+          const member = asset.artifacts.find((a) => a.uri === targetUri) || asset.artifacts[0];
+
+          preview = mountSplatPreview(elStage, elOptions, {
+            asset,
+            member,
+            url: (u) => u,
+            link: {},
+            onLink: () => {},
+            onChange: () => {
+              const pb = preview?.playback?.();
+              if (!pb) return;
+              if (!clipsPopulated) {
+                clipsPopulated = true;
+                elClip.innerHTML = '';
+                const entries = [['rest', 'Rest'], ...(pb.clips || []).map((c) => [c.id, c.label || c.id])];
+                for (const [id, lbl] of entries) {
+                  const opt = document.createElement('option');
+                  opt.value = id; opt.textContent = lbl;
+                  elClip.appendChild(opt);
+                }
+                if (pb.clips?.length && pb.clip === 'rest') {
+                  preview.handle('clip', pb.clips[0].id);
+                }
+                preview.setShowBones?.(showBones);
+              }
+              elClip.value = pb.clip || 'rest';
+              playing = Boolean(pb.playing);
               elPlay.textContent = playing ? 'Pause' : 'Play';
+              elStatus.textContent = `Ready · ${pb.joints || 0} bones`;
             },
           });
-          preview.setShowBones?.(showBones);
-          elStatus.textContent = 'Ready';
         } catch (err) {
           elStatus.textContent = `Error: ${err.message}`;
         }
       }
 
-      elClip.onchange = () => preview?.setClip?.(elClip.value);
-      elVariant.onchange = () => { currentVariant = elVariant.value || null; boot(currentVariant); };
-      elPlay.onclick = () => { playing = !playing; preview?.setPlaying?.(playing); elPlay.textContent = playing ? 'Pause' : 'Play'; };
+      elClip.onchange = () => preview?.handle?.('clip', elClip.value);
+      elVariant.onchange = () => boot(elVariant.value || null);
+      elPlay.onclick = () => { playing = !playing; preview?.handle?.('play', playing); };
+      elFit.onclick = () => preview?.view?.('fit');
       elBones.onclick = () => {
         showBones = !showBones;
         elBones.classList.toggle('active', showBones);
@@ -142,6 +186,7 @@
         if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
         if (e.key.toLowerCase() === 'k') elBones.click();
         if (e.key.toLowerCase() === 'd') elMark.click();
+        if (e.key.toLowerCase() === 'f') elFit.click();
       });
       boot();
     }
