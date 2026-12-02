@@ -1299,6 +1299,10 @@ class OrbitVDTMProxy:
         self.bank_dir = bank_dir
         self.manifest = json.loads((bank_dir / "manifest.json").read_text())
         self.guide_dir = Path(self.manifest["guide_dir"])
+        if not (self.guide_dir / "cameras.json").exists():
+            # The manifest records where the guide was when the bank was cut. A character folder
+            # that has been moved or cloned elsewhere still has its own guide beside its bank.
+            self.guide_dir = bank_dir.parent / "guide"
         cam_doc = json.loads((self.guide_dir / "cameras.json").read_text())
         self.cam_by_f = {int(c["frame"]): c for c in cam_doc["cameras"]}
         self.rest_joints = {k: np.array(v, dtype=np.float64) for k, v in self.manifest["joints_m"].items()}

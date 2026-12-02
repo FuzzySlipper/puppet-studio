@@ -382,6 +382,12 @@ class TestQuadrupedPipeline(unittest.TestCase):
             bank = rigs.build_cutout_bank(char_dir, step=2)
             self.assertEqual(bank["rig"], "quadruped")
 
+            # A character folder moved from where its bank was cut still finds its own guide.
+            manifest_path = char_dir / "orbit" / "bank" / "manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["guide_dir"] = str(Path(tmp) / "where-it-used-to-be" / "orbit" / "guide")
+            manifest_path.write_text(json.dumps(manifest))
+
             vdtm_dir = char_dir / "orbit" / "vdtm"
             vdtm_dir.mkdir()
             (vdtm_dir / "proxy.glb").write_bytes(_boxes_glb(_QUADRUPED_BOXES))
