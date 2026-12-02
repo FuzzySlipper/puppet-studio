@@ -342,9 +342,13 @@ def mannequin_from_template(
         val = widths.get(key, default_px)
         return float(val[0] if isinstance(val, (list, tuple)) else val) * scale
 
-    head_w = widths.get("head", [58, 70])
-    head_rx = (float(head_w[0]) if isinstance(head_w, (list, tuple)) else float(head_w)) * scale
-    head_ry = (float(head_w[1]) if isinstance(head_w, (list, tuple)) else float(head_w) * 1.18) * scale
+    head_w = widths.get("head", [52, 62])
+    # 2D paint templates include hair/helmet margin in `widths.head`; trim to realistic skull volume
+    # so the 3D mannequin guide doesn't produce an oversized bobblehead.
+    raw_rx = (float(head_w[0]) if isinstance(head_w, (list, tuple)) else float(head_w)) * scale
+    raw_ry = (float(head_w[1]) if isinstance(head_w, (list, tuple)) else float(head_w) * 1.18) * scale
+    head_rx = min(0.102, raw_rx * 0.85)
+    head_ry = min(0.120, raw_ry * 0.85)
     props = {
         **DEFAULT_PROPORTIONS,
         "head_rx": round(head_rx, 4),

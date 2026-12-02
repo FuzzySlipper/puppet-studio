@@ -24,6 +24,8 @@
     .app { display: grid; grid-template-columns: 1fr 330px; grid-template-rows: 46px 1fr; height: 100vh; }
     .app.embedded { grid-template-rows: 1fr; }
     .app.embedded .topbar { display: none; }
+    .app.compact { grid-template-columns: 1fr; }
+    .app.compact .sidebar { display: none; }
     .topbar {
       grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
       padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
@@ -125,7 +127,7 @@
       </div>
       <div class="hud-bottom">
         <span>Drag: Orbit 360° · Scroll: Zoom · Right/Shift-Drag: Pan · Dbl-Click: Reset</span>
-        <span>Keys: [Space] Play · [F] Face Fusion · [O] Auto-Orbit · [T] Auto-Talk · [1-5] Views</span>
+        <span>Keys: [Space] Play · [B] Bones · [F] Face Fusion · [O] Auto-Orbit · [T] Auto-Talk · [1-5] Views</span>
       </div>
     </section>
 
@@ -199,6 +201,11 @@
 
       <div class="card">
         <h3>Shader &amp; Stage</h3>
+        <div class="btn-row">
+          <button id="btn-bones-toggle" class="btn" style="flex:1" title="Overlay live animated skeleton &amp; sockets (B)">Bones Overlay [B]</button>
+          <button id="btn-bone-labels" class="btn active" title="Show bone &amp; socket names">Labels</button>
+          <button id="btn-bone-sockets" class="btn active" title="Show weapon/head sockets">Sockets</button>
+        </div>
         <label class="inline">
           <span>View Sharpness</span>
           <span id="val-sharp" class="pill">10.0</span>
@@ -212,6 +219,7 @@
             <option value="2">Face Fusion Blend Mask</option>
             <option value="3">Rest-Space Normals</option>
             <option value="4">Head Bone Weight</option>
+            <option value="5">Bone Skinning Weights (All Bones)</option>
           </select>
         </label>
         <div class="swatches" id="bg-swatches">
@@ -244,6 +252,7 @@
     (async function () {
       const qs = new URLSearchParams(location.search);
       if (qs.get('embed') === '1') document.getElementById('app').classList.add('embedded');
+      if (qs.get('compact') === '1') document.getElementById('app').classList.add('compact');
       if (qs.get('standalone') === '1') document.getElementById('studio-link').classList.add('hidden');
 
       const canvas = document.getElementById('vdtm-canvas');
@@ -278,6 +287,9 @@
       const btnAutoOrbit = document.getElementById('btn-auto-orbit');
       const btnDialogue = document.getElementById('btn-dialogue-motion');
       const btnPlay = document.getElementById('btn-play');
+      const btnBonesToggle = document.getElementById('btn-bones-toggle');
+      const btnBoneLabels = document.getElementById('btn-bone-labels');
+      const btnBoneSockets = document.getElementById('btn-bone-sockets');
       const topPill = document.getElementById('top-asset-pill');
 
       let items = [];
@@ -433,6 +445,18 @@
         vp.camera.sharpness = parseFloat(e.target.value);
         document.getElementById('val-sharp').textContent = vp.camera.sharpness.toFixed(1);
       };
+      btnBonesToggle.onclick = () => {
+        vp.overlay.showBones = !vp.overlay.showBones;
+        btnBonesToggle.classList.toggle('active', vp.overlay.showBones);
+      };
+      btnBoneLabels.onclick = () => {
+        vp.overlay.showLabels = !vp.overlay.showLabels;
+        btnBoneLabels.classList.toggle('active', vp.overlay.showLabels);
+      };
+      btnBoneSockets.onclick = () => {
+        vp.overlay.showSockets = !vp.overlay.showSockets;
+        btnBoneSockets.classList.toggle('active', vp.overlay.showSockets);
+      };
       document.getElementById('sel-debug').onchange = (e) => {
         vp.face.debugMode = parseInt(e.target.value, 10) || 0;
       };
@@ -447,6 +471,7 @@
       window.addEventListener('keydown', (e) => {
         if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
         if (e.code === 'Space') { e.preventDefault(); btnPlay.click(); }
+        else if (e.key === 'b' || e.key === 'B') btnBonesToggle.click();
         else if (e.key === 'f' || e.key === 'F') btnFaceToggle.click();
         else if (e.key === 'o' || e.key === 'O') btnAutoOrbit.click();
         else if (e.key === 't' || e.key === 'T') btnAutoTalk.click();
@@ -457,10 +482,28 @@
         else if (e.key === '5') vp.applyPreset('side');
       });
 
-      const reqFile = qs.get('file');
-      const initial = (reqFile && items.find((i) => i.rel === reqFile || i.name === reqFile || i.url === reqFile)) || items[0];
+      const reqFile = qs.get('file') || qs.get('asset');
+      const initial = (reqFile && items.find((i) => i.rel === reqFile || i.name === reqFile || i.url === reqFile || i.label === reqFile || (i.rel && i.rel.startsWith(reqFile + '/')))) || items[0];
       selBody.value = initial.url;
       await loadSelectedBody(initial.url, qs.get('preset') || (qs.get('face') === '1' ? 'bust' : null));
+      if (qs.get('clip')) {
+        const wantClip = qs.get('clip');
+        if ([...selClip.options].some((o) => o.value === wantClip)) {
+          selClip.value = wantClip;
+          vp.anim.clip = wantClip;
+          vp.anim.time = parseFloat(qs.get('t') || '0') || 0;
+          syncClipDuration();
+        }
+      }
+      if (qs.get('pause') === '1' && vp.anim.playing) btnPlay.click();
+      if (qs.get('bones') === '1') btnBonesToggle.click();
+      if (qs.get('debug')) {
+        const dm = parseInt(qs.get('debug'), 10);
+        if (!Number.isNaN(dm)) {
+          document.getElementById('sel-debug').value = String(dm);
+          vp.face.debugMode = dm;
+        }
+      }
       if (qs.get('talk') === '1') btnAutoTalk.click();
       if (qs.get('orbit') === '1') btnAutoOrbit.click();
     })();

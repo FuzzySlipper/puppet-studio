@@ -404,6 +404,29 @@
             </div>
           ` : ""}
 
+          ${selDef.id === "rig" ? `
+            <div class="lin-rig-panel" id="lin-rig-panel">
+              <div class="lin-rig-toolbar">
+                <strong>3D Bone &amp; Skinning Check</strong>
+                <div class="lin-rig-presets" id="lin-rig-presets">
+                  <button class="btn small active" data-rig-mode="shaded">Shaded + Bones</button>
+                  <button class="btn small" data-rig-mode="weights">Skin Weights + Bones</button>
+                  <button class="btn small" data-rig-mode="attack">Attack + Bones</button>
+                  <button class="btn small" data-rig-mode="face">Face + Bones</button>
+                  <button class="btn small" id="lin-rig-open-full" style="margin-left:auto;">Open Fullscreen 3D Orbit</button>
+                </div>
+              </div>
+              <div class="lin-rig-grid">
+                <div class="lin-rig-viewport" id="lin-rig-viewport">
+                  <div class="muted small" style="padding:24px;">Loading bone &amp; skinning check…</div>
+                </div>
+                <div class="lin-rig-table-wrap" id="lin-rig-table">
+                  <div class="muted small" style="padding:12px;">Loading bone allocation…</div>
+                </div>
+              </div>
+            </div>
+          ` : ""}
+
           <div class="lin-meta-cols">
             <div class="lin-meta-card">
               <h4>Arguments / Config</h4>
@@ -527,12 +550,100 @@
     main.querySelectorAll("[data-open-vdtm]").forEach((btn) => {
       btn.onclick = () => {
         const f = btn.dataset.openVdtm;
+        const bonesQ = btn.dataset.openBones ? "&bones=1" : "";
         const vdtmBtn = document.querySelector('#view-group button[data-view="vdtm"]');
         const frame = $("vdtm-frame");
-        if (frame && f) frame.src = `vdtm.html?embed=1&file=${encodeURIComponent(f)}`;
+        if (frame && f) frame.src = `vdtm.html?embed=1&file=${encodeURIComponent(f)}${bonesQ}`;
         if (vdtmBtn) vdtmBtn.click();
       };
     });
+
+    if (selDef && selDef.id === "rig") {
+      loadRigBonePanel(d.id);
+    }
+  }
+
+  async function loadRigBonePanel(charId) {
+    const vpWrap = $("lin-rig-viewport");
+    const tblWrap = $("lin-rig-table");
+    const openFull = $("lin-rig-open-full");
+    const presetsEl = $("lin-rig-presets");
+    if (!vpWrap || !tblWrap) return;
+    try {
+      const data = await apiJson(`api/pipeline/${encodeURIComponent(charId)}/bones`);
+      if (st.selectedId !== charId || st.selectedStage !== "rig") return;
+
+      const makeVdtmUrl = (mode) => {
+        const base = `vdtm.html?embed=1&compact=1&standalone=1&bones=1&file=${encodeURIComponent(data.rvdtm_rel)}`;
+        if (mode === "weights") return `${base}&debug=5&clip=rest&pause=1`;
+        if (mode === "attack") return `${base}&clip=attack&t=0.35&pause=1`;
+        if (mode === "face") return `${base}&preset=face&clip=rest&pause=1`;
+        return `${base}&debug=0&clip=idle`;
+      };
+
+      if (data.has_rvdtm && data.rvdtm_rel) {
+        vpWrap.innerHTML = `<iframe id="lin-rig-iframe" class="lin-rig-iframe" src="${makeVdtmUrl("shaded")}" title="Interactive 3D Bone &amp; Skinning Check"></iframe>`;
+        if (presetsEl) {
+          presetsEl.querySelectorAll("[data-rig-mode]").forEach((b) => {
+            b.onclick = () => {
+              presetsEl.querySelectorAll("[data-rig-mode]").forEach((o) => o.classList.remove("active"));
+              b.classList.add("active");
+              const ifr = $("lin-rig-iframe");
+              if (ifr) ifr.src = makeVdtmUrl(b.dataset.rigMode);
+            };
+          });
+        }
+        if (openFull) {
+          openFull.onclick = () => {
+            const vdtmBtn = document.querySelector('#view-group button[data-view="vdtm"]');
+            const frame = $("vdtm-frame");
+            if (frame) frame.src = `vdtm.html?embed=1&bones=1&file=${encodeURIComponent(data.rvdtm_rel)}`;
+            if (vdtmBtn) vdtmBtn.click();
+          };
+        }
+      } else {
+        vpWrap.innerHTML = `<div class="muted small" style="padding:20px;">Pack a <code>.rvdtm</code> asset (Stage <code>8a. VDTM Pack</code>) to enable live 3D bone &amp; skin-weight preview here. Rest joints from the guide are shown on the right.</div>`;
+        if (openFull) openFull.disabled = true;
+      }
+
+      const bones = data.bones || [];
+      const sockets = data.sockets || [];
+      const cloth = data.cloth || [];
+      const warnCount = bones.filter((b) => b.warning).length;
+      const rowsHtml = bones.map((b) => {
+        const hasCounts = typeof b.primary_verts === "number";
+        const pct = hasCounts ? `${b.pct.toFixed(1)}%` : "—";
+        const yStr = Array.isArray(b.y_range) ? `y ${b.y_range[0].toFixed(2)}..${b.y_range[1].toFixed(2)}m` : "";
+        const pivStr = Array.isArray(b.pivot) ? `(${b.pivot.map((x) => Number(x).toFixed(2)).join(", ")})` : "";
+        return `
+          <tr class="${b.warning ? "lin-bone-warn" : ""}">
+            <td><code>${esc(b.name)}</code>${b.parent_name ? `<div class="muted xs">↳ ${esc(b.parent_name)}</div>` : ""}</td>
+            <td class="mono xs">${hasCounts ? `${b.primary_verts.toLocaleString()} <span class="muted">(${pct})</span>` : pivStr}</td>
+            <td class="mono xs muted">${b.warning ? `<span class="lin-bone-warn-tag">⚠ ${esc(b.warning)}</span>` : esc(yStr || pivStr)}</td>
+          </tr>`;
+      }).join("");
+
+      const sockHtml = sockets.length
+        ? `<div class="lin-bone-sub"><strong>Sockets (${sockets.length}):</strong> ${sockets.map((s) => `<span class="splat-pill">${esc(s.name)}</span>`).join(" ")}</div>`
+        : "";
+      const clothHtml = cloth.length
+        ? `<div class="lin-bone-sub"><strong>Cloth Pieces (${cloth.length}):</strong> ${cloth.map((c) => `<span class="splat-pill">${esc(typeof c === "string" ? c : (c.id || c.type || "cloth"))}</span>`).join(" ")}</div>`
+        : "";
+
+      tblWrap.innerHTML = `
+        <div class="lin-bone-head">
+          <span><strong>${bones.length} Bones</strong>${data.vertex_count ? ` · ${data.vertex_count.toLocaleString()} verts` : ""}</span>
+          ${warnCount ? `<span class="splat-badge st-warn">${warnCount} skinning warning${warnCount > 1 ? "s" : ""}</span>` : `<span class="splat-badge st-done">balanced</span>`}
+        </div>
+        ${sockHtml}${clothHtml}
+        <table class="lin-bone-table">
+          <thead><tr><th>Bone</th><th>${data.has_rvdtm ? "Primary Verts" : "Rest Pivot"}</th><th>Span / Check</th></tr></thead>
+          <tbody>${rowsHtml || `<tr><td colspan="3" class="muted small">No skeleton data found.</td></tr>`}</tbody>
+        </table>
+      `;
+    } catch (err) {
+      tblWrap.innerHTML = `<div class="lin-err-banner">${esc(String(err))}</div>`;
+    }
   }
 
   function startPolling() {

@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -374,9 +376,179 @@ func (s *Server) handlePipelineChar(w http.ResponseWriter, r *http.Request) {
 	case sub == "mannequin" && r.Method == http.MethodPost:
 		s.handleSaveMannequin(w, r, charID, charDir)
 
+	case sub == "bones" && r.Method == http.MethodGet:
+		s.handleGetRigBones(w, r, charID, charDir)
+
 	default:
 		writeErr(w, http.StatusNotFound, "unknown pipeline endpoint")
 	}
+}
+
+func (s *Server) handleGetRigBones(w http.ResponseWriter, r *http.Request, charID, charDir string) {
+	resp := map[string]any{
+		"char_id":   charID,
+		"has_rvdtm": false,
+		"bones":     []map[string]any{},
+		"sockets":   []any{},
+		"cloth":     []any{},
+	}
+
+	// Read optional cloth.json
+	if raw, err := os.ReadFile(filepath.Join(charDir, "orbit", "vdtm", "cloth.json")); err == nil {
+		var cdoc map[string]any
+		if json.Unmarshal(raw, &cdoc) == nil {
+			if pcs, ok := cdoc["pieces"].([]any); ok {
+				resp["cloth"] = pcs
+			}
+		}
+	}
+
+	// Locate .rvdtm if packed
+	var rvdtmRel string
+	for _, cand := range []string{"build/vdtm.rvdtm", "orbit/vdtm/vdtm.rvdtm", "vdtm.rvdtm"} {
+		if st, err := os.Stat(filepath.Join(charDir, cand)); err == nil && !st.IsDir() {
+			rvdtmRel = cand
+			break
+		}
+	}
+
+	if rvdtmRel != "" {
+		raw, err := os.ReadFile(filepath.Join(charDir, rvdtmRel))
+		if err == nil && len(raw) >= 16 && string(raw[:5]) == "RVDTM" {
+			headerLen := int(binary.LittleEndian.Uint32(raw[8:12]))
+			blobLen := int(binary.LittleEndian.Uint32(raw[12:16]))
+			if 16+headerLen <= len(raw) {
+				var hdr struct {
+					VertexCount    int             `json:"vertex_count"`
+					BoneNames      []string        `json:"bone_names"`
+					BoneParents    []int           `json:"bone_parents"`
+					BoneRestPivots [][]float64     `json:"bone_rest_pivots"`
+					Sockets        []any           `json:"sockets"`
+					VerticesChunk  struct {
+						Offset int `json:"offset"`
+						Length int `json:"length"`
+					} `json:"vertices_chunk"`
+				}
+				if json.Unmarshal(raw[16:16+headerLen], &hdr) == nil {
+					resp["has_rvdtm"] = true
+					resp["rvdtm_rel"] = filepath.ToSlash(filepath.Join(charID, rvdtmRel))
+					resp["vertex_count"] = hdr.VertexCount
+					if hdr.Sockets != nil {
+						resp["sockets"] = hdr.Sockets
+					}
+
+					nBones := len(hdr.BoneNames)
+					counts := make([]int, nBones)
+					yMin := make([]float64, nBones)
+					yMax := make([]float64, nBones)
+					for i := range nBones {
+						yMin[i] = math.Inf(1)
+						yMax[i] = math.Inf(-1)
+					}
+
+					blobStart := 16 + headerLen
+					vStart := blobStart + hdr.VerticesChunk.Offset
+					vEnd := vStart + hdr.VerticesChunk.Length
+					if blobStart+blobLen <= len(raw) && vEnd <= len(raw) && nBones > 0 {
+						nVerts := hdr.VerticesChunk.Length / 32
+						for vi := 0; vi < nVerts; vi++ {
+							off := vStart + vi*32
+							// Vertex layout: pos_rest (3xf32 @0), norm_rest (3xf32 @12), bone_ids (4xu8 @24), bone_w (4xu8 @28)
+							bi := int(raw[off+24])
+							if bi >= 0 && bi < nBones {
+								counts[bi]++
+								vy := float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[off+4 : off+8])))
+								if vy < yMin[bi] {
+									yMin[bi] = vy
+								}
+								if vy > yMax[bi] {
+									yMax[bi] = vy
+								}
+							}
+						}
+					}
+
+					bonesOut := make([]map[string]any, 0, nBones)
+					totalV := hdr.VertexCount
+					if totalV <= 0 {
+						totalV = 1
+					}
+					for i, name := range hdr.BoneNames {
+						par := -1
+						if i < len(hdr.BoneParents) {
+							par = hdr.BoneParents[i]
+						}
+						parName := ""
+						if par >= 0 && par < nBones {
+							parName = hdr.BoneNames[par]
+						}
+						var piv []float64
+						if i < len(hdr.BoneRestPivots) {
+							piv = hdr.BoneRestPivots[i]
+						}
+						pct := math.Round(float64(counts[i])*1000.0/float64(totalV)) / 10.0
+						warn := ""
+						lname := strings.ToLower(name)
+						if counts[i] == 0 {
+							warn = "0 vertices bound"
+						} else if (strings.Contains(lname, "upperarm") || strings.Contains(lname, "thigh") || strings.Contains(lname, "head")) && pct < 1.8 {
+							warn = fmt.Sprintf("low vertex share (%.1f%%) — check capsule/skinning", pct)
+						}
+						row := map[string]any{
+							"index":         i,
+							"name":          name,
+							"parent":        par,
+							"parent_name":   parName,
+							"pivot":         piv,
+							"primary_verts": counts[i],
+							"pct":           pct,
+						}
+						if counts[i] > 0 && !math.IsInf(yMin[i], 0) {
+							row["y_range"] = []float64{math.Round(yMin[i]*1000) / 1000, math.Round(yMax[i]*1000) / 1000}
+						}
+						if warn != "" {
+							row["warning"] = warn
+						}
+						bonesOut = append(bonesOut, row)
+					}
+					resp["bones"] = bonesOut
+					writeJSON(w, http.StatusOK, resp)
+					return
+				}
+			}
+		}
+	}
+
+	// Fallback before vdtm-pack: list rest joints from cameras.json or mannequin.json
+	for _, rel := range []string{"orbit/guide/cameras.json", "orbit/guide/mannequin.json"} {
+		if raw, err := os.ReadFile(filepath.Join(charDir, rel)); err == nil {
+			var doc map[string]any
+			if json.Unmarshal(raw, &doc) == nil {
+				jm, _ := doc["joints_m"].(map[string]any)
+				if jm == nil {
+					jm, _ = doc["joints"].(map[string]any)
+				}
+				if jm != nil {
+					keys := make([]string, 0, len(jm))
+					for k := range jm {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					bonesOut := make([]map[string]any, 0, len(keys))
+					for i, k := range keys {
+						bonesOut = append(bonesOut, map[string]any{
+							"index": i,
+							"name":  k,
+							"pivot": jm[k],
+						})
+					}
+					resp["bones"] = bonesOut
+					break
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) runMannequinWorker(ctx context.Context, args ...string) ([]byte, error) {

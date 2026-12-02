@@ -725,53 +725,68 @@ def align_proxy_to_orbit(
     cam_by_f: dict[int, dict[str, Any]],
     facing_frames: dict[str, int],
     *,
-    align_sz: int = 128,
+    align_sz: int = 192,
     height_m: float = 1.72,
     yaw_starts: tuple[float, ...] = (0.0, 90.0, 180.0, 270.0),
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Align raw Hunyuan3D-2mv mesh to calibrated 8-view H3 orbit cutouts via exact filled-triangle silhouette IoU.
 
     `height_m` is the standing height the mesh is first scaled to, the rig's own for a body that
-    is not a 1.72 m biped."""
+    is not a 1.72 m biped. Uses independent `(sx, sy, sz)` scaling around the vertical midpoint and
+    upweights the upper 22% silhouette band so head/crown alignment is not sacrificed to torso area."""
     vmin, vmax = V.min(0), V.max(0)
     V0 = V.copy()
     V0[:, 0] -= 0.5 * (vmin[0] + vmax[0])
     V0[:, 2] -= 0.5 * (vmin[2] + vmax[2])
     V0[:, 1] -= vmin[1]
     V0 *= height_m / max(float(vmax[1] - vmin[1]), 1e-4)
+    y_mid = 0.5 * height_m
+    center = np.array([0.0, y_mid, 0.0], dtype=np.float64)
 
     test_fs = [int(facing_frames[fn]) for fn in FACING_NAMES if fn in facing_frames]
     masks = {}
+    weights = {}
     for f in test_fs:
         im = Image.open(bank_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA").resize((align_sz, align_sz), Image.BILINEAR)
-        masks[f] = np.asarray(im)[..., 3] > 128
+        tm = np.asarray(im)[..., 3] > 128
+        masks[f] = tm
+        w = np.ones((align_sz, align_sz), dtype=np.float64)
+        ys = np.where(tm)[0]
+        if len(ys):
+            y_head_end = int(ys.min() + 0.22 * (ys.max() - ys.min()))
+            w[:y_head_end, :] = 3.0
+        weights[f] = w
 
     def transform_v(pts: np.ndarray, p: tuple[float, float, float, float, float, float, float, float]) -> np.ndarray:
-        yaw, pitch, sy, sx, sz, tx, ty, tz = p
+        yaw, pitch, sx, sy, sz, tx, ty, tz = p
         R = _rot_y(yaw) @ _rot_x(pitch)
-        S = np.array([sy * sx, sy, sy * sz], dtype=np.float64)
-        return (pts * S[None, :]) @ R.T + np.array([tx, ty, tz], dtype=np.float64)
+        S = np.array([sx, sy, sz], dtype=np.float64)
+        return ((pts - center) * S[None, :]) @ R.T + center + np.array([tx, ty, tz], dtype=np.float64)
 
-    def eval_iou(p: tuple[float, float, float, float, float, float, float, float]) -> tuple[float, list[float]]:
+    def eval_iou(p: tuple[float, float, float, float, float, float, float, float]) -> tuple[float, float, list[float]]:
         Vt = transform_v(V0, p)
         ious = []
+        wious = []
         for f in test_fs:
             pm = _rasterize_silhouette_mask(Vt, F, cam_by_f[f], align_sz)
             tm = masks[f]
+            w = weights[f]
             ious.append(float((pm & tm).sum()) / max(1, int((pm | tm).sum())))
-        return sum(ious) / max(1, len(ious)), ious
+            wious.append(float(w[pm & tm].sum()) / max(1e-6, float(w[pm | tm].sum())))
+        return sum(wious) / max(1, len(wious)), sum(ious) / max(1, len(ious)), ious
 
     # Coarse score of each cardinal facing. It is recorded but cannot be trusted to pick one: the
     # mesh is only centred on its bounding box here, so a figure with a cloak trailing behind it
     # sits forward of its true place, and a robed or caped body, close to a cone, can then score
     # better back to front than the right way round (the archmage: 0.63 the right way, 0.69 reversed).
-    coarse: dict[float, float] = {}
+    coarse: dict[float, tuple[float, float]] = {}
     for y0 in yaw_starts:
-        coarse[float(y0)], _ = eval_iou((float(y0), 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0))
+        wsc, sc, _ = eval_iou((float(y0), 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0))
+        coarse[float(y0)] = (wsc, sc)
 
-    def refine(start: list[float], start_sc: float) -> tuple[float, list[float]]:
-        """Coordinate refinement over (yaw, pitch, sy, sx, sz, tx, ty, tz) from one starting facing."""
-        best_sc, best_p = start_sc, list(start)
+    def refine(start: list[float], start_wsc: float) -> tuple[float, list[float]]:
+        """Coordinate refinement over (yaw, pitch, sx, sy, sz, tx, ty, tz) from one starting facing."""
+        best_sc, best_p = start_wsc, list(start)
         for deltas in [
             (8.0, 6.0, 0.06, 0.06, 0.06, 0.05, 0.05, 0.05),
             (3.0, 2.5, 0.025, 0.025, 0.025, 0.02, 0.02, 0.02),
@@ -787,32 +802,33 @@ def align_proxy_to_orbit(
                         # Keep pitch modest so Hunyuan3D doesn't tilt excessively
                         if dim == 1 and abs(cand[1]) > 14.0:
                             continue
-                        sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
-                        if sc > best_sc + 2e-4:
-                            best_sc, best_p = sc, cand
+                        wsc, _, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
+                        if wsc > best_sc + 2e-4:
+                            best_sc, best_p = wsc, cand
                             improved = True
         return best_sc, best_p
 
     # So every facing is refined in full and the fit after refinement decides (the archmage: 0.90
     # the right way, 0.77 reversed). A tie goes to the earlier start, the reconstruction's own front.
-    best_sc = -1.0
+    best_wsc = -1.0
     best_p: list[float] = [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
     refined: dict[float, float] = {}
-    for y0, c_sc in coarse.items():
-        sc, cand = refine([y0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], c_sc)
-        refined[y0] = sc
-        if sc > best_sc:
-            best_sc, best_p = sc, cand
+    for y0, (c_wsc, _c_sc) in coarse.items():
+        wsc, cand = refine([y0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], c_wsc)
+        _, u_sc, _ = eval_iou(tuple(cand))  # type: ignore[arg-type]
+        refined[y0] = u_sc
+        if wsc > best_wsc:
+            best_wsc, best_p = wsc, cand
 
-    final_iou, per_f = eval_iou(tuple(best_p))  # type: ignore[arg-type]
+    _, final_iou, per_f = eval_iou(tuple(best_p))  # type: ignore[arg-type]
     V_aligned = transform_v(V0, tuple(best_p))  # type: ignore[arg-type]
     return V_aligned, {
         "mean_iou": round(final_iou, 4),
         "per_facing_iou": [round(x, 3) for x in per_f],
         "params": [round(x, 4) for x in best_p],
         "facings_tried": [
-            {"yaw": y0, "coarse_iou": round(c_sc, 4), "refined_iou": round(refined[y0], 4)}
-            for y0, c_sc in coarse.items()
+            {"yaw": y0, "coarse_iou": round(coarse[y0][1], 4), "refined_iou": round(refined[y0], 4)}
+            for y0 in coarse
         ],
     }
 
@@ -823,26 +839,26 @@ def _vdtm_bone_segments(j: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray,
     neck = j["neck"]
     s1 = pelvis + 0.34 * (neck - pelvis)
     s2 = pelvis + 0.68 * (neck - pelvis)
-    # Stop spine2 slightly BELOW the neck collar so upper torso weights never bleed up into the jaw/skull!
-    collar_top = neck - np.array([0.0, 0.045, 0.0])
+    # Stop spine2 just below the neck collar so upper torso weights don't bleed into the jaw/skull.
+    collar_top = neck - np.array([0.0, 0.025, 0.0])
     r_fist = j["r_wrist"] + 0.30 * (j["r_wrist"] - j["r_elbow"])
     l_fist = j["l_wrist"] + 0.30 * (j["l_wrist"] - j["l_elbow"])
     head_top = j["head"] + 0.55 * (j["head"] - neck)
     return {
         "pelvis": (pelvis - np.array([0.0, 0.06, 0.0]), s1, 0.16),
         "spine1": (s1, s2, 0.16),
-        "spine2": (s2, collar_top, 0.15),
-        "head": (neck + 0.20 * (j["head"] - neck), head_top, 0.14),
-        "upperarm_r": (j["r_shoulder"] + 0.18 * (j["r_elbow"] - j["r_shoulder"]), j["r_elbow"], 0.065),
-        "forearm_r": (j["r_elbow"], r_fist, 0.065),
-        "upperarm_l": (j["l_shoulder"] + 0.18 * (j["l_elbow"] - j["l_shoulder"]), j["l_elbow"], 0.065),
-        "forearm_l": (j["l_elbow"], l_fist, 0.065),
-        "thigh_r": (j["r_hip"], j["r_knee"], 0.085),
-        "shin_r": (j["r_knee"], j["r_ankle"] + np.array([0.0, 0.03, 0.0]), 0.075),
-        "foot_r": (j["r_ankle"] - np.array([0.0, 0.02, 0.03]), j["r_toe"], 0.065),
-        "thigh_l": (j["l_hip"], j["l_knee"], 0.085),
-        "shin_l": (j["l_knee"], j["l_ankle"] + np.array([0.0, 0.03, 0.0]), 0.075),
-        "foot_l": (j["l_ankle"] - np.array([0.0, 0.02, 0.03]), j["l_toe"], 0.065),
+        "spine2": (s2, collar_top, 0.155),
+        "head": (neck + 0.30 * (j["head"] - neck), head_top, 0.115),
+        "upperarm_r": (j["r_shoulder"] + 0.08 * (j["r_elbow"] - j["r_shoulder"]), j["r_elbow"], 0.084),
+        "forearm_r": (j["r_elbow"], r_fist, 0.070),
+        "upperarm_l": (j["l_shoulder"] + 0.08 * (j["l_elbow"] - j["l_shoulder"]), j["l_elbow"], 0.084),
+        "forearm_l": (j["l_elbow"], l_fist, 0.070),
+        "thigh_r": (j["r_hip"], j["r_knee"], 0.092),
+        "shin_r": (j["r_knee"], j["r_ankle"] + np.array([0.0, 0.03, 0.0]), 0.078),
+        "foot_r": (j["r_ankle"] - np.array([0.0, 0.02, 0.03]), j["r_toe"], 0.068),
+        "thigh_l": (j["l_hip"], j["l_knee"], 0.092),
+        "shin_l": (j["l_knee"], j["l_ankle"] + np.array([0.0, 0.03, 0.0]), 0.078),
+        "foot_l": (j["l_ankle"] - np.array([0.0, 0.02, 0.03]), j["l_toe"], 0.068),
     }
 
 
@@ -882,13 +898,16 @@ def compute_laplacian_skin_weights(
         t = np.clip(((V - a[None, :]) @ ab) / ab2, 0.0, 1.0)
         closest = a[None, :] + t[:, None] * ab[None, :]
         d = np.linalg.norm(V - closest, axis=1)
-        # Pauldron / upper shoulder sits cleanly on spine2 (strictly below neck_y!)
+        # Clavicle bridge stops inside the shoulder joints (0.18..0.82) so spine2 covers upper
+        # chest/pauldrons without swallowing the deltoid and upper bicep of unarmored arms.
         if bname == "spine2":
-            sh_ab = joints["l_shoulder"] - joints["r_shoulder"]
+            sh_a = joints["r_shoulder"] + 0.18 * (joints["l_shoulder"] - joints["r_shoulder"])
+            sh_b = joints["r_shoulder"] + 0.82 * (joints["l_shoulder"] - joints["r_shoulder"])
+            sh_ab = sh_b - sh_a
             sh2 = max(float(np.dot(sh_ab, sh_ab)), 1e-8)
-            st = np.clip(((V - joints["r_shoulder"][None, :]) @ sh_ab) / sh2, 0.0, 1.0)
-            sc = joints["r_shoulder"][None, :] + st[:, None] * sh_ab[None, :]
-            d_sh = np.linalg.norm(V - sc, axis=1) * 0.94
+            st = np.clip(((V - sh_a[None, :]) @ sh_ab) / sh2, 0.0, 1.0)
+            sc = sh_a[None, :] + st[:, None] * sh_ab[None, :]
+            d_sh = np.linalg.norm(V - sc, axis=1) * 0.98
             d = np.minimum(d, np.where(V[:, 1] < neck_y + 0.02, d_sh, d_sh + 0.25))
         # Penalty keeps spine2/arms from grabbing cranium/hood/horns strictly inside the head column,
         # while keeping wide/back-mounted appendages (wings, quivers, cloaks) on spine2 instead of head/arms!

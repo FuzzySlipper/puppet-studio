@@ -891,3 +891,92 @@ details.settled[open] > summary { margin-bottom: 10px; }
   border: none;
   display: block;
 }
+
+.lin-rig-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #10151f;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.lin-rig-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: #141a26;
+}
+.lin-rig-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.lin-rig-grid {
+  display: grid;
+  grid-template-columns: minmax(420px, 1.35fr) minmax(300px, 1fr);
+  min-height: 480px;
+}
+.lin-rig-viewport {
+  background: #0c1017;
+  border-right: 1px solid var(--border);
+  min-height: 480px;
+}
+.lin-rig-iframe {
+  width: 100%;
+  height: 480px;
+  border: none;
+  display: block;
+}
+.lin-rig-table-wrap {
+  max-height: 480px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lin-bone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lin-bone-sub {
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lin-bone-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.lin-bone-table th {
+  text-align: left;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.lin-bone-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+  vertical-align: top;
+}
+.lin-bone-warn td {
+  background: rgba(245, 158, 11, 0.11);
+}
+.lin-bone-warn-tag {
+  color: #fbbf24;
+  font-weight: 600;
+}
+.xs { font-size: 11px; }

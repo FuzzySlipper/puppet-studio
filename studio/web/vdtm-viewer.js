@@ -33,7 +33,28 @@ out vec3 v_pos_rest;
 out vec3 v_norm_rest;
 out vec3 v_d_local;
 out float v_head_weight;
+out vec3 v_bone_color;
 out vec4 v_fallback_rgba;
+
+vec3 bone_palette(uint bi) {
+  int i = int(bi % 16u);
+  if (i == 0)  return vec3(0.35, 0.72, 0.96); // pelvis (sky)
+  if (i == 1)  return vec3(0.22, 0.82, 0.88); // spine1 (cyan)
+  if (i == 2)  return vec3(0.18, 0.62, 0.95); // spine2 (blue)
+  if (i == 3)  return vec3(0.98, 0.80, 0.22); // head (gold)
+  if (i == 4)  return vec3(0.96, 0.48, 0.20); // upperarm_r (orange)
+  if (i == 5)  return vec3(0.96, 0.28, 0.34); // forearm_r (red-orange)
+  if (i == 6)  return vec3(0.28, 0.86, 0.44); // upperarm_l (green)
+  if (i == 7)  return vec3(0.16, 0.72, 0.56); // forearm_l (teal)
+  if (i == 8)  return vec3(0.92, 0.62, 0.28); // thigh_r (amber)
+  if (i == 9)  return vec3(0.84, 0.42, 0.58); // shin_r (rose)
+  if (i == 10) return vec3(0.70, 0.32, 0.62); // foot_r (plum)
+  if (i == 11) return vec3(0.56, 0.88, 0.28); // thigh_l (lime)
+  if (i == 12) return vec3(0.32, 0.78, 0.72); // shin_l (aqua)
+  if (i == 13) return vec3(0.46, 0.56, 0.96); // foot_l (periwinkle)
+  if (i == 14) return vec3(0.76, 0.46, 0.96); // extra/wing/cloth A
+  return vec3(0.95, 0.42, 0.78);              // extra/wing/cloth B
+}
 
 vec3 quat_rot(vec4 q, vec3 v) {
   vec3 qv = q.yzw;
@@ -79,6 +100,10 @@ void main() {
   v_norm_rest = a_norm_rest;
   v_d_local = d_local;
   v_head_weight = hw;
+  v_bone_color = bone_palette(b0) * a_bone_weights.x
+               + bone_palette(b1) * a_bone_weights.y
+               + bone_palette(b2) * a_bone_weights.z
+               + bone_palette(b3) * a_bone_weights.w;
   v_fallback_rgba = a_fallback_rgba;
 }
 `;
@@ -91,6 +116,7 @@ in vec3 v_pos_rest;
 in vec3 v_norm_rest;
 in vec3 v_d_local;
 in float v_head_weight;
+in vec3 v_bone_color;
 in vec4 v_fallback_rgba;
 
 uniform vec4 u_cam_dir_sharp;
@@ -140,6 +166,11 @@ void main() {
   if (debug_mode == 4) {
     vec3 col = mix(vec3(0.22, 0.44, 0.72), vec3(0.95, 0.65, 0.20), clamp(v_head_weight, 0.0, 1.0));
     frag_color = vec4(col, 1.0);
+    return;
+  }
+  if (debug_mode == 5) {
+    float shade = 0.48 + 0.52 * max(0.0, dot(n_rest, normalize(vec3(0.3, 0.6, 0.75))));
+    frag_color = vec4(v_bone_color * shade, 1.0);
     return;
   }
 
@@ -730,6 +761,28 @@ void main() {
         normHi: 0.62,
         debugMode: 0,
       };
+      this.overlay = {
+        showBones: false,
+        showLabels: true,
+        showSockets: true,
+      };
+
+      // Transparent 2D overlay canvas for X-ray live animated skeleton & sockets
+      this.overlayCanvas = opts.overlayCanvas || null;
+      if (!this.overlayCanvas && canvas.parentElement) {
+        const oc = document.createElement('canvas');
+        oc.className = 'vdtm-bone-overlay';
+        oc.style.position = 'absolute';
+        oc.style.inset = '0';
+        oc.style.width = '100%';
+        oc.style.height = '100%';
+        oc.style.pointerEvents = 'none';
+        oc.style.zIndex = '4';
+        canvas.parentElement.appendChild(oc);
+        this.overlayCanvas = oc;
+        this._ownsOverlay = true;
+      }
+      this.overlayCtx = this.overlayCanvas ? this.overlayCanvas.getContext('2d') : null;
 
       this._raf = 0;
       this._lastMs = performance.now();
@@ -752,6 +805,10 @@ void main() {
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = w;
         this.canvas.height = h;
+      }
+      if (this.overlayCanvas && (this.overlayCanvas.width !== w || this.overlayCanvas.height !== h)) {
+        this.overlayCanvas.width = w;
+        this.overlayCanvas.height = h;
       }
     }
 
@@ -1122,6 +1179,196 @@ void main() {
       } else {
         this._drawAssetSlice(this.body, 0, this.body.indexCount);
       }
+
+      this._renderBoneOverlay(bones, cam);
+    }
+
+    _dqTransformPoint(bones, bi, pt) {
+      const o = bi * 4;
+      const qr = [bones.qr[o], bones.qr[o + 1], bones.qr[o + 2], bones.qr[o + 3]];
+      const qd = [bones.qd[o], bones.qd[o + 1], bones.qd[o + 2], bones.qd[o + 3]];
+      const qv = [qr[1], qr[2], qr[3]];
+      const dv = [qd[1], qd[2], qd[3]];
+      const tv = [
+        2 * (qr[0] * dv[0] - qd[0] * qv[0] + (qv[1] * dv[2] - qv[2] * dv[1])),
+        2 * (qr[0] * dv[1] - qd[0] * qv[1] + (qv[2] * dv[0] - qv[0] * dv[2])),
+        2 * (qr[0] * dv[2] - qd[0] * qv[2] + (qv[0] * dv[1] - qv[1] * dv[0])),
+      ];
+      const rp = quatRotateVec(qr, pt);
+      return [rp[0] + tv[0], rp[1] + tv[1], rp[2] + tv[2]];
+    }
+
+    _projectPoint(mat, pt, w, h) {
+      const x = pt[0], y = pt[1], z = pt[2];
+      const cx = mat[0] * x + mat[4] * y + mat[8] * z + mat[12];
+      const cy = mat[1] * x + mat[5] * y + mat[9] * z + mat[13];
+      const cw = mat[3] * x + mat[7] * y + mat[11] * z + mat[15];
+      const invW = Math.abs(cw) > 1e-6 ? 1 / cw : 1;
+      return [(cx * invW * 0.5 + 0.5) * w, (0.5 - cy * invW * 0.5) * h];
+    }
+
+    _boneColor(name) {
+      const n = (name || '').toLowerCase();
+      if (n.includes('cloth') || n.includes('cape') || n.includes('skirt') || n.includes('beard') || n.includes('robe')) return '#f472b6';
+      if (n.includes('wing')) return '#a78bfa';
+      if (n === 'head' || n === 'neck' || n === 'jaw') return '#facc15';
+      if (n.endsWith('_l') || n.startsWith('l_')) return '#4ade80';
+      if (n.endsWith('_r') || n.startsWith('r_')) return '#fb923c';
+      return '#38bdf8';
+    }
+
+    _renderBoneOverlay(bones, cam) {
+      const ctx = this.overlayCtx;
+      if (!ctx || !this.overlayCanvas) return;
+      const w = this.overlayCanvas.width;
+      const h = this.overlayCanvas.height;
+      ctx.clearRect(0, 0, w, h);
+      if (!this.overlay.showBones || !this.body) return;
+
+      const hdr = this.body.parsed.header;
+      const names = (hdr.bone_names && hdr.bone_names.length) ? hdr.bone_names : [];
+      const parents = (hdr.bone_parents && hdr.bone_parents.length === names.length) ? hdr.bone_parents : DEFAULT_BONE_PARENTS;
+      const pivots = hdr.bone_rest_pivots || [];
+      const rj = hdr.rest_joints || {};
+      const n = Math.min(names.length, pivots.length, MAX_BONES);
+      if (n === 0) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const livePos = new Array(n);
+      const screenPos = new Array(n);
+      for (let i = 0; i < n; i++) {
+        livePos[i] = this._dqTransformPoint(bones, i, pivots[i]);
+        screenPos[i] = this._projectPoint(cam.mat, livePos[i], w, h);
+      }
+
+      const drawLink = (pA, pB, color, dashed) => {
+        ctx.save();
+        ctx.lineCap = 'round';
+        if (dashed) ctx.setLineDash([5 * dpr, 4 * dpr]);
+        ctx.strokeStyle = 'rgba(10, 14, 22, 0.85)';
+        ctx.lineWidth = 4.5 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(pA[0], pA[1]);
+        ctx.lineTo(pB[0], pB[1]);
+        ctx.stroke();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(pA[0], pA[1]);
+        ctx.lineTo(pB[0], pB[1]);
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      // Parent -> child bone segments
+      const hasChild = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const p = parents[i];
+        if (p >= 0 && p < n) {
+          hasChild[p] = 1;
+          drawLink(screenPos[p], screenPos[i], this._boneColor(names[i]), false);
+        }
+      }
+
+      // Terminal tips for end-effector bones (head top, wrists, toes) so full span is visible
+      const tips = [];
+      for (let i = 0; i < n; i++) {
+        const bn = names[i];
+        let restTip = null;
+        if (bn === 'head' && rj.head && rj.neck) {
+          restTip = [
+            rj.head[0] + 0.55 * (rj.head[0] - rj.neck[0]),
+            rj.head[1] + 0.55 * (rj.head[1] - rj.neck[1]),
+            rj.head[2] + 0.55 * (rj.head[2] - rj.neck[2]),
+          ];
+        } else if (bn === 'forearm_l' && rj.l_wrist) {
+          restTip = rj.l_wrist;
+        } else if (bn === 'forearm_r' && rj.r_wrist) {
+          restTip = rj.r_wrist;
+        } else if (bn === 'foot_l' && rj.l_toe) {
+          restTip = rj.l_toe;
+        } else if (bn === 'foot_r' && rj.r_toe) {
+          restTip = rj.r_toe;
+        }
+        if (restTip) {
+          const liveTip = this._dqTransformPoint(bones, i, restTip);
+          const scTip = this._projectPoint(cam.mat, liveTip, w, h);
+          drawLink(screenPos[i], scTip, this._boneColor(bn), false);
+          tips.push({ pos: scTip, color: this._boneColor(bn) });
+        }
+      }
+
+      // Joint spheres
+      for (let i = 0; i < n; i++) {
+        const [sx, sy] = screenPos[i];
+        const col = this._boneColor(names[i]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 4.2 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(10, 14, 22, 0.92)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.7 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+      }
+      for (const tip of tips) {
+        ctx.beginPath();
+        ctx.arc(tip.pos[0], tip.pos[1], 2.4 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = tip.color;
+        ctx.fill();
+      }
+
+      // Sockets (weapon_l, weapon_r, head_attach)
+      if (this.overlay.showSockets && Array.isArray(hdr.sockets)) {
+        for (const sock of hdr.sockets) {
+          const bi = sock.bone_index;
+          if (bi < 0 || bi >= n || !sock.rest_pos) continue;
+          const liveS = this._dqTransformPoint(bones, bi, sock.rest_pos);
+          const [sx, sy] = this._projectPoint(cam.mat, liveS, w, h);
+          const r = 5.5 * dpr;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(10, 14, 22, 0.9)';
+          ctx.lineWidth = 3.2 * dpr;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - r); ctx.lineTo(sx + r, sy); ctx.lineTo(sx, sy + r); ctx.lineTo(sx - r, sy); ctx.closePath();
+          ctx.stroke();
+          ctx.strokeStyle = '#f87171';
+          ctx.lineWidth = 1.8 * dpr;
+          ctx.stroke();
+          if (this.overlay.showLabels) {
+            this._drawTag(ctx, sx + 8 * dpr, sy - 6 * dpr, `◆ ${sock.name}`, '#fca5a5', dpr);
+          }
+          ctx.restore();
+        }
+      }
+
+      // Bone name labels
+      if (this.overlay.showLabels) {
+        for (let i = 0; i < n; i++) {
+          const [sx, sy] = screenPos[i];
+          const bn = names[i];
+          const offX = (bn.endsWith('_r') || bn.startsWith('r_')) ? -8 * dpr : 8 * dpr;
+          const alignRight = offX < 0;
+          this._drawTag(ctx, sx + offX, sy, bn, this._boneColor(bn), dpr, alignRight);
+        }
+      }
+    }
+
+    _drawTag(ctx, x, y, text, color, dpr, alignRight = false) {
+      ctx.save();
+      ctx.font = `600 ${Math.round(10.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const tw = ctx.measureText(text).width;
+      const padX = 4 * dpr;
+      const boxH = 14 * dpr;
+      const bx = alignRight ? (x - tw - padX * 2) : x;
+      const by = y - boxH * 0.5;
+      ctx.fillStyle = 'rgba(12, 16, 24, 0.78)';
+      ctx.fillRect(bx, by, tw + padX * 2, boxH);
+      ctx.fillStyle = color;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, bx + padX, y + 0.5 * dpr);
+      ctx.restore();
     }
 
     _loop() {
@@ -1146,6 +1393,9 @@ void main() {
       this._ro.disconnect();
       this._disposeGpu(this.body);
       this._disposeGpu(this.head);
+      if (this._ownsOverlay && this.overlayCanvas && this.overlayCanvas.parentElement) {
+        this.overlayCanvas.parentElement.removeChild(this.overlayCanvas);
+      }
     }
   }
 
