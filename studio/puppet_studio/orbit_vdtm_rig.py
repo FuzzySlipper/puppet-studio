@@ -4,8 +4,8 @@ A rig says which bones a character has, how they hang together, where each bone'
 on the rest joints, how skin weights are found, and how its clips pose it. `humanoid` is the
 original 14-bone biped and delegates to the code in `orbit_vdtm.py` and `orbit_bake.py`
 unchanged. `winged_biped` is the same skeleton with capsule radii fitted to the mesh, for bulky
-bodies whose wings and horns are not limbs. `quadruped` is a four-legged body of 22 bones: four per leg (upper, lower, foot, paw), a
-two-link tail, and the head kept at bone index 3, which the face layer keys on.
+bodies whose wings and horns are not limbs. `quadruped` is a four-legged body of 23 bones: four per leg (upper, lower, foot, paw), a
+two-link tail, a jaw, and the head kept at bone index 3, which the face layer keys on.
 
 Non-humanoid characters have no 2D puppet stage, so this module also draws their orbit guide
 mannequin, paints a reference over it, and cuts the orbit frames into a bank of plain cutouts.
@@ -317,8 +317,9 @@ QUADRUPED_BONES = (
     "tail_tip",
     "foreleg_foot_r", "foreleg_paw_r", "foreleg_foot_l", "foreleg_paw_l",
     "hindleg_foot_r", "hindleg_paw_r", "hindleg_foot_l", "hindleg_paw_l",
+    "jaw",
 )
-QUADRUPED_PARENTS = (-1, 0, 1, 2, 0, 1, 5, 1, 7, 0, 9, 0, 11, 4, 6, 14, 8, 16, 10, 18, 12, 20)
+QUADRUPED_PARENTS = (-1, 0, 1, 2, 0, 1, 5, 1, 7, 0, 9, 0, 11, 4, 6, 14, 8, 16, 10, 18, 12, 20, 3)
 
 # Metres, +Z forward, +Y up, +X the creature's left. A large wolf standing square.
 # A foreleg runs shoulder, elbow, wrist, knuckle, paw; a hind leg hip, knee (the stifle, forward
@@ -355,6 +356,13 @@ QUADRUPED_CLIPS: dict[str, dict[str, Any]] = {
     "recoil": {"frames": 14, "fps": 14, "loop": False},
     "death": {"frames": 20, "fps": 12, "loop": False},
 }
+# The lower jaw, measured on the head-to-snout line: how far along it and how far below it, both
+# as fractions of that line's length. Taken from the dire wolf, whose muzzle is 31 cm long: the
+# mouth's corner is 47% along and 5.7 cm below, the chin 97% along and 9 cm below, and the lips
+# part between 4.5 and 5.7 cm below.
+_JAW_HINGE = (0.47, 0.185)
+_JAW_TIP = (0.97, 0.30)
+_JAW_LIP_BAND = (0.145, 0.185)
 # Degrees the lifted paw's toes drop at mid-swing.
 _PAW_SWING_DROP_DEG = 32.0
 # Radians the foot tips toward the ground per unit the leg shortens (a leg at half its rest reach
@@ -380,7 +388,7 @@ class QuadrupedRig:
     supports_weapon = False
     clips = QUADRUPED_CLIPS
     regions: dict[str, tuple[str, ...]] = {
-        "head": ("head", "neck"),
+        "head": ("head", "neck", "jaw"),
         "torso": ("hips", "chest"),
         "tail": ("tail", "tail_tip"),
         **{
@@ -394,7 +402,15 @@ class QuadrupedRig:
     )
 
     def default_joints(self) -> dict[str, np.ndarray]:
-        return {k: np.array(v, dtype=np.float64) for k, v in QUADRUPED_JOINTS.items()}
+        return self.complete_joints(QUADRUPED_JOINTS)
+
+    @staticmethod
+    def _muzzle_frame(j: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, float]:
+        """The head-to-snout direction, the direction straight below it, and its length."""
+        along = j["snout"] - j["head"]
+        length = max(float(np.linalg.norm(along)), 1e-6)
+        along = along / length
+        return along, np.array([0.0, -along[2], along[1]]), length
 
     @staticmethod
     def _leg_joints(joint: str, side: str) -> tuple[str, str, str, str, str]:
@@ -411,6 +427,10 @@ class QuadrupedRig:
         they were made on, so the bends stay where it drew them and the missing joints are placed
         along its straight segments. A bank that already has them is returned as it is."""
         j = {k: np.asarray(v, dtype=np.float64) for k, v in joints.items()}
+        if "jaw_hinge" not in j:
+            along, below, length = self._muzzle_frame(j)
+            j["jaw_hinge"] = j["head"] + length * (_JAW_HINGE[0] * along + _JAW_HINGE[1] * below)
+            j["jaw_tip"] = j["head"] + length * (_JAW_TIP[0] * along + _JAW_TIP[1] * below)
         for side in ("r", "l"):
             if f"f_wrist_{side}" not in j:
                 elbow, paw = j[f"f_elbow_{side}"], j[f"f_paw_{side}"]
@@ -436,6 +456,7 @@ class QuadrupedRig:
             "head": (j["head"], j["snout"], 0.10),
             "tail": (j["tail_base"], j["tail_mid"], 0.05),
             "tail_tip": (j["tail_mid"], j["tail_tip"], 0.04),
+            "jaw": (j["jaw_hinge"], j["jaw_tip"], 0.035),
         }
         for leg, joint, side, _, _ in _QUAD_LEGS:
             root, bend1, bend2, knuckle, paw = (j[name] for name in self._leg_joints(joint, side))
@@ -450,7 +471,10 @@ class QuadrupedRig:
         return dict(zip(ordered, fit_radii(V, list(ordered.values()))))
 
     def _pivot_joints(self) -> dict[str, str]:
-        piv = {"hips": "hips", "chest": "spine_mid", "neck": "neck", "head": "head", "tail": "tail_base", "tail_tip": "tail_mid"}
+        piv = {
+            "hips": "hips", "chest": "spine_mid", "neck": "neck", "head": "head",
+            "tail": "tail_base", "tail_tip": "tail_mid", "jaw": "jaw_hinge",
+        }
         for leg, joint, side, _, _ in _QUAD_LEGS:
             root, bend1, bend2, knuckle, _ = self._leg_joints(joint, side)
             piv.update({
@@ -464,12 +488,46 @@ class QuadrupedRig:
         j = self.complete_joints(joints)
         return np.stack([j[piv[b]] for b in self.bones], axis=0)
 
+    def jaw_mask(self, V: np.ndarray, joints: dict[str, np.ndarray]) -> np.ndarray:
+        """How much of each vertex is lower jaw, 0 to 1: the part of the muzzle that lies below the
+        line where the lips part, from the mouth's corner forward. It fades in over the lip band
+        and over a few centimetres ahead of the corner, so the skin there stretches when the jaw
+        drops and nothing tears. On a mesh whose mouth is modelled shut the same band is where
+        the surface gives."""
+        j = self.complete_joints(joints)
+        along, below, length = self._muzzle_frame(j)
+        rel = V - j["head"]
+        s = (rel @ along) / length
+        b = (rel @ below) / length
+
+        def ramp(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
+            t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+            return t * t * (3.0 - 2.0 * t)
+
+        mask = ramp(b, *_JAW_LIP_BAND) * ramp(s, _JAW_HINGE[0] - 0.07, _JAW_HINGE[0] + 0.07)
+        inside = (s < 1.3) & (b < 0.6) & (np.abs(rel[:, 0]) < 0.5 * length)
+        return np.where(inside, mask, 0.0)
+
     def skin_weights(self, V: np.ndarray, F: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         segs = self.segments(joints, V)
-        return capsule_skin_weights(V, F, [segs[b] for b in self.bones], rigid_bone=self.bones.index(self.head_bone))
+        jaw = self.bones.index("jaw")
+        body = [b for b in self.bones if b != "jaw"]
+        # The jaw takes no part in the capsule solve: the head is first found whole and rigid, and
+        # the jaw is then cut out of it along the lips.
+        ids, w = capsule_skin_weights(V, F, [segs[b] for b in body], rigid_bone=body.index(self.head_bone))
+        dense = np.zeros((len(V), len(self.bones)), dtype=np.float64)
+        np.add.at(dense, (np.arange(len(V))[:, None], np.array([self.bones.index(b) for b in body])[ids]), w)
+        head = self.bones.index(self.head_bone)
+        moved = self.jaw_mask(V, joints) * dense[:, head]
+        dense[:, head] -= moved
+        dense[:, jaw] += moved
+        order = np.argsort(-dense, axis=1)[:, : ids.shape[1]]
+        top = np.take_along_axis(dense, order, axis=1)
+        top /= np.maximum(top.sum(axis=1, keepdims=True), 1e-8)
+        return order.astype(np.int32), top.astype(np.float32)
 
     def head_split(self, V: np.ndarray, F: np.ndarray, bone_ids: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-        is_head = bone_ids[:, 0] == self.bones.index(self.head_bone)
+        is_head = np.isin(bone_ids[:, 0], (self.bones.index(self.head_bone), self.bones.index("jaw")))
         count = is_head[F].sum(axis=1)
         return count >= 1, count < 3
 
@@ -484,6 +542,7 @@ class QuadrupedRig:
         off = np.zeros(3)
         body_pitch = hips_yaw = chest_yaw = neck_pitch = neck_yaw = head_pitch = head_yaw = 0.0
         tail_yaw = tail_pitch = 0.0
+        jaw_open = 0.0  # degrees the lower jaw drops from where it was painted; negative closes it
         stride = lift = 0.0
         if clip == "walk":
             stride, lift = 0.30, 0.07
@@ -498,6 +557,7 @@ class QuadrupedRig:
             neck_pitch = 1.5 * breath
             head_yaw = 4.0 * math.sin(two_pi * u + 0.8)
             tail_yaw = 10.0 * math.sin(two_pi * u)
+            jaw_open = 1.5 + 1.5 * breath
         elif clip == "attack":
             windup, strike = _bump(u, 0.0, 0.25, 0.40), _bump(u, 0.28, 0.46, 0.85)
             off[2] = -0.10 * windup + 0.26 * strike
@@ -506,6 +566,8 @@ class QuadrupedRig:
             neck_pitch = 12.0 * windup - 16.0 * strike
             head_pitch = -8.0 * windup + 14.0 * strike
             tail_pitch = -22.0 * strike
+            # The mouth gapes as the head goes out and snaps shut as the lunge lands.
+            jaw_open = 38.0 * _bump(u, 0.12, 0.38, 0.47) - 3.0 * _bump(u, 0.44, 0.50, 0.70)
         elif clip == "death":
             # Legs buckle under planted paws and the body settles on its belly, head last.
             drop, slump = _smooth(u / 0.55), _smooth((u - 0.25) / 0.6)
@@ -516,6 +578,7 @@ class QuadrupedRig:
             head_pitch = 14.0 * slump
             neck_yaw = 10.0 * slump
             tail_pitch = 25.0 * drop
+            jaw_open = 9.0 * slump
         else:
             hit = _bump(u, 0.0, 0.2, 0.9)
             # As far back as the forelegs, nearly straight at rest, can follow with planted paws.
@@ -525,6 +588,7 @@ class QuadrupedRig:
             neck_yaw = 14.0 * hit
             head_pitch = -10.0 * hit
             tail_pitch = 12.0 * hit
+            jaw_open = 12.0 * _bump(u, 0.0, 0.15, 0.6)
 
         rest = self.rest_pivots(joints)
         idx = {b: i for i, b in enumerate(self.bones)}
@@ -539,8 +603,9 @@ class QuadrupedRig:
             "head": _rot_x(head_pitch) @ _rot_y(head_yaw),
             "tail": _rot_y(tail_yaw) @ _rot_x(tail_pitch),
             "tail_tip": _rot_y(0.8 * tail_yaw),
+            "jaw": _rot_x(jaw_open),
         }
-        for name in ("chest", "neck", "head", "tail", "tail_tip"):
+        for name in ("chest", "neck", "head", "tail", "tail_tip", "jaw"):
             bi, par = idx[name], self.parents[idx[name]]
             R[bi] = R[par] @ local[name]
             P[bi] = P[par] + R[par] @ (rest[bi] - rest[par])

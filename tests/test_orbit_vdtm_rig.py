@@ -194,7 +194,8 @@ class TestRigDescriptions(unittest.TestCase):
 
     def test_quadruped_layout_has_four_bones_a_leg_within_the_asset_cap(self) -> None:
         rig = rigs.get_rig("quadruped")
-        self.assertEqual(len(rig.bones), 22)
+        self.assertEqual(len(rig.bones), 23)
+        self.assertEqual(rig.parents[rig.bones.index("jaw")], rig.bones.index("head"))
         self.assertLessEqual(len(rig.bones), 32)
         self.assertEqual(rig.bones.index("head"), orbit_vdtm.VDTM_BONES.index("head"))
         self.assertTrue(all(parent < bone for bone, parent in enumerate(rig.parents)))
@@ -212,7 +213,7 @@ class TestRigDescriptions(unittest.TestCase):
     def test_a_two_segment_bank_gets_the_missing_leg_joints(self) -> None:
         rig = rigs.get_rig("quadruped")
         # The first mannequin: one bend per leg, the hind one named a knee and placed at the hock.
-        old = {k: v for k, v in rig.default_joints().items() if not any(part in k for part in ("wrist", "knuckle", "hock"))}
+        old = {k: v for k, v in rig.default_joints().items() if not any(part in k for part in ("wrist", "knuckle", "hock", "jaw"))}
         for side, sx in (("r", -1.0), ("l", 1.0)):
             old[f"f_elbow_{side}"] = np.array([0.16 * sx, 0.40, 0.24])
             old[f"h_knee_{side}"] = np.array([0.16 * sx, 0.38, -0.62])
@@ -230,7 +231,7 @@ class TestRigDescriptions(unittest.TestCase):
         again = rig.complete_joints(completed)
         for name in completed:
             np.testing.assert_array_equal(again[name], completed[name])
-        self.assertEqual(rig.rest_pivots(old).shape, (22, 3))
+        self.assertEqual(rig.rest_pivots(old).shape, (23, 3))
         # Its poses still keep the legs joined and the paws where they stand.
         index = {b: i for i, b in enumerate(rig.bones)}
         pose = rig.sample_pose(old, "attack", 0.45)
@@ -244,7 +245,7 @@ class TestRigDescriptions(unittest.TestCase):
         index = {b: i for i, b in enumerate(rig.bones)}
 
         qr, qd = rig.bone_dual_quats(joints, rig.rest_pose(joints))
-        np.testing.assert_allclose(qr, np.tile([1.0, 0.0, 0.0, 0.0], (22, 1)), atol=1e-9)
+        np.testing.assert_allclose(qr, np.tile([1.0, 0.0, 0.0, 0.0], (23, 1)), atol=1e-9)
         np.testing.assert_allclose(qd, 0.0, atol=1e-9)
 
         lifted = toes_dropped = 0.0
@@ -281,6 +282,52 @@ class TestRigDescriptions(unittest.TestCase):
         self.assertGreater(toes_dropped, 20.0)
         with self.assertRaises(ValueError):
             rig.sample_pose(joints, "turn360", 0.0)
+
+    def test_the_jaw_is_cut_from_the_head_along_the_lips_and_opens_for_the_bite(self) -> None:
+        rig = rigs.get_rig("quadruped")
+        joints = rig.default_joints()
+        along, below, length = rig._muzzle_frame(joints)
+        head = joints["head"]
+
+        def at(s: float, b: float, x: float = 0.0) -> np.ndarray:
+            return head + length * (s * along + b * below) + np.array([x, 0.0, 0.0])
+
+        probes = np.stack([
+            at(0.8, 0.05),             # upper muzzle
+            at(0.8, 0.25),             # lower jaw
+            at(0.8, 0.165),            # between the lips
+            at(0.2, 0.25),             # throat behind the mouth's corner
+            at(0.8, 0.25, x=0.3),      # level with the jaw but far off to the side
+            joints["f_paw_l"], joints["hips"],
+        ])
+        mask = rig.jaw_mask(probes, joints)
+        np.testing.assert_allclose(mask[[0, 3, 4, 5, 6]], 0.0, atol=1e-9)
+        self.assertAlmostEqual(float(mask[1]), 1.0, places=6)
+        self.assertTrue(0.2 < mask[2] < 0.8)
+
+        index = {b: i for i, b in enumerate(rig.bones)}
+        tip, hinge = joints["jaw_tip"], joints["jaw_hinge"]
+
+        def gape(clip: str, u: float) -> float:
+            """Degrees the chin has dropped about the hinge, seen from the head."""
+            pose = rig.sample_pose(joints, clip, u)
+            R_head, R_jaw = pose["R"][index["head"]], pose["R"][index["jaw"]]
+            np.testing.assert_allclose(
+                R_head @ hinge + pose["t"][index["head"]], R_jaw @ hinge + pose["t"][index["jaw"]], atol=1e-9,
+            )
+            rel = R_head.T @ R_jaw
+            return float(np.degrees(np.arctan2(rel[2, 1], rel[1, 1])))
+
+        self.assertAlmostEqual(gape("walk", 0.3), 0.0, places=6)
+        self.assertGreater(gape("attack", 0.38), 20.0)        # wide as the head goes out
+        self.assertLess(gape("attack", 0.50), 0.0)            # shut, tighter than painted, as it lands
+        self.assertAlmostEqual(gape("attack", 0.95), 0.0, places=6)
+        self.assertGreater(gape("death", 0.99), 5.0)
+        # Opening drops the chin.
+        pose = rig.sample_pose(joints, "attack", 0.38)
+        head_pose = pose["R"][index["head"]] @ tip + pose["t"][index["head"]]
+        jaw_pose = pose["R"][index["jaw"]] @ tip + pose["t"][index["jaw"]]
+        self.assertLess(jaw_pose[1], head_pose[1] - 0.04)
 
     def test_fitted_radii_follow_the_mesh_within_bounds(self) -> None:
         a, b = np.zeros(3), np.array([0.0, 1.0, 0.0])
@@ -340,7 +387,7 @@ class TestQuadrupedPipeline(unittest.TestCase):
             (vdtm_dir / "proxy.glb").write_bytes(_boxes_glb(_QUADRUPED_BOXES))
             proxy = orbit_vdtm.OrbitVDTMProxy(char_dir / "orbit" / "bank", vdtm_dir / "proxy.glb", tex_res=96, depth_res=96)
             self.assertEqual(proxy.rig.id, "quadruped")
-            self.assertEqual(int(proxy.bone_ids.max()), 21)
+            self.assertEqual(int(proxy.bone_ids.max()), 22)
             self.assertGreater(proxy.align_info["mean_iou"], 0.5)
 
             # Legs must be carried by leg bones and the head by the head bone, or the body drags them.
@@ -375,7 +422,7 @@ class TestQuadrupedPipeline(unittest.TestCase):
             engine = orbit_vdtm.export_rvdtm_engine(Path(exported["rvdtm"]), Path(tmp) / "engine", name="hound")
             raw = Path(engine["mesh"]).read_bytes()
             doc = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
-            self.assertEqual([n["name"] for n in doc["nodes"][1:23]], list(rigs.QUADRUPED_BONES))
+            self.assertEqual([n["name"] for n in doc["nodes"][1:24]], list(rigs.QUADRUPED_BONES))
             self.assertEqual({a["name"] for a in doc["animations"]}, {"idle", "walk", "attack", "recoil"})
             self.assertEqual(doc["nodes"][1 + bones.index("chest")]["children"][0], 1 + bones.index("neck"))
 
