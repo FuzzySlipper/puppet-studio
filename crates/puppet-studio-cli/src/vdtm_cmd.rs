@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use image::{ImageBuffer, Rgba, RgbaImage, imageops::FilterType};
 use rvdtm::{
     CameraParams, FaceControl, RvdtmAsset, RvdtmGpuAsset, RvdtmPose, RvdtmRenderer, RvdtmWeaponGpu,
-    blend_poses,
+    blend_poses_with_parents,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,12 +76,15 @@ fn eval_pose(
     blend_time: f32,
     blend_weight: f32,
 ) -> RvdtmPose {
-    let base = clip.map_or_else(RvdtmPose::rest, |c| asset.sample_clip(c, time_sec));
+    let base = clip.map_or_else(
+        || RvdtmPose::rest_n(asset.bone_names.len()),
+        |c| asset.sample_clip(c, time_sec),
+    );
     if let Some(bc) = blend_clip
         && blend_weight > 0.0
     {
         let other = asset.sample_clip(bc, blend_time);
-        blend_poses(&base, &other, blend_weight)
+        blend_poses_with_parents(&base, &other, blend_weight, &asset.bone_parents)
     } else {
         base
     }
@@ -317,7 +320,7 @@ pub fn cmd_vdtm_bake(
             } else {
                 (fi as f32) / ((n_frames - 1) as f32) * ((clip_def.frames.len().saturating_sub(1) as f32) / use_fps)
             };
-            let pose = clip_def.sample(t_sec);
+            let pose = clip_def.sample_with_parents(t_sec, &asset.bone_parents);
             let rgba = renderer.render_to_rgba(
                 &target,
                 &gpu_body,

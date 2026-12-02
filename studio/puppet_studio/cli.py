@@ -298,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     o_ve.add_argument("--mocap", action="append", default=[], help="Retargeted GLB/glTF mocap clip as NAME=PATH[:CLIP[:l|r]] (repeatable)")
     o_ve.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon socket in built-in clips")
     o_ve.add_argument("--max-tex-dim", type=int, default=256, help="Max tight-cropped view texture dimension (default 256; use 512 for hero close-ups)")
+    o_ve.add_argument("--cloth", default=None, help="Optional comma-separated cloth pieces (robe_skirt,cape,tabard,sleeves,long_hair_hood); overrides cloth.json/character.json")
     o_ve.add_argument("--max-vram-mb", type=float, default=None, help="Hard GPU VRAM budget in MB (default 4.65 for <=256px, 18.0 for >256px)")
     o_ve.add_argument("--no-face", action="store_true", help="Do not embed orbit/vdtm/face_atlas.png even if present")
 
@@ -799,6 +800,7 @@ def main(argv: list[str] | None = None) -> int:
                     max_tex_dim=args.max_tex_dim,
                     max_vram_mb=vram_budget,
                     include_face=not args.no_face,
+                    cloth=args.cloth,
                 )
             elif args.orbit_cmd == "vdtm-face":
                 from . import orbit_vdtm

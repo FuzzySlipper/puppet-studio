@@ -868,10 +868,18 @@ def compute_laplacian_skin_weights(
         W = (1.0 - blend_rigid[:, None]) * W + blend_rigid[:, None] * W_rigid
         W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
 
-    # Keep top-K influences per vertex sorted descending (k=0 is always dominant bone for DQS hemisphere alignment)
+    # Keep top-K influences per vertex sorted descending (k=0 is always dominant bone for DQS hemisphere alignment).
+    # Subtract a capped (K+1)-th weight (<= 0.07) before normalizing to eliminate small-tail rank-4/5 jump cliffs
+    # without over-sharpening broad multi-bone shoulder/torso blends.
     k_eff = min(max_influences, n_b)
-    order = np.argsort(-W, axis=1)[:, :k_eff]
+    sorted_idx = np.argsort(-W, axis=1)
+    order = sorted_idx[:, :k_eff]
     top_w = np.take_along_axis(W, order, axis=1)
+    if n_b > k_eff:
+        w_next = np.minimum(W[np.arange(n_v), sorted_idx[:, k_eff]], 0.07)
+        hinged = np.maximum(0.0, top_w - w_next[:, None])
+        has_pos = hinged.sum(axis=1) > 1e-8
+        top_w = np.where(has_pos[:, None], hinged, top_w)
     top_w = np.where(top_w > 0.01, top_w, 0.0)
     top_w /= np.maximum(top_w.sum(axis=1, keepdims=True), 1e-8)
     return order.astype(np.int32), top_w.astype(np.float32)
@@ -1214,6 +1222,7 @@ class OrbitVDTMProxy:
         tex_res: int = 512,
         depth_res: int = 256,
         cache_align: Path | None = None,
+        cloth_config: Any = None,
     ):
         self.bank_dir = bank_dir
         self.manifest = json.loads((bank_dir / "manifest.json").read_text())
@@ -1247,7 +1256,33 @@ class OrbitVDTMProxy:
                 cache_align.with_suffix(".json").write_text(json.dumps(self.align_info, indent=2) + "\n")
 
         self.N_rest = compute_vertex_normals(self.V_rest, self.F)
-        self.bone_ids, self.bone_w = self.rig.skin_weights(self.V_rest, self.F, self.rest_joints)
+        base_bids, base_bw = self.rig.skin_weights(self.V_rest, self.F, self.rest_joints)
+
+        # Tier 1-2 per-asset conservative cloth & hair masks + variable cloth bone chains (#11337)
+        from .orbit_cloth import build_cloth_rig, load_cloth_config
+
+        char_dir = bank_dir.parent.parent if bank_dir.parent.name == ORBIT_DIR else None
+        cloth_pieces = (
+            load_cloth_config(char_dir, cloth_config)
+            if self.rig.id in ("humanoid", "winged_biped")
+            else []
+        )
+        self.cloth_rig, self.bone_ids, self.bone_w = build_cloth_rig(
+            self.V_rest,
+            self.F,
+            self.rest_joints,
+            tuple(self.rig.bones),
+            tuple(self.rig.parents),
+            self.rig.rest_pivots(self.rest_joints),
+            base_bids,
+            base_bw,
+            cloth_pieces,
+        )
+        self.bone_names: tuple[str, ...] = self.cloth_rig.bone_names
+        self.bone_parents: tuple[int, ...] = self.cloth_rig.bone_parents
+        self.rest_pivots: np.ndarray = self.cloth_rig.rest_pivots
+        self.cloth_looseness: np.ndarray = self.cloth_rig.looseness
+        self.cloth_masks: dict[str, np.ndarray] = self.cloth_rig.piece_masks
 
         # Bone-region triangle masks (`head` vs `body`) for modular shared-guide VDTM swaps
         self.head_tri_mask, self.body_tri_mask = self.rig.head_split(self.V_rest, self.F, self.bone_ids, self.rest_joints)
@@ -1308,12 +1343,51 @@ class OrbitVDTMProxy:
             self.view_z_stack,
         )
 
+    def bone_dual_quats(
+        self,
+        pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute hierarchy-aligned bone dual quaternions `(qr, qd)` including any active cloth chains."""
+        if not self.cloth_rig.has_cloth:
+            return self.rig.bone_dual_quats(self.rest_joints, pose_state)
+        from .orbit_cloth import extend_bone_transforms_with_cloth
+        from .orbit_vdtm_rig import rigid_to_dual_quats
+
+        j_pose, part_R, _ = pose_state
+        R_body, t_body = _bone_transforms_from_pose(self.rest_joints, j_pose, part_R)
+        R_all, t_all = extend_bone_transforms_with_cloth(R_body, t_body, self.cloth_rig)
+        return rigid_to_dual_quats(R_all, t_all, self.bone_parents)
+
+    def clip_bone_dual_quats(
+        self,
+        pose_list: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]],
+        *,
+        looping: bool = True,
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Evaluate a full clip of bone dual quaternions with damped cloth follow-through."""
+        if not self.cloth_rig.has_cloth:
+            return [self.rig.bone_dual_quats(self.rest_joints, ps) for ps in pose_list]
+        from .orbit_cloth import extend_bone_transforms_with_cloth, smooth_cloth_clip_transforms
+        from .orbit_vdtm_rig import rigid_to_dual_quats
+
+        R_seq = []
+        t_seq = []
+        for ps in pose_list:
+            R_body, t_body = _bone_transforms_from_pose(self.rest_joints, ps[0], ps[1])
+            R_all, t_all = extend_bone_transforms_with_cloth(R_body, t_body, self.cloth_rig)
+            R_seq.append(R_all)
+            t_seq.append(t_all)
+        R_arr = np.stack(R_seq, axis=0)
+        t_arr = np.stack(t_seq, axis=0)
+        R_arr, t_arr = smooth_cloth_clip_transforms(R_arr, t_arr, self.cloth_rig, looping=looping)
+        return [rigid_to_dual_quats(R_arr[i], t_arr[i], self.bone_parents) for i in range(len(pose_list))]
+
     def skin_pose(
         self,
         pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Apply volume-preserving 14-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
-        qr_b, qd_b = self.rig.bone_dual_quats(self.rest_joints, pose_state)
+        """Apply volume-preserving variable-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
+        qr_b, qd_b = self.bone_dual_quats(pose_state)
 
         # Blend hierarchy-aligned dual quaternions smoothly across the mesh (no discontinuous per-vertex sign flip)
         qr_sum = np.zeros((len(self.V_rest), 4), dtype=np.float64)
@@ -1810,8 +1884,9 @@ def export_rvdtm(
     z_min: float = -1.5,
     z_max: float = 1.5,
     include_face: bool = True,
+    cloth: Any = None,
 ) -> dict[str, Any]:
-    """Pack a 14-bone VDTM proxy, tight-cropped calibrated H3 views (<5 MB VRAM), modular
+    """Pack a variable-bone VDTM proxy, tight-cropped calibrated H3 views (<5 MB VRAM), modular
     body/collar/head triangle slices, 3D weapon sockets, and skeletal clips into `.rvdtm` v1."""
     from scipy.ndimage import distance_transform_edt
 
@@ -1829,6 +1904,7 @@ def export_rvdtm(
     proxy = OrbitVDTMProxy(
         b_dir, p_glb, view_step=view_step, tex_res=use_tex_res, depth_res=use_depth_res,
         cache_align=vdir / "aligned_mesh.npz",
+        cloth_config=cloth,
     )
     rig = proxy.rig
     n_v = len(proxy.V_rest)
@@ -1973,8 +2049,8 @@ def export_rvdtm(
     ) -> None:
         rows: list[np.ndarray] = []
         has_weapon = all(rig.weapon_socket(ps) is not None for ps in pose_list)
-        for pstate in pose_list:
-            qr_b, qd_b = rig.bone_dual_quats(proxy.rest_joints, pstate)
+        dq_frames = proxy.clip_bone_dual_quats(pose_list, looping=looping)
+        for pstate, (qr_b, qd_b) in zip(pose_list, dq_frames):
             dq_flat = np.concatenate([qr_b, qd_b], axis=1).astype("<f4").ravel()
             if not has_weapon:
                 rows.append(dq_flat)
@@ -2058,7 +2134,9 @@ def export_rvdtm(
         "pitch_deg": float(proxy.pitch_deg),
         "z_min": float(z_min),
         "z_max": float(z_max),
-        "bone_names": list(rig.bones),
+        "bone_names": list(proxy.bone_names),
+        "bone_parents": [int(x) for x in proxy.bone_parents],
+        "bone_rest_pivots": [[round(float(c), 6) for c in p] for p in proxy.rest_pivots],
         "rest_joints": {k: [float(x) for x in v] for k, v in rj.items()},
         "vertex_count": n_v,
         "index_count": index_count,
@@ -2108,6 +2186,8 @@ def export_rvdtm(
         "vram_mb": round(vram_bytes / (1024 * 1024), 3),
         "vertices": n_v,
         "triangles": index_count // 3,
+        "bones": len(proxy.bone_names),
+        "cloth": [p["type"] for p in proxy.cloth_rig.pieces],
         "views": n_views,
         "tex_size": [tex_w, tex_h],
         "depth_size": [depth_w, depth_h],
@@ -2526,11 +2606,19 @@ def export_rvdtm_engine(
 
     from .orbit_vdtm_rig import rig_for_bones
 
-    rig = rig_for_bones(hdr.get("bone_names") or VDTM_BONES)
-    rest_pivots = rig.rest_pivots(hdr["rest_joints"])
-    n_b = len(rig.bones)
+    raw_bone_names = tuple(hdr.get("bone_names") or VDTM_BONES)
+    rig = rig_for_bones(raw_bone_names[:len(VDTM_BONES)] if len(raw_bone_names) > len(VDTM_BONES) else raw_bone_names)
+    if hdr.get("bone_parents") and len(hdr["bone_parents"]) == len(raw_bone_names):
+        bone_parents = tuple(int(x) for x in hdr["bone_parents"])
+    else:
+        bone_parents = tuple(rig.parents)
+    if hdr.get("bone_rest_pivots") and len(hdr["bone_rest_pivots"]) == len(raw_bone_names):
+        rest_pivots = np.asarray(hdr["bone_rest_pivots"], dtype=np.float64)
+    else:
+        rest_pivots = rig.rest_pivots(hdr["rest_joints"])
+    n_b = len(raw_bone_names)
 
-    # Decode clips: each frame stores 14*8 dual-quat floats + optional 13 socket floats
+    # Decode clips: each frame stores n_b*8 dual-quat floats + optional 13 socket floats
     clips_data: list[tuple[str, float, bool, np.ndarray, np.ndarray]] = []
     clip_names: list[str] = []
     for cmeta in hdr.get("clips", []):
@@ -2558,7 +2646,7 @@ def export_rvdtm_engine(
     glb_bytes = _build_vdtm_glb(
         V_rest, N_rest, bone_ids, bone_weights, indices_body, indices_head,
         rest_pivots, bbox_min, bbox_span, clips_data,
-        bones=tuple(rig.bones), parents=tuple(rig.parents),
+        bones=raw_bone_names, parents=bone_parents,
     )
     glb_name = f"{asset_name}.vdtm.glb"
     glb_path = out_dir / glb_name
