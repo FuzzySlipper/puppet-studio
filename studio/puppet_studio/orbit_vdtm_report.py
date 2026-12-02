@@ -8,8 +8,9 @@ reference path (`OrbitVDTMProxy`):
 - `own_view`   error against each painting at its own camera, by body region and worst block
 - `rotation`   colour change of fixed surface points per camera step (pops at view switches)
 - `clips`      the same under animation, plus fragments that have no valid painting to sample
-- `stretch`    mesh edges pulled past their rest length during clips, overall and in the loose
-               geometry where capes, robes and tabards sit
+- `stretch`    mesh edges pulled past their rest length during clips and surface turned inside
+               out (which draws as holes), overall and in the loose geometry where capes, robes
+               and tabards sit
 
 Continuity is measured at fixed points on the surface, so camera and limb motion contribute
 nothing and only the view-dependent texture change is left.
@@ -315,9 +316,10 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
     }
 
 
-def _edge_zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    """`(edges, rest_lengths, zone_masks)`. Zones are positional heuristics, not a cloth mask:
-    `below_pelvis` is where a skirt or robe hangs and `behind_torso` where a cape does."""
+def _zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`(edges, rest_lengths, edge_zone_masks, triangle_zone_masks)`. Zones are positional
+    heuristics, not a cloth mask: `below_pelvis` is where a skirt or robe hangs and
+    `behind_torso` where a cape does."""
     F, V = proxy.F, proxy.V_rest
     E = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
     L0 = np.maximum(np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1), 1e-9)
@@ -335,29 +337,45 @@ def _edge_zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str
         "below_pelvis": loose & (V[:, 1] < pelvis_y),
         "behind_torso": loose & (V[:, 2] < neck_z - BEHIND_TORSO_M),
     }
-    return E, L0, {k: m[E[:, 0]] & m[E[:, 1]] for k, m in verts.items()}
+    return (
+        E,
+        L0,
+        {k: m[E[:, 0]] & m[E[:, 1]] for k, m in verts.items()},
+        {k: m[F].all(axis=1) for k, m in verts.items()},
+    )
 
 
 def _stretch(proxy: OrbitVDTMProxy, clip: str, substeps: int = 2) -> dict[str, Any]:
-    E, L0, zones = _edge_zones(proxy)
+    E, L0, zones, tri_zones = _zones(proxy)
+    F = proxy.F
+    rest_tv = proxy.V_rest[F]
+    rest_fn = np.cross(rest_tv[:, 1] - rest_tv[:, 0], rest_tv[:, 2] - rest_tv[:, 0])
+    tri_area = 0.5 * np.linalg.norm(rest_fn, axis=1)
     n = int(CLIP_DEFAULTS[clip]["frames"]) * substeps
     ratios = np.empty((n, len(E)), dtype=np.float32)
+    flipped = np.empty((n, len(F)), dtype=bool)
     for k in range(n):
-        V_live, _ = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, k / float(n))))
+        V_live, R_vert = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, k / float(n))))
         ratios[k] = np.linalg.norm(V_live[E[:, 0]] - V_live[E[:, 1]], axis=1) / L0
+        tv = V_live[F]
+        live_fn = np.cross(tv[:, 1] - tv[:, 0], tv[:, 2] - tv[:, 0])
+        # A triangle is inside out when its skinned normal opposes its rest normal carried by its own bones.
+        carried = np.einsum("nij,nj->ni", R_vert[F].mean(axis=1), rest_fn)
+        flipped[k] = np.einsum("ni,ni->n", live_fn, carried) < 0.0
     total = float(L0.sum())
     out: dict[str, Any] = {}
     for zname, m in zones.items():
-        share = float(L0[m].sum()) / total
-        if not np.any(m):
-            out[zname] = {"share": 0.0, "stretched_max": 0.0, "p99": 1.0}
+        tm = tri_zones[zname]
+        if not np.any(m) or not np.any(tm):
+            out[zname] = {"share": 0.0, "stretched_max": 0.0, "p99": 1.0, "flipped_max": 0.0}
             continue
         w = L0[m]
         stretched = ((ratios[:, m] > STRETCH_LIMIT) * w[None, :]).sum(axis=1) / float(w.sum())
         out[zname] = {
-            "share": _r(share),
+            "share": _r(float(w.sum()) / total),
             "stretched_max": _r(stretched.max()),
             "p99": _r(_wpercentile(ratios[:, m].ravel(), np.tile(w, n), 0.99), 3),
+            "flipped_max": _r(((flipped[:, tm] * tri_area[tm][None, :]).sum(axis=1) / float(tri_area[tm].sum())).max()),
         }
     return {"clip": clip, "limit": STRETCH_LIMIT, "zones": out}
 
@@ -458,6 +476,10 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
         rows.append((
             f"{st['clip']}: edges >{st['limit']}x, worst frame (all / loose / below pelvis / behind torso)",
             [" / ".join(pct(r["stretch"][i]["zones"][z]["stretched_max"]) for z in zone_names) for r in reports],
+        ))
+        rows.append((
+            f"{st['clip']}: surface inside out, worst frame (same zones)",
+            [" / ".join(pct(r["stretch"][i]["zones"][z]["flipped_max"]) for z in zone_names) for r in reports],
         ))
     head = ["metric"] + [r["name"] for r in reports]
     table = [head] + [[label, *vals] for label, vals in rows]

@@ -129,6 +129,7 @@ class TestVdtmQualityReport(unittest.TestCase):
             self.assertLessEqual(zones["below_pelvis"]["share"], zones["loose"]["share"])
             self.assertGreaterEqual(zones["all"]["p99"], 1.0)
             self.assertLessEqual(zones["all"]["stretched_max"], 1.0)
+            self.assertLess(zones["all"]["flipped_max"], 0.5)
 
             table = orbit_vdtm_report.format_reports([rep, rep])
             self.assertIn("attack: edges >1.5x", table)
