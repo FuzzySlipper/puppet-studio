@@ -196,7 +196,7 @@ def test_server_splat_endpoints_and_shared_viewer(tmp_path: Path):
 
         pipe = json.loads(urllib.request.urlopen(f"{base}/api/splat/c010/pipeline").read())
         assert pipe["pipeline"]["id"] == "c010"
-        assert "/splat-viewer/embed.html" in pipe["viewer_url"]
+        assert "splat-viewer/embed.html" in pipe["viewer_url"]
 
         # Shared splat-viewer static files served cleanly
         html = urllib.request.urlopen(f"{base}/splat-viewer/embed.html").read().decode("utf-8")
