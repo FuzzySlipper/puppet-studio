@@ -215,6 +215,7 @@ pub struct RvdtmGpuAsset {
     pub name: String,
     pub vram: VramBreakdown,
     vertex_buf: wgpu::Buffer,
+    fallback_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     index_count: u32,
     body_only_indices: u32,
@@ -454,17 +455,30 @@ impl RvdtmRenderer {
             },
         ];
 
+        let fb_attrs = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Unorm8x4,
+            offset: 0,
+            shader_location: 4,
+        }];
+
         let vdtm_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("rvdtm-pipeline"),
             layout: Some(&vdtm_layout),
             vertex: wgpu::VertexState {
                 module: &vdtm_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<RvdtmVertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &vtx_attrs,
-                })],
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<RvdtmVertex>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &vtx_attrs,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<[u8; 4]>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &fb_attrs,
+                    }),
+                ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -644,6 +658,20 @@ impl RvdtmRenderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rvdtm-vb"),
                 contents: bytemuck::cast_slice(&asset.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let fb_zeros: Vec<[u8; 4]>;
+        let fb_slice: &[[u8; 4]] = if asset.fallback_rgba.len() == asset.vertices.len() {
+            &asset.fallback_rgba
+        } else {
+            fb_zeros = vec![[0u8; 4]; asset.vertices.len()];
+            &fb_zeros
+        };
+        let fallback_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rvdtm-fb-vb"),
+                contents: bytemuck::cast_slice(fb_slice),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         let index_buf = self
@@ -860,6 +888,7 @@ impl RvdtmRenderer {
             name: asset.name.clone(),
             vram: asset.vram_breakdown(),
             vertex_buf,
+            fallback_buf,
             index_buf,
             index_count: u32::try_from(asset.indices.len())
                 .map_err(|_| RenderError::Invalid("index count overflow".to_owned()))?,
@@ -1068,6 +1097,7 @@ impl RvdtmRenderer {
             if !b_range.is_empty() {
                 pass.set_bind_group(1, &body.bind_group, &[]);
                 pass.set_vertex_buffer(0, body.vertex_buf.slice(..));
+                pass.set_vertex_buffer(1, body.fallback_buf.slice(..));
                 pass.set_index_buffer(body.index_buf.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(b_range, 0, 0..1);
             }
@@ -1075,6 +1105,7 @@ impl RvdtmRenderer {
             if !h_range.is_empty() {
                 pass.set_bind_group(1, &head_asset.bind_group, &[]);
                 pass.set_vertex_buffer(0, head_asset.vertex_buf.slice(..));
+                pass.set_vertex_buffer(1, head_asset.fallback_buf.slice(..));
                 pass.set_index_buffer(head_asset.index_buf.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(h_range, 0, 0..1);
             }
@@ -1083,6 +1114,7 @@ impl RvdtmRenderer {
             if !range.is_empty() {
                 pass.set_bind_group(1, &body.bind_group, &[]);
                 pass.set_vertex_buffer(0, body.vertex_buf.slice(..));
+                pass.set_vertex_buffer(1, body.fallback_buf.slice(..));
                 pass.set_index_buffer(body.index_buf.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(range, 0, 0..1);
             }
@@ -1425,6 +1457,7 @@ mod tests {
             rest_joints: BTreeMap::new(),
             vertices,
             indices: vec![0, 1, 2, 0, 2, 3],
+            fallback_rgba: vec![[rgb[0], rgb[1], rgb[2], 255]; 4],
             body_only_indices: 3,
             collar_end_index: 3,
             tex_width: 32,

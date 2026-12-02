@@ -148,6 +148,93 @@ def _quats_to_mats(q: np.ndarray) -> np.ndarray:
 
 # --- Step 1: Fast Local Proxy Generation via ComfyUI Hunyuan3D-2mv ---------------------------
 
+def prepare_multiview_conditioning(
+    view_sources: dict[str, Path],
+    out_dir: Path,
+    *,
+    pitch_deg: float = 25.0,
+    pitch_correct: bool = True,
+    out_size: int = 518,
+    pad_factor: float = 1.10,
+) -> tuple[dict[str, Path], dict[str, Any]]:
+    """Prepare uniformly scaled, pitch-corrected `out_size x out_size` white-bg conditioning images
+    for Hunyuan3D-2mv directly from calibrated RGBA orbit cutouts (#11336).
+
+    - Applies vertical `1 / cos(pitch_deg)` un-foreshortening around image center so pitched
+      orthographic cutouts match Hunyuan3D-2mv's level-camera prior (removing the ~10% width squeeze).
+    - Computes ONE shared vertical baseline and ONE shared scale factor centered on the orbit
+      rotation axis across all views (removing per-view rescaling/offset mismatch).
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scale_y = 1.0
+    if pitch_correct and abs(pitch_deg) > 1.0:
+        scale_y = 1.0 / max(math.cos(math.radians(abs(pitch_deg))), 0.5)
+
+    stretched: dict[str, Image.Image] = {}
+    bboxes: dict[str, tuple[int, int, int, int]] = {}
+    img_w = 0
+    img_h = 0
+    for vname, src in view_sources.items():
+        im = Image.open(src).convert("RGBA")
+        w, h = im.size
+        if scale_y > 1.001:
+            new_h = max(h, int(round(h * scale_y)))
+            im = im.resize((w, new_h), Image.LANCZOS)
+        stretched[vname] = im
+        img_w = max(img_w, im.width)
+        img_h = max(img_h, im.height)
+        alpha = np.asarray(im)[..., 3] > 128
+        if np.any(alpha):
+            ys, xs = np.nonzero(alpha)
+            bboxes[vname] = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+    if not bboxes:
+        # Degenerate empty cutouts fallback
+        out_paths: dict[str, Path] = {}
+        for vname, im in stretched.items():
+            dst = out_dir / f"mv_{vname}.png"
+            bg = Image.new("RGBA", (out_size, out_size), (255, 255, 255, 255))
+            bg.alpha_composite(im.resize((out_size, out_size), Image.LANCZOS))
+            bg.convert("RGB").save(dst)
+            out_paths[vname] = dst
+        return out_paths, {"scale_y": round(scale_y, 5), "shared_side_px": out_size, "out_size": out_size}
+
+    cx = 0.5 * img_w
+    y0_shared = min(b[1] for b in bboxes.values())
+    y1_shared = max(b[3] for b in bboxes.values())
+    cy = 0.5 * (y0_shared + y1_shared)
+    shared_h = max(1.0, float(y1_shared - y0_shared))
+    max_half_x = max(max(b[2] - cx, cx - b[0]) for b in bboxes.values())
+    side = max(shared_h, 2.0 * max_half_x) * max(1.0, float(pad_factor))
+    side_i = max(16, int(math.ceil(side)))
+
+    crop_x0 = int(round(cx - 0.5 * side_i))
+    crop_y0 = int(round(cy - 0.5 * side_i))
+
+    out_paths = {}
+    for vname, im in stretched.items():
+        canvas = Image.new("RGBA", (side_i, side_i), (255, 255, 255, 0))
+        # Paste stretched image at (-crop_x0, -crop_y0) so out-of-bounds margins stay cleanly transparent
+        canvas.paste(im, (-crop_x0, -crop_y0))
+        resized = canvas.resize((out_size, out_size), Image.LANCZOS)
+        bg = Image.new("RGBA", (out_size, out_size), (255, 255, 255, 255))
+        bg.alpha_composite(resized)
+        dst = out_dir / f"mv_{vname}.png"
+        bg.convert("RGB").save(dst)
+        out_paths[vname] = dst
+
+    info = {
+        "pitch_deg": round(float(pitch_deg), 3),
+        "pitch_correct": bool(pitch_correct),
+        "scale_y": round(scale_y, 5),
+        "shared_side_px": side_i,
+        "shared_y_span": [int(y0_shared), int(y1_shared)],
+        "out_size": int(out_size),
+        "pad_factor": round(float(pad_factor), 3),
+    }
+    return out_paths, info
+
+
 def generate_proxy_mesh(
     char_dir: Path,
     host: str,
@@ -157,14 +244,17 @@ def generate_proxy_mesh(
     steps: int = 20,
     resolution: int = 304,
     target_tris: int = 20000,
+    voxel_div: float = 160.0,
+    pitch_correct: bool = True,
     four_view: bool = True,
     timeout_s: float = 300.0,
 ) -> dict[str, Any]:
-    """Generate a fast ~16–22 s 3D proxy mesh via ComfyUI `Hunyuan3D-2mv` from the orbit's 4 cardinal
-    cutouts (`front`, `back`, `left`, `right`) and voxel-remesh in Blender for uniform sliver-free triangles."""
+    """Generate a fast ~16–22 s 3D proxy mesh via ComfyUI `Hunyuan3D-2mv` from uniformly cropped,
+    pitch-corrected 4-cardinal orbit cutouts and voxel-remesh in Blender for clean sliver-free triangles."""
     b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
     manifest = json.loads((b_dir / "manifest.json").read_text())
     ff = manifest["facing_frames"]
+    pitch_deg = float(manifest.get("pitch_deg", 25.0))
     f_front = int(ff["s"])
     f_back = int(ff["n"])
     # In our orbit cameras: `e` (-270/+90 deg) sees the character's left side; `w` (-90 deg) sees right side.
@@ -174,24 +264,25 @@ def generate_proxy_mesh(
     vdir = char_dir / ORBIT_DIR / VDTM_DIR
     vdir.mkdir(parents=True, exist_ok=True)
 
-    def to_white(src: Path, dst: Path) -> Path:
-        im = Image.open(src).convert("RGBA")
-        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
-        bg.alpha_composite(im)
-        bg.convert("RGB").save(dst)
-        return dst
-
-    view_files: dict[str, Path] = {
-        "front": to_white(b_dir / "cutouts" / f"f{f_front:02d}.png", vdir / "mv_front.png"),
-        "back": to_white(b_dir / "cutouts" / f"f{f_back:02d}.png", vdir / "mv_back.png"),
+    view_sources: dict[str, Path] = {
+        "front": b_dir / "cutouts" / f"f{f_front:02d}.png",
+        "back": b_dir / "cutouts" / f"f{f_back:02d}.png",
     }
     if four_view and f_left is not None and f_right is not None:
-        view_files["left"] = to_white(b_dir / "cutouts" / f"f{f_left:02d}.png", vdir / "mv_left.png")
-        view_files["right"] = to_white(b_dir / "cutouts" / f"f{f_right:02d}.png", vdir / "mv_right.png")
+        view_sources["left"] = b_dir / "cutouts" / f"f{f_left:02d}.png"
+        view_sources["right"] = b_dir / "cutouts" / f"f{f_right:02d}.png"
+
+    view_files, cond_info = prepare_multiview_conditioning(
+        view_sources,
+        vdir,
+        pitch_deg=pitch_deg,
+        pitch_correct=pitch_correct,
+        out_size=518,
+        pad_factor=1.10,
+    )
 
     g: dict[str, Any] = {
         "1": {"class_type": "ImageOnlyCheckpointLoader", "inputs": {"ckpt_name": "hunyuan3d-dit-v2-mv_fp16.safetensors"}},
-        "2": {"class_type": "LoadBackgroundRemovalModel", "inputs": {"bg_removal_name": "birefnet.safetensors"}},
         "30": {"class_type": "Hunyuan3Dv2ConditioningMultiView", "inputs": {}},
         "31": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 1.0}},
         "32": {"class_type": "EmptyLatentHunyuan3Dv2", "inputs": {"resolution": 3072, "batch_size": 1}},
@@ -207,12 +298,7 @@ def generate_proxy_mesh(
     for i, (vname, vpath) in enumerate(view_files.items()):
         up = comfy.upload(host, vpath)
         g[str(10 + i)] = {"class_type": "LoadImage", "inputs": {"image": up}}
-        g[str(40 + i)] = {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["2", 0], "image": [str(10 + i), 0]}}
-        g[str(50 + i)] = {"class_type": "ImageCropToMask", "inputs": {
-            "images": [str(10 + i), 0], "masks": [str(40 + i), 0],
-            "width": 518, "height": 518, "pad_factor": 1.1, "grow_mask": 0, "background": "#FFFFFF",
-        }}
-        g[str(20 + i)] = {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": [str(50 + i), 0], "crop": "none"}}
+        g[str(20 + i)] = {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["1", 1], "image": [str(10 + i), 0], "crop": "none"}}
         g["30"]["inputs"][vname] = [str(20 + i), 0]
     t0 = time.monotonic()
     req = urllib.request.Request(
@@ -253,12 +339,13 @@ def generate_proxy_mesh(
     mesh_s = round(time.monotonic() - t0, 2)
 
     proxy_glb = vdir / "proxy.glb"
+    use_voxel_div = max(48.0, float(voxel_div))
     if shutil.which("blender") and target_tris > 0:
-        # Uniform watertight Voxel Remesh eliminates long sliver triangles (which otherwise collapse smooth
-        # skulls/helmets and short-circuit Laplacian skin weights across neck/collar!), then gently trims to target_tris.
+        # Fine watertight Voxel Remesh (`h / 160` ≈ 1.07 cm) eliminates long sliver triangles without
+        # fusing near-touching hands/pouches/arms/capes (#11336), then gently decimates to target_tris.
         remesh_script = (
             "import sys, bpy\n"
-            "inp, outp, tgt = sys.argv[-3], sys.argv[-2], int(sys.argv[-1])\n"
+            "inp, outp, tgt, vdiv = sys.argv[-4], sys.argv[-3], int(sys.argv[-2]), float(sys.argv[-1])\n"
             "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
             "bpy.ops.import_scene.gltf(filepath=inp)\n"
             "for o in bpy.context.scene.objects:\n"
@@ -269,7 +356,7 @@ def generate_proxy_mesh(
             "    h = max(1e-3, max(zs) - min(zs)) if zs else 1.0\n"
             "    rm = o.modifiers.new('Remesh', 'REMESH')\n"
             "    rm.mode = 'VOXEL'\n"
-            "    rm.voxel_size = h / 96.0\n"
+            "    rm.voxel_size = h / vdiv\n"
             "    rm.use_smooth_shade = True\n"
             "    bpy.ops.object.modifier_apply(modifier=rm.name)\n"
             "    sm = o.modifiers.new('Smooth', 'SMOOTH')\n"
@@ -284,14 +371,14 @@ def generate_proxy_mesh(
             "    tris = len(o.data.polygons)\n"
             "    if tris > tgt:\n"
             "      m = o.modifiers.new('Dec', 'DECIMATE')\n"
-            "      m.ratio = max(0.35, tgt / float(tris))\n"
+            "      m.ratio = max(0.05, tgt / float(tris))\n"
             "      bpy.ops.object.modifier_apply(modifier=m.name)\n"
             "bpy.ops.export_scene.gltf(filepath=outp, export_format='GLB', export_yup=True, export_materials='NONE')\n"
         )
         tmp_py = vdir / "_remesh.py"
         tmp_py.write_text(remesh_script)
         subprocess.run(
-            ["blender", "--background", "--python", str(tmp_py), "--", str(raw_glb), str(proxy_glb), str(target_tris)],
+            ["blender", "--background", "--python", str(tmp_py), "--", str(raw_glb), str(proxy_glb), str(target_tris), f"{use_voxel_div:.3f}"],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -310,6 +397,8 @@ def generate_proxy_mesh(
         "raw_glb": str(raw_glb),
         "mesh_seconds": mesh_s,
         "views": list(view_files.keys()),
+        "voxel_div": use_voxel_div,
+        "conditioning": cond_info,
         "host": host,
     }
     (vdir / "proxy.json").write_text(json.dumps(rec, indent=2) + "\n")
@@ -869,10 +958,176 @@ def _pose_to_dual_quats(
             0.5 * (-tx * z + ty * w + tz * x),
             0.5 * (tx * y - ty * x + tz * w),
         ], dtype=np.float64)
+    # Align every child bone's quaternion hemisphere to its parent along the skeleton hierarchy so
+    # adjacent bones never flip sign across 180-degree overhead swings (eliminating DQS seam spikes).
+    for bi, par in enumerate(VDTM_BONE_PARENTS):
+        if par >= 0 and float(np.dot(qr_b[bi], qr_b[par])) < 0.0:
+            qr_b[bi] = -qr_b[bi]
+            qd_b[bi] = -qd_b[bi]
     return qr_b, qd_b
 
 
 # --- Step 4: Bone-Local VDTM Renderer & Sprite-Sheet Baker -----------------------------------
+
+def _smoothstep_np(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-8), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def compute_vertex_fallback_colors(
+    V_rest: np.ndarray,
+    N_rest: np.ndarray,
+    F: np.ndarray,
+    bone_ids: np.ndarray,
+    view_dirs: np.ndarray,
+    view_locs: np.ndarray,
+    view_tgts: np.ndarray,
+    view_rights: np.ndarray,
+    view_ups: np.ndarray,
+    view_orthos: np.ndarray,
+    view_rgb_stack: np.ndarray,
+    view_alpha_stack: np.ndarray,
+    view_z_stack: np.ndarray,
+    *,
+    occ_bias: float = 0.045,
+    diff_strength: float = 0.25,
+) -> np.ndarray:
+    """Bake smooth per-vertex fallback RGB `(N, 3)` float32 in `[0, 255]` via bone-aware harmonic diffusion.
+
+    Seen vertices accumulate unoccluded interior orbit paint weighted by `facing^2`; never-seen
+    vertices (armpits, inner thighs, torso flanks behind arms) solve `L C = 0` smoothly across the
+    mesh graph with cross-bone edges down-weighted so limb paint never bleeds onto torso flanks.
+    """
+    n_v = len(V_rest)
+    if n_v == 0:
+        return np.zeros((0, 3), dtype=np.float32)
+
+    n_c, tex_h, tex_w = view_alpha_stack.shape
+    depth_h, depth_w = view_z_stack.shape[1], view_z_stack.shape[2]
+
+    loc_r = np.einsum("ci,ci->c", view_locs, view_rights)
+    loc_u = np.einsum("ci,ci->c", view_locs, view_ups)
+    tgt_d = np.einsum("ci,ci->c", view_tgts, view_dirs)
+
+    u_norm = ((V_rest @ view_rights.T) - loc_r[None, :]) / view_orthos[None, :] + 0.5
+    v_norm = 0.5 - ((V_rest @ view_ups.T) - loc_u[None, :]) / view_orthos[None, :]
+    z_proj = (V_rest @ view_dirs.T) - tgt_d[None, :]
+    facing = np.maximum(0.0, N_rest @ view_dirs.T)
+
+    in_bounds = (u_norm >= 0.0) & (u_norm <= 1.0) & (v_norm >= 0.0) & (v_norm <= 1.0)
+    c_grid = np.broadcast_to(np.arange(n_c, dtype=np.int32)[None, :], (n_v, n_c))
+
+    du = np.clip(np.round(u_norm * (depth_w - 1)).astype(np.int32), 0, depth_w - 1)
+    dv = np.clip(np.round(v_norm * (depth_h - 1)).astype(np.int32), 0, depth_h - 1)
+    z_ref = view_z_stack[c_grid, dv, du]
+    unoccluded = (z_ref <= -1e8) | (z_proj >= (z_ref - occ_bias))
+
+    fx = np.clip(u_norm * (tex_w - 1), 0.0, tex_w - 1.001)
+    fy = np.clip(v_norm * (tex_h - 1), 0.0, tex_h - 1.001)
+    x0 = fx.astype(np.int32)
+    y0 = fy.astype(np.int32)
+    dx = (fx - x0).astype(np.float32)
+    dy = (fy - y0).astype(np.float32)
+
+    a_hit = view_alpha_stack[c_grid, np.clip(np.round(fy).astype(np.int32), 0, tex_h - 1), np.clip(np.round(fx).astype(np.int32), 0, tex_w - 1)]
+    clean_vis = in_bounds & unoccluded & (a_hit > 0.50)
+
+    # Strong confidence for clean front-facing observations; gentler fallback for grazing visible faces.
+    obs_w = np.where(
+        clean_vis & (facing > 0.12),
+        facing * facing,
+        np.where(clean_vis & (facing > 0.02), 0.20 * facing * facing, 0.0),
+    )
+
+    # Bilinear RGB lookup only where weights are positive (fast & low memory)
+    obs_rgb = np.zeros((n_v, 3), dtype=np.float64)
+    w_sum = obs_w.sum(axis=1)
+    vi, ci = np.nonzero(obs_w > 1e-6)
+    if len(vi) > 0:
+        xi, yi = x0[vi, ci], y0[vi, ci]
+        dxi = dx[vi, ci][:, None]
+        dyi = dy[vi, ci][:, None]
+        c00 = view_rgb_stack[ci, yi, xi]
+        c10 = view_rgb_stack[ci, yi, xi + 1]
+        c01 = view_rgb_stack[ci, yi + 1, xi]
+        c11 = view_rgb_stack[ci, yi + 1, xi + 1]
+        rgb_s = (
+            c00 * (1.0 - dxi) * (1.0 - dyi)
+            + c10 * dxi * (1.0 - dyi)
+            + c01 * (1.0 - dxi) * dyi
+            + c11 * dxi * dyi
+        )
+        np.add.at(obs_rgb, vi, rgb_s * obs_w[vi, ci][:, None])
+
+    seen = w_sum > 1e-4
+    if not np.any(seen):
+        return np.full((n_v, 3), 128.0, dtype=np.float32)
+
+    obs_rgb[seen] /= w_sum[seen, None]
+    mean_rgb = obs_rgb[seen].mean(axis=0)
+    obs_conf = np.where(seen, np.minimum(1.0, w_sum), 0.0)
+
+    if len(F) == 0:
+        out = obs_rgb.copy()
+        out[~seen] = mean_rgb
+        return out.clip(0.0, 255.0).astype(np.float32)
+
+    # Bone-aware mesh Laplacian: down-weight edges crossing different dominant bones so arm paint
+    # never leaks across an armpit or narrow gap onto torso flanks while keeping all components connected.
+    e0 = np.concatenate([F[:, 0], F[:, 1], F[:, 2], F[:, 1], F[:, 2], F[:, 0]])
+    e1 = np.concatenate([F[:, 1], F[:, 2], F[:, 0], F[:, 0], F[:, 1], F[:, 2]])
+    edge_len = np.linalg.norm(V_rest[e0] - V_rest[e1], axis=1)
+    dom_b = bone_ids[:, 0] if bone_ids.ndim == 2 else bone_ids
+    same_bone = dom_b[e0] == dom_b[e1]
+    edge_w = (1.0 / np.maximum(edge_len, 2e-3)) * np.where(same_bone, 1.0, 0.15)
+    A = sparse.coo_matrix((edge_w, (e0, e1)), shape=(n_v, n_v)).tocsr()
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    L = sparse.diags(deg) - A
+
+    mean_deg = max(float(np.mean(deg)), 1e-4)
+    c_diag = obs_conf * (deg / mean_deg) * 6.0
+    eps = 1e-5
+    M = (diff_strength * L + sparse.diags(c_diag + eps)).tocsc()
+    rhs = obs_rgb * c_diag[:, None] + eps * mean_rgb[None, :]
+    solved = spsolve(M, rhs)
+    return np.asarray(solved, dtype=np.float32).clip(0.0, 255.0)
+
+
+def _bake_fallback_volume_rgba(
+    V_rest: np.ndarray,
+    fallback_rgb: np.ndarray,
+    bbox_min: np.ndarray,
+    bbox_max: np.ndarray,
+    *,
+    grid_n: int = 32,
+) -> Image.Image:
+    """Pack a `grid_n^3` 3D lookup volume of per-vertex fallback RGB into a 2D RGBA8 PNG (`8x4` Z-slices)."""
+    from scipy.spatial import cKDTree
+
+    n = int(grid_n)
+    cols = 8
+    rows = (n + cols - 1) // cols
+    span = np.maximum(bbox_max - bbox_min, 1e-4)
+    coords = (np.arange(n, dtype=np.float64) + 0.5) / float(n)
+    gx, gy, gz = np.meshgrid(coords, coords, coords, indexing="xy")  # (ny, nx, nz)
+    pts = np.stack([
+        bbox_min[0] + gx * span[0],
+        bbox_min[1] + gy * span[1],
+        bbox_min[2] + gz * span[2],
+    ], axis=-1).reshape((-1, 3))
+
+    tree = cKDTree(V_rest.astype(np.float64, copy=False))
+    _, nn = tree.query(pts, k=1)
+    vol = fallback_rgb[nn].reshape((n, n, n, 3)).clip(0.0, 255.0).astype(np.uint8)
+
+    img = np.zeros((rows * n, cols * n, 4), dtype=np.uint8)
+    img[..., 3] = 255
+    for iz in range(n):
+        c = iz % cols
+        r = iz // cols
+        img[r * n : (r + 1) * n, c * n : (c + 1) * n, :3] = vol[:, :, iz, :]
+    return Image.fromarray(img, "RGBA")
+
 
 class OrbitVDTMProxy:
     """Aligned & Laplacian-skinned proxy mesh paired with an unbaked 24-angle H3 orbit painting bank."""
@@ -968,6 +1223,21 @@ class OrbitVDTMProxy:
         self.view_rgb_stack = np.stack(self.view_rgb_filled, axis=0)  # (C, H, W, 3)
         self.view_alpha_stack = np.stack([a[..., 3] / 255.0 for a in self.view_rgba], axis=0)  # (C, H, W)
         self.view_z_stack = np.stack(self.view_zbuf, axis=0)  # (C, D, D)
+        self.fallback_rgb = compute_vertex_fallback_colors(
+            self.V_rest,
+            self.N_rest,
+            self.F,
+            self.bone_ids,
+            self.view_dirs,
+            self.view_locs,
+            self.view_tgts,
+            self.view_rights,
+            self.view_ups,
+            self.view_orthos,
+            self.view_rgb_stack,
+            self.view_alpha_stack,
+            self.view_z_stack,
+        )
 
     def skin_pose(
         self,
@@ -976,21 +1246,14 @@ class OrbitVDTMProxy:
         """Apply volume-preserving 14-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
         qr_b, qd_b = _pose_to_dual_quats(self.rest_joints, pose_state)
 
-        # Blend dual quaternions with hemisphere alignment to the dominant bone (k=0)
-        dom_qr = qr_b[self.bone_ids[:, 0]]
+        # Blend hierarchy-aligned dual quaternions smoothly across the mesh (no discontinuous per-vertex sign flip)
         qr_sum = np.zeros((len(self.V_rest), 4), dtype=np.float64)
         qd_sum = np.zeros((len(self.V_rest), 4), dtype=np.float64)
         for k in range(self.bone_ids.shape[1]):
             bi = self.bone_ids[:, k]
             w = self.bone_w[:, k : k + 1].astype(np.float64)
-            qr_k = qr_b[bi]
-            qd_k = qd_b[bi]
-            if k > 0:
-                sgn = np.where(np.sum(dom_qr * qr_k, axis=1, keepdims=True) < 0.0, -1.0, 1.0)
-                qr_k = qr_k * sgn
-                qd_k = qd_k * sgn
-            qr_sum += w * qr_k
-            qd_sum += w * qd_k
+            qr_sum += w * qr_b[bi]
+            qd_sum += w * qd_b[bi]
 
         qlen = np.maximum(np.linalg.norm(qr_sum, axis=1, keepdims=True), 1e-12)
         qr = qr_sum / qlen
@@ -1076,9 +1339,10 @@ class OrbitVDTMProxy:
 
         p_idx = np.arange(n_p, dtype=np.int32)
 
-        def sample_bilinear(c_arr: np.ndarray) -> np.ndarray:
-            fx = np.clip(u_norm[p_idx, c_arr] * (self.tex_res - 1), 0.0, self.tex_res - 1.001)
-            fy = np.clip(v_norm[p_idx, c_arr] * (self.tex_res - 1), 0.0, self.tex_res - 1.001)
+        def sample_bilinear(c_arr: np.ndarray, idx: np.ndarray | None = None) -> np.ndarray:
+            pi = p_idx if idx is None else idx
+            fx = np.clip(u_norm[pi, c_arr] * (self.tex_res - 1), 0.0, self.tex_res - 1.001)
+            fy = np.clip(v_norm[pi, c_arr] * (self.tex_res - 1), 0.0, self.tex_res - 1.001)
             x0_i = fx.astype(np.int32)
             y0_i = fy.astype(np.int32)
             dx = (fx - x0_i)[:, None].astype(np.float32)
@@ -1094,7 +1358,47 @@ class OrbitVDTMProxy:
                 + c11 * dx * dy
             )
 
-        return sample_bilinear(c1) * w1_c[:, None] + sample_bilinear(c2) * w2_c[:, None]
+        vdtm_rgb = sample_bilinear(c1) * w1_c[:, None] + sample_bilinear(c2) * w2_c[:, None]
+
+        # Two-stage soft fallback (#11335):
+        # 1) Foreshortened limbs (align -> 0) glide smoothly into top-2 unoccluded normal-aligned paintings.
+        # 2) Truly unseen surfaces (armpits, inner thighs, flanks) glide into baked per-vertex fallback RGB.
+        valid_mask = unoccluded & in_paint
+        best_valid = np.where(valid_mask, align * _smoothstep_np(0.0, 0.12, facing), 0.0).max(axis=1)
+        view_trust = _smoothstep_np(0.10, 0.35, best_valid).astype(np.float32)
+        fb_idx = np.nonzero(view_trust < 0.999)[0]
+        if len(fb_idx) == 0:
+            return vdtm_rgb
+
+        vm_s = valid_mask[fb_idx]
+        fac_s = facing[fb_idx]
+        best_n_facing = np.where(vm_s, fac_s, 0.0).max(axis=1)
+        surf_trust = _smoothstep_np(0.02, 0.16, best_n_facing).astype(np.float32)
+
+        n_score = np.where(vm_s, (fac_s + 0.05) ** 4.0, 0.0)
+        ntop2 = np.argpartition(-n_score, kth=min(2, n_c - 1), axis=1)[:, :2]
+        ns0 = np.take_along_axis(n_score, ntop2[:, 0:1], axis=1).ravel()
+        ns1 = np.take_along_axis(n_score, ntop2[:, 1:2], axis=1).ravel()
+        nswap = ns1 > ns0
+        nc1 = np.where(nswap, ntop2[:, 1], ntop2[:, 0])
+        nc2 = np.where(nswap, ntop2[:, 0], ntop2[:, 1])
+        nsc1 = np.where(nswap, ns1, ns0)
+        nsc2 = np.where(nswap, ns0, ns1)
+        nw1 = (nsc1 / np.maximum(nsc1 + nsc2, 1e-12)).astype(np.float32)
+        normal_rgb = (
+            sample_bilinear(nc1, fb_idx) * nw1[:, None]
+            + sample_bilinear(nc2, fb_idx) * (1.0 - nw1)[:, None]
+        )
+
+        fb_rgb = (
+            w0[fb_idx] * self.fallback_rgb[i0[fb_idx]]
+            + w1[fb_idx] * self.fallback_rgb[i1[fb_idx]]
+            + w2[fb_idx] * self.fallback_rgb[i2[fb_idx]]
+        ).astype(np.float32)
+        base_unseen = fb_rgb * (1.0 - surf_trust)[:, None] + normal_rgb * surf_trust[:, None]
+        vt_s = view_trust[fb_idx, None]
+        vdtm_rgb[fb_idx] = base_unseen * (1.0 - vt_s) + vdtm_rgb[fb_idx] * vt_s
+        return vdtm_rgb
 
     def render_vdtm_frame(
         self,
@@ -1529,6 +1833,10 @@ def export_rvdtm(
 
     vertices_chunk = _append_chunk(vtx_bytes)
     indices_chunk = _append_chunk(idx_bytes)
+    fb_rgba = np.full((n_v, 4), 255, dtype=np.uint8)
+    fb_rgba[:, :3] = np.clip(np.round(proxy.fallback_rgb), 0, 255).astype(np.uint8)
+    fallback_rgb_bytes = fb_rgba.tobytes()
+    fallback_rgb_chunk = _append_chunk(fallback_rgb_bytes)
 
     view_color_chunks: list[dict[str, int]] = []
     view_depth_chunks: list[dict[str, int]] = []
@@ -1699,6 +2007,7 @@ def export_rvdtm(
         "clips": clips_meta,
         "vertices_chunk": vertices_chunk,
         "indices_chunk": indices_chunk,
+        "fallback_rgb_chunk": fallback_rgb_chunk,
         "view_color_chunks": view_color_chunks,
         "view_depth_chunks": view_depth_chunks,
     }
@@ -1717,6 +2026,7 @@ def export_rvdtm(
     disk_bytes = dst.stat().st_size
     vram_bytes = (
         len(vtx_bytes)
+        + len(fallback_rgb_bytes)
         + len(idx_bytes)
         + 2608
         + n_views * (tex_w * tex_h * 4 + depth_w * depth_h * 2)
@@ -2128,6 +2438,12 @@ def export_rvdtm_engine(
     bone_ids = vtx["bids"].astype(np.uint8)
     bone_weights = vtx["bw"].astype(np.float64) / 255.0
 
+    fallback_rgb: np.ndarray | None = None
+    fb_ref = hdr.get("fallback_rgb_chunk")
+    if isinstance(fb_ref, dict) and int(fb_ref.get("length", 0)) == int(hdr["vertex_count"]) * 4:
+        fb_raw = np.frombuffer(blob, dtype=np.uint8, count=int(hdr["vertex_count"]) * 4, offset=int(fb_ref["offset"]))
+        fallback_rgb = fb_raw.reshape((-1, 4))[:, :3].astype(np.float32)
+
     ic = hdr["indices_chunk"]
     indices = np.frombuffer(blob, dtype="<u2", count=int(hdr["index_count"]), offset=int(ic["offset"]))
     collar_end = int(hdr["collar_end_index"])
@@ -2217,6 +2533,17 @@ def export_rvdtm_engine(
     color_atlas.save(color_path, format="PNG", optimize=True)
     depth_atlas.save(depth_path, format="PNG", optimize=True)
 
+    fallback_name: str | None = None
+    fallback_bytes_disk = 0
+    fallback_bytes_vram = 0
+    if fallback_rgb is not None and len(fallback_rgb) == len(V_rest) and len(V_rest) > 0:
+        fb_vol_im = _bake_fallback_volume_rgba(V_rest, fallback_rgb, bbox_min, bbox_max, grid_n=32)
+        fallback_name = f"{asset_name}.vdtm_fallback.png"
+        fb_path = out_dir / fallback_name
+        fb_vol_im.save(fb_path, format="PNG", optimize=True)
+        fallback_bytes_disk = fb_path.stat().st_size
+        fallback_bytes_vram = fb_vol_im.width * fb_vol_im.height * 4
+
     yaw0_deg = float(views[0]["yaw_deg"]) if n_views > 0 else 0.0
     yaw_step_deg = float(views[1]["yaw_deg"] - views[0]["yaw_deg"]) if n_views > 1 else (-360.0 / max(n_views, 1))
     uv_min = [float(views[0]["uv_min"][0]), float(views[0]["uv_min"][1])] if n_views > 0 else [0.0, 0.0]
@@ -2241,6 +2568,7 @@ def export_rvdtm_engine(
         "z_min": round(float(hdr["z_min"]), 6),
         "z_max": round(float(hdr["z_max"]), 6),
         "bbox_min": [round(float(x), 6) for x in bbox_min],
+        "bbox_max": [round(float(x), 6) for x in bbox_max],
         "bbox_span": round(bbox_span, 6),
         "sharpness": round(float(sharpness), 4),
         "clips": clip_names,
@@ -2249,6 +2577,8 @@ def export_rvdtm_engine(
             "head": 1 if len(indices_head) > 0 else 0,
         },
     }
+    if fallback_name is not None:
+        meta["fallback"] = fallback_name
     if wardrobe:
         meta["wardrobe"] = wardrobe
 
@@ -2281,6 +2611,7 @@ def export_rvdtm_engine(
         + color_path.stat().st_size
         + depth_path.stat().st_size
         + json_path.stat().st_size
+        + fallback_bytes_disk
         + face_bytes_disk
     )
     vram_bytes = (
@@ -2288,6 +2619,7 @@ def export_rvdtm_engine(
         + len(indices) * 2
         + (cols * tex_w) * (rows * tex_h) * 4
         + (cols * depth_w) * (rows * depth_h) * 4
+        + fallback_bytes_vram
         + face_bytes_vram
     )
     rep: dict[str, Any] = {

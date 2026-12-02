@@ -34,6 +34,9 @@ pub const BONE_COUNT: usize = 14;
 /// Maximum number of calibrated orbit views supported by the WGSL shader uniform array.
 pub const MAX_VIEWS: usize = 32;
 
+/// Canonical 14-bone parent indices (`-1` for root `pelvis`), matching `orbit_vdtm.VDTM_BONE_PARENTS`.
+pub const BONE_PARENTS: [i8; BONE_COUNT] = [-1, 0, 1, 2, 2, 4, 2, 6, 0, 8, 9, 0, 11, 12];
+
 /// Canonical 14-bone order matching `puppet_studio.orbit_vdtm.VDTM_BONES`.
 pub const DEFAULT_BONE_NAMES: [&str; BONE_COUNT] = [
     "pelvis",
@@ -197,6 +200,24 @@ impl RvdtmPose {
             weapon: None,
         }
     }
+
+    /// Align every child bone's dual-quaternion hemisphere to its parent along [`BONE_PARENTS`]
+    /// so vertices never hit a 180-degree sign discontinuity during overhead arm swings.
+    pub fn align_hierarchy(&mut self) {
+        for (bi, &par) in BONE_PARENTS.iter().enumerate() {
+            if par >= 0 {
+                let p = self.bones[par as usize].qr;
+                let c = self.bones[bi].qr;
+                let dot = p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] * c[3];
+                if dot < 0.0 {
+                    for k in 0..4 {
+                        self.bones[bi].qr[k] = -self.bones[bi].qr[k];
+                        self.bones[bi].qd[k] = -self.bones[bi].qd[k];
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Smoothly cross-fade two 14-bone poses (plus optional weapon socket) at weight `t in [0, 1]`.
@@ -213,7 +234,9 @@ pub fn blend_poses(a: &RvdtmPose, b: &RvdtmPose, t: f32) -> RvdtmPose {
         (None, Some(wb)) => Some(wb),
         (None, None) => None,
     };
-    RvdtmPose { bones, weapon }
+    let mut out = RvdtmPose { bones, weapon };
+    out.align_hierarchy();
+    out
 }
 
 /// Byte slice reference inside the `.rvdtm` binary blob.
@@ -355,6 +378,8 @@ pub struct RvdtmHeader {
     pub clips: Vec<RvdtmClipMeta>,
     pub vertices_chunk: ChunkRef,
     pub indices_chunk: ChunkRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_rgb_chunk: Option<ChunkRef>,
     pub view_color_chunks: Vec<ChunkRef>,
     pub view_depth_chunks: Vec<ChunkRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -387,6 +412,8 @@ pub struct RvdtmAsset {
     pub rest_joints: BTreeMap<String, [f32; 3]>,
     pub vertices: Vec<RvdtmVertex>,
     pub indices: Vec<u16>,
+    /// Optional per-vertex baked fallback RGBA8 (`[r, g, b, 255]`, empty when absent in legacy v1 assets).
+    pub fallback_rgba: Vec<[u8; 4]>,
     pub body_only_indices: u32,
     pub collar_end_index: u32,
     pub tex_width: u32,
@@ -425,7 +452,8 @@ impl RvdtmAsset {
     /// Exact GPU VRAM footprint when uploaded via [`crate::RvdtmGpuAsset`].
     #[must_use]
     pub const fn vram_breakdown(&self) -> VramBreakdown {
-        let vertex_bytes = self.vertices.len() * size_of::<RvdtmVertex>();
+        let vertex_bytes =
+            self.vertices.len() * (size_of::<RvdtmVertex>() + size_of::<[u8; 4]>());
         let index_bytes = self.indices.len() * size_of::<u16>();
         let layers = self.views.len();
         let color_array_bytes = layers * (self.tex_width as usize) * (self.tex_height as usize) * 4;
@@ -556,6 +584,23 @@ impl RvdtmAsset {
             indices.push(idx);
         }
 
+        // Decode optional per-vertex baked fallback RGBA8
+        let fallback_rgba = match header.fallback_rgb_chunk {
+            Some(fb_ref) => {
+                let fb_bytes = slice_chunk(blob, fb_ref, "fallback_rgb")?;
+                let expected = (header.vertex_count as usize) * 4;
+                if fb_bytes.len() != expected {
+                    return Err(RvdtmError::Invalid(format!(
+                        "fallback_rgb chunk size {} != {} * 4",
+                        fb_bytes.len(),
+                        header.vertex_count
+                    )));
+                }
+                fb_bytes.as_chunks::<4>().0.to_vec()
+            }
+            None => Vec::new(),
+        };
+
         // Decode per-view RGBA8 color PNGs
         let mut view_colors_rgba = Vec::with_capacity(header.views.len());
         for &c_ref in &header.view_color_chunks {
@@ -629,7 +674,9 @@ impl RvdtmAsset {
                 } else {
                     None
                 };
-                frames.push(RvdtmPose { bones, weapon });
+                let mut pose = RvdtmPose { bones, weapon };
+                pose.align_hierarchy();
+                frames.push(pose);
             }
             clips.push(RvdtmClip {
                 name: cm.name.clone(),
@@ -678,6 +725,7 @@ impl RvdtmAsset {
             rest_joints: header.rest_joints,
             vertices,
             indices,
+            fallback_rgba,
             body_only_indices: header.body_only_indices,
             collar_end_index: header.collar_end_index,
             tex_width: header.tex_width,
@@ -709,6 +757,21 @@ impl RvdtmAsset {
             idx_raw.extend_from_slice(&idx.to_le_bytes());
         }
         let indices_chunk = append_aligned(&mut blob, &idx_raw)?;
+        let fallback_rgb_chunk = if self.fallback_rgba.is_empty() {
+            None
+        } else {
+            if self.fallback_rgba.len() != self.vertices.len() {
+                return Err(RvdtmError::Invalid(format!(
+                    "fallback_rgba length {} != vertex count {}",
+                    self.fallback_rgba.len(),
+                    self.vertices.len()
+                )));
+            }
+            Some(append_aligned(
+                &mut blob,
+                bytemuck::cast_slice(&self.fallback_rgba),
+            )?)
+        };
 
         let mut view_color_chunks = Vec::with_capacity(self.view_colors_rgba.len());
         for rgba in &self.view_colors_rgba {
@@ -828,6 +891,7 @@ impl RvdtmAsset {
             clips: clip_metas,
             vertices_chunk,
             indices_chunk,
+            fallback_rgb_chunk,
             view_color_chunks,
             view_depth_chunks,
             face: face_meta,
@@ -948,6 +1012,7 @@ mod tests {
             rest_joints: BTreeMap::from([("neck".to_owned(), [0.0, 1.42, 0.0])]),
             vertices,
             indices: vec![0, 1, 2],
+            fallback_rgba: vec![[180, 90, 40, 255]; 3],
             body_only_indices: 0,
             collar_end_index: 3,
             tex_width: 8,
@@ -976,6 +1041,7 @@ mod tests {
         assert_eq!(dst.name, src.name);
         assert_eq!(dst.vertices, src.vertices);
         assert_eq!(dst.indices, src.indices);
+        assert_eq!(dst.fallback_rgba, src.fallback_rgba);
         assert_eq!(dst.view_colors_rgba, src.view_colors_rgba);
         assert_eq!(dst.view_depths_u16, src.view_depths_u16);
         assert!(dst.face.is_none());

@@ -10,6 +10,7 @@
   'use strict';
 
   const BONE_COUNT = 14;
+  const BONE_PARENTS = [-1, 0, 1, 2, 2, 4, 2, 6, 0, 8, 9, 0, 11, 12];
   const MAX_VIEWS = 32;
 
   const VS_SRC = `#version 300 es
@@ -20,6 +21,7 @@ layout(location = 0) in vec3 a_pos_rest;
 layout(location = 1) in vec3 a_norm_rest;
 layout(location = 2) in uvec4 a_bone_ids;
 layout(location = 3) in vec4 a_bone_weights;
+layout(location = 4) in vec4 a_fallback_rgba;
 
 uniform mat4 u_view_proj;
 uniform vec4 u_cam_dir_sharp;
@@ -30,6 +32,7 @@ out vec3 v_pos_rest;
 out vec3 v_norm_rest;
 out vec3 v_d_local;
 out float v_head_weight;
+out vec4 v_fallback_rgba;
 
 vec3 quat_rot(vec4 q, vec3 v) {
   vec3 qv = q.yzw;
@@ -47,24 +50,14 @@ void main() {
   uint b2 = min(a_bone_ids.z, 15u);
   uint b3 = min(a_bone_ids.w, 15u);
 
-  vec4 dom_qr = u_bone_qr[b0];
-  vec4 qr_sum = dom_qr * a_bone_weights.x;
-  vec4 qd_sum = u_bone_qd[b0] * a_bone_weights.x;
-
-  vec4 qr1 = u_bone_qr[b1];
-  float s1 = (dot(dom_qr, qr1) < 0.0 ? -1.0 : 1.0) * a_bone_weights.y;
-  qr_sum += qr1 * s1;
-  qd_sum += u_bone_qd[b1] * s1;
-
-  vec4 qr2 = u_bone_qr[b2];
-  float s2 = (dot(dom_qr, qr2) < 0.0 ? -1.0 : 1.0) * a_bone_weights.z;
-  qr_sum += qr2 * s2;
-  qd_sum += u_bone_qd[b2] * s2;
-
-  vec4 qr3 = u_bone_qr[b3];
-  float s3 = (dot(dom_qr, qr3) < 0.0 ? -1.0 : 1.0) * a_bone_weights.w;
-  qr_sum += qr3 * s3;
-  qd_sum += u_bone_qd[b3] * s3;
+  vec4 qr_sum = u_bone_qr[b0] * a_bone_weights.x
+              + u_bone_qr[b1] * a_bone_weights.y
+              + u_bone_qr[b2] * a_bone_weights.z
+              + u_bone_qr[b3] * a_bone_weights.w;
+  vec4 qd_sum = u_bone_qd[b0] * a_bone_weights.x
+              + u_bone_qd[b1] * a_bone_weights.y
+              + u_bone_qd[b2] * a_bone_weights.z
+              + u_bone_qd[b3] * a_bone_weights.w;
 
   float inv_len = 1.0 / max(length(qr_sum), 1e-8);
   vec4 qr = qr_sum * inv_len;
@@ -85,6 +78,7 @@ void main() {
   v_norm_rest = a_norm_rest;
   v_d_local = d_local;
   v_head_weight = hw;
+  v_fallback_rgba = a_fallback_rgba;
 }
 `;
 
@@ -96,6 +90,7 @@ in vec3 v_pos_rest;
 in vec3 v_norm_rest;
 in vec3 v_d_local;
 in float v_head_weight;
+in vec4 v_fallback_rgba;
 
 uniform vec4 u_cam_dir_sharp;
 uniform vec4 u_asset_params;       // x=num_views, y=z_min, z=z_max, w=occ_bias
@@ -158,6 +153,13 @@ void main() {
   vec3 col1 = vec3(0.0);
   vec3 col2 = vec3(0.0);
 
+  float n_sc1 = -1.0;
+  float n_sc2 = -1.0;
+  vec3 n_col1 = vec3(0.0);
+  vec3 n_col2 = vec3(0.0);
+  float best_valid = 0.0;
+  float best_n_facing = 0.0;
+
   for (int c = 0; c < 32; c++) {
     if (c >= num_views) break;
     vec3 v_dir = u_view_dir_ortho[c].xyz;
@@ -179,8 +181,9 @@ void main() {
 
     vec4 texel = textureLod(u_view_colors, vec3(uv_clamped, float(c)), 0.0);
     bool in_paint = in_bounds && (texel.a > 0.25);
+    bool is_valid = unoccluded && in_paint;
 
-    float vis_mult = (unoccluded && in_paint) ? 1.0 : (in_paint ? 1e-4 : 1e-6);
+    float vis_mult = is_valid ? 1.0 : (in_paint ? 1e-4 : 1e-6);
     float score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
 
     if (score > sc1) {
@@ -192,12 +195,40 @@ void main() {
       sc2 = score;
       col2 = texel.rgb;
     }
+
+    if (is_valid) {
+      best_valid = max(best_valid, align * smoothstep(0.0, 0.12, facing));
+      best_n_facing = max(best_n_facing, facing);
+      float n_score = pow(facing + 0.05, 4.0);
+      if (n_score > n_sc1) {
+        n_sc2 = n_sc1;
+        n_col2 = n_col1;
+        n_sc1 = n_score;
+        n_col1 = texel.rgb;
+      } else if (n_score > n_sc2) {
+        n_sc2 = n_score;
+        n_col2 = texel.rgb;
+      }
+    }
   }
 
   float w_sum = max(sc1 + max(sc2, 0.0), 1e-12);
   float w1_raw = max(sc1, 0.0) / w_sum;
   float w1 = mix(w1_raw, 1.0, smoothstep(0.72, 0.94, w1_raw));
   vec3 rgb = col1 * w1 + col2 * (1.0 - w1);
+
+  float view_trust = smoothstep(0.10, 0.35, best_valid);
+  if (view_trust < 0.999) {
+    float nw_sum = max(max(n_sc1, 0.0) + max(n_sc2, 0.0), 1e-12);
+    float nw1 = max(n_sc1, 0.0) / nw_sum;
+    vec3 normal_rgb = n_col1 * nw1 + n_col2 * (1.0 - nw1);
+    float surf_trust = smoothstep(0.02, 0.16, best_n_facing);
+    float has_fb = v_fallback_rgba.a;
+    vec3 unseen_rgb = mix(normal_rgb, v_fallback_rgba.rgb, (1.0 - surf_trust) * has_fb);
+    vec3 fallback_target = (n_sc1 < 0.0 && has_fb > 0.5) ? v_fallback_rgba.rgb : unseen_rgb;
+    float use_fallback = (n_sc1 < 0.0 && has_fb <= 0.5) ? 1.0 : view_trust;
+    rgb = mix(fallback_target, rgb, use_fallback);
+  }
 
   float face_strength = (debug_mode == 1) ? 0.0 : (u_face_grid_split.w * u_face_eye_cells.w);
   float blend_w = 0.0;
@@ -356,6 +387,9 @@ void main() {
     const vertexBytes = slice(header.vertices_chunk);
     const indexBytes = slice(header.indices_chunk);
     const indices = new Uint16Array(indexBytes.buffer.slice(indexBytes.byteOffset, indexBytes.byteOffset + indexBytes.byteLength));
+    const fallbackBytes = (header.fallback_rgb_chunk && header.fallback_rgb_chunk.length === header.vertex_count * 4)
+      ? new Uint8Array(slice(header.fallback_rgb_chunk))
+      : new Uint8Array(header.vertex_count * 4);
 
     const colorRgbas = await Promise.all(
       header.view_color_chunks.map((c) => decodePngRgba(slice(c), header.tex_width, header.tex_height))
@@ -397,6 +431,7 @@ void main() {
 
     const vramBytes =
       vertexBytes.byteLength +
+      fallbackBytes.byteLength +
       indexBytes.byteLength +
       header.views.length * header.tex_width * header.tex_height * 4 +
       header.views.length * header.depth_width * header.depth_height * 2 +
@@ -408,6 +443,7 @@ void main() {
       diskBytes: arrayBuffer.byteLength,
       vramBytes,
       vertexBytes: new Uint8Array(vertexBytes),
+      fallbackBytes,
       indices,
       colorRgbas,
       depthRg8s,
@@ -463,6 +499,20 @@ void main() {
       const bi = b * 4;
       out.qr[bi] = r0 * inv; out.qr[bi + 1] = r1 * inv; out.qr[bi + 2] = r2 * inv; out.qr[bi + 3] = r3 * inv;
       out.qd[bi] = d0 * inv; out.qd[bi + 1] = d1 * inv; out.qd[bi + 2] = d2 * inv; out.qd[bi + 3] = d3 * inv;
+    }
+    for (let b = 0; b < BONE_COUNT; b++) {
+      const par = BONE_PARENTS[b];
+      if (par >= 0) {
+        const po = par * 4, bo = b * 4;
+        const dp = out.qr[po] * out.qr[bo] + out.qr[po + 1] * out.qr[bo + 1]
+                 + out.qr[po + 2] * out.qr[bo + 2] + out.qr[po + 3] * out.qr[bo + 3];
+        if (dp < 0) {
+          for (let k = 0; k < 4; k++) {
+            out.qr[bo + k] = -out.qr[bo + k];
+            out.qd[bo + k] = -out.qd[bo + k];
+          }
+        }
+      }
     }
     return out;
   }
@@ -749,6 +799,7 @@ void main() {
       const gl = this.gl;
       gl.deleteVertexArray(gpu.vao);
       gl.deleteBuffer(gpu.vbo);
+      gl.deleteBuffer(gpu.fbVbo);
       gl.deleteBuffer(gpu.ibo);
       gl.deleteTexture(gpu.colorTex);
       gl.deleteTexture(gpu.depthTex);
@@ -773,6 +824,12 @@ void main() {
       gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 32, 24);
       gl.enableVertexAttribArray(3);
       gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 28);
+
+      const fbVbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, fbVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, parsed.fallbackBytes, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 4, 0);
 
       const ibo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
@@ -849,6 +906,7 @@ void main() {
         parsed,
         vao,
         vbo,
+        fbVbo,
         ibo,
         colorTex,
         depthTex,

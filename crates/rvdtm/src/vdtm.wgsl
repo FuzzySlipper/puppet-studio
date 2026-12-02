@@ -59,6 +59,7 @@ struct VertexIn {
     @location(1) norm_rest: vec3<f32>,
     @location(2) bone_ids: vec4<u32>,
     @location(3) bone_weights: vec4<f32>,
+    @location(4) fallback_rgba: vec4<f32>,
 }
 
 struct VertexOut {
@@ -67,6 +68,7 @@ struct VertexOut {
     @location(1) norm_rest: vec3<f32>,
     @location(2) d_local: vec3<f32>,
     @location(3) head_weight: f32,
+    @location(4) fallback_rgba: vec4<f32>,
 }
 
 fn quat_rot(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -86,24 +88,15 @@ fn vs_main(v: VertexIn) -> VertexOut {
     let b2 = min(v.bone_ids.z, 15u);
     let b3 = min(v.bone_ids.w, 15u);
 
-    let dom_qr = frame.bone_qr[b0];
-    var qr_sum = dom_qr * v.bone_weights.x;
-    var qd_sum = frame.bone_qd[b0] * v.bone_weights.x;
-
-    let qr1 = frame.bone_qr[b1];
-    let s1 = select(1.0, -1.0, dot(dom_qr, qr1) < 0.0) * v.bone_weights.y;
-    qr_sum += qr1 * s1;
-    qd_sum += frame.bone_qd[b1] * s1;
-
-    let qr2 = frame.bone_qr[b2];
-    let s2 = select(1.0, -1.0, dot(dom_qr, qr2) < 0.0) * v.bone_weights.z;
-    qr_sum += qr2 * s2;
-    qd_sum += frame.bone_qd[b2] * s2;
-
-    let qr3 = frame.bone_qr[b3];
-    let s3 = select(1.0, -1.0, dot(dom_qr, qr3) < 0.0) * v.bone_weights.w;
-    qr_sum += qr3 * s3;
-    qd_sum += frame.bone_qd[b3] * s3;
+    // Bones are pre-aligned along the skeleton hierarchy, so direct weighted DLB is C-infinity smooth everywhere.
+    let qr_sum = frame.bone_qr[b0] * v.bone_weights.x
+        + frame.bone_qr[b1] * v.bone_weights.y
+        + frame.bone_qr[b2] * v.bone_weights.z
+        + frame.bone_qr[b3] * v.bone_weights.w;
+    let qd_sum = frame.bone_qd[b0] * v.bone_weights.x
+        + frame.bone_qd[b1] * v.bone_weights.y
+        + frame.bone_qd[b2] * v.bone_weights.z
+        + frame.bone_qd[b3] * v.bone_weights.w;
 
     let inv_len = 1.0 / max(length(qr_sum), 1e-8);
     let qr = qr_sum * inv_len;
@@ -127,6 +120,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.norm_rest = v.norm_rest;
     out.d_local = d_local;
     out.head_weight = hw;
+    out.fallback_rgba = v.fallback_rgba;
     return out;
 }
 
@@ -160,6 +154,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var col1 = vec3<f32>(0.0);
     var col2 = vec3<f32>(0.0);
 
+    var n_sc1 = -1.0;
+    var n_sc2 = -1.0;
+    var n_col1 = vec3<f32>(0.0);
+    var n_col2 = vec3<f32>(0.0);
+    var best_valid = 0.0;
+    var best_n_facing = 0.0;
+
     for (var c = 0u; c < num_views; c = c + 1u) {
         let vc = asset.views[c];
         let v_dir = vc.v_to_cam_ortho.xyz;
@@ -181,8 +182,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
         let texel = textureSampleLevel(view_colors, color_sampler, uv_clamped, i32(c), 0.0);
         let in_paint = in_bounds && (texel.a > 0.25);
+        let is_valid = unoccluded && in_paint;
 
-        let vis_mult = select(select(1e-6, 1e-4, in_paint), 1.0, unoccluded && in_paint);
+        let vis_mult = select(select(1e-6, 1e-4, in_paint), 1.0, is_valid);
         let score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
 
         if score > sc1 {
@@ -194,12 +196,42 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             sc2 = score;
             col2 = texel.rgb;
         }
+
+        if is_valid {
+            best_valid = max(best_valid, align * smoothstep(0.0, 0.12, facing));
+            best_n_facing = max(best_n_facing, facing);
+            let n_score = pow(facing + 0.05, 4.0);
+            if n_score > n_sc1 {
+                n_sc2 = n_sc1;
+                n_col2 = n_col1;
+                n_sc1 = n_score;
+                n_col1 = texel.rgb;
+            } else if n_score > n_sc2 {
+                n_sc2 = n_score;
+                n_col2 = texel.rgb;
+            }
+        }
     }
 
     let w_sum = max(sc1 + max(sc2, 0.0), 1e-12);
     let w1_raw = max(sc1, 0.0) / w_sum;
     let w1 = mix(w1_raw, 1.0, smoothstep(0.72, 0.94, w1_raw));
     var rgb = col1 * w1 + col2 * (1.0 - w1);
+
+    // Two-stage soft fallback (#11335): foreshortened limbs glide into top-2 unoccluded normal-aligned
+    // views; truly unseen surfaces (armpits/flanks) glide into baked per-vertex fallback RGB.
+    let view_trust = smoothstep(0.10, 0.35, best_valid);
+    if view_trust < 0.999 {
+        let nw_sum = max(max(n_sc1, 0.0) + max(n_sc2, 0.0), 1e-12);
+        let nw1 = max(n_sc1, 0.0) / nw_sum;
+        let normal_rgb = n_col1 * nw1 + n_col2 * (1.0 - nw1);
+        let surf_trust = smoothstep(0.02, 0.16, best_n_facing);
+        let has_fb = in.fallback_rgba.a;
+        let unseen_rgb = mix(normal_rgb, in.fallback_rgba.rgb, (1.0 - surf_trust) * has_fb);
+        let fallback_target = select(unseen_rgb, in.fallback_rgba.rgb, n_sc1 < 0.0 && has_fb > 0.5);
+        let use_fallback = select(view_trust, 1.0, n_sc1 < 0.0 && has_fb <= 0.5);
+        rgb = mix(fallback_target, rgb, use_fallback);
+    }
 
     // Optional high-resolution straight-on animated face fusion on the head bone.
     let face_strength = asset.face_grid_split.w * frame.face_eye_cells.w;

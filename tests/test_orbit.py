@@ -527,6 +527,73 @@ class TestOrbitGuideAndBank(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_vdtm_fallback_colors_and_multiview_conditioning(self) -> None:
+        """#11335 fallback diffusion + volume baking and #11336 uniform pitch-corrected conditioning."""
+        from PIL import Image
+        from puppet_studio import orbit_vdtm
+
+        # 1) #11336: Uniform crop & 1/cos(pitch) un-foreshortening preserves identical height across views
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Front is wide (400x600), left is narrow (180x600) at identical vertical span [200..800]
+            front_im = Image.new("RGBA", (1000, 1000), (0, 0, 0, 0))
+            left_im = Image.new("RGBA", (1000, 1000), (0, 0, 0, 0))
+            f_arr = np.zeros((1000, 1000, 4), dtype=np.uint8)
+            f_arr[200:800, 300:700] = [180, 90, 60, 255]
+            l_arr = np.zeros((1000, 1000, 4), dtype=np.uint8)
+            l_arr[200:800, 410:590] = [180, 90, 60, 255]
+            fp, lp = root / "front.png", root / "left.png"
+            Image.fromarray(f_arr, "RGBA").save(fp)
+            Image.fromarray(l_arr, "RGBA").save(lp)
+
+            out_paths, info = orbit_vdtm.prepare_multiview_conditioning(
+                {"front": fp, "left": lp}, root / "out", pitch_deg=25.0, pitch_correct=True, out_size=518,
+            )
+            self.assertAlmostEqual(info["scale_y"], 1.0 / math.cos(math.radians(25.0)), places=3)
+            # Foreground non-white pixel heights & widths must preserve true relative aspect (identical height!)
+            def fg_wh(p: Path) -> tuple[int, int]:
+                a = np.asarray(Image.open(p).convert("RGB"))
+                m = np.any(a < 245, axis=-1)
+                ys, xs = np.nonzero(m)
+                return int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)
+            fw, fh = fg_wh(out_paths["front"])
+            lw, lh = fg_wh(out_paths["left"])
+            self.assertEqual(fh, lh)
+            self.assertGreater(fw, int(lw * 1.9))  # 400 vs 180 preserved, NOT rescaled to match!
+
+            # 2) #11335: Bone-aware harmonic fallback diffuses seen torso paint into occluded vertex
+            V = np.array([
+                [0.0, 1.0, 0.2],   # v0: clearly seen front torso (red)
+                [0.1, 1.0, 0.2],   # v1: clearly seen front torso (red)
+                [0.05, 1.0, -0.2], # v2: occluded back/flank on same bone (never seen by front-only view!)
+            ], dtype=np.float64)
+            N = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+            F = np.array([[0, 1, 2]], dtype=np.int32)
+            bids = np.zeros((3, 4), dtype=np.int32)
+            view_dirs = np.array([[0.0, 0.0, 1.0]], dtype=np.float64)
+            view_locs = np.array([[0.0, 1.0, 3.0]], dtype=np.float64)
+            view_tgts = np.array([[0.0, 1.0, 0.0]], dtype=np.float64)
+            view_rights = np.array([[1.0, 0.0, 0.0]], dtype=np.float64)
+            view_ups = np.array([[0.0, 1.0, 0.0]], dtype=np.float64)
+            view_orthos = np.array([2.0], dtype=np.float64)
+            rgb_stack = np.full((1, 32, 32, 3), [210.0, 50.0, 40.0], dtype=np.float32)
+            alpha_stack = np.ones((1, 32, 32), dtype=np.float32)
+            z_stack = np.full((1, 16, 16), 0.2, dtype=np.float32)  # front at z=0.2 occludes v2 at z=-0.2
+
+            fb = orbit_vdtm.compute_vertex_fallback_colors(
+                V, N, F, bids, view_dirs, view_locs, view_tgts, view_rights, view_ups, view_orthos,
+                rgb_stack, alpha_stack, z_stack,
+            )
+            self.assertEqual(fb.shape, (3, 3))
+            # Occluded vertex v2 should inherit local red paint (~210, 50, 40) smoothly!
+            self.assertGreater(float(fb[2, 0]), 195.0)
+            self.assertLess(float(fb[2, 2]), 55.0)
+
+            vol_im = orbit_vdtm._bake_fallback_volume_rgba(V, fb, V.min(0), V.max(0), grid_n=32)
+            self.assertEqual(vol_im.size, (256, 128))
+            vol_px = np.asarray(vol_im)
+            self.assertGreater(float(vol_px[..., 0].mean()), 195.0)
+
 
 if __name__ == "__main__":
     unittest.main()

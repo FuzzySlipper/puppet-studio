@@ -171,7 +171,8 @@ def main(argv: list[str] | None = None) -> int:
     o_guide.add_argument("--source", type=Path, default=None, help="Front painting PNG (defaults to source.png or picked draft)")
     o_guide.add_argument("--back", type=Path, default=None, help="Optional back painting PNG")
     o_guide.add_argument("--subject", default=None, help="Subject description for the default orbit prompt")
-    o_guide.add_argument("--pitch", type=float, default=25.0, help="Camera elevation in degrees (default 25 overhead; 35 tactical; 0 eye-level)")
+    o_guide.add_argument("--pitch", type=float, default=None, help="Camera elevation in degrees (default 25 overhead; 14 dialogue/portrait; 35 tactical; 0 eye-level)")
+    o_guide.add_argument("--preset", choices=["overhead", "dialogue", "tactical", "eye"], default=None, help="Named pitch preset (overhead=25, dialogue=14, tactical=35, eye=0); overridden by --pitch")
     o_guide.add_argument("--path", choices=["level", "rise2"], default="level")
     o_guide.add_argument("--lighting", choices=["even", "top-soft", "keyfill", "flat"], default="even")
     o_guide.add_argument("--hands", choices=["fists", "open"], default=None)
@@ -252,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     o_vp.add_argument("--steps", type=int, default=20)
     o_vp.add_argument("--resolution", type=int, default=304)
     o_vp.add_argument("--tris", type=int, default=20000, help="Target triangle count after Blender voxel remesh (0 keeps raw mesh)")
+    o_vp.add_argument("--voxel-div", type=float, default=160.0, help="Voxel remesh divisor h/voxel_div (default 160 ≈ 1.1 cm; higher preserves finer clearances)")
+    o_vp.add_argument("--no-pitch-correct", action="store_true", help="Disable 1/cos(pitch) vertical un-foreshortening on conditioning cutouts")
     o_vp.add_argument("--two-view", action="store_true", help="Use front+back only instead of all 4 cardinal orbit cutouts")
 
     o_vb = osub.add_parser("vdtm-bake", help="Bake seamless 14-bone DQS Bone-Local VDTM sprite sheets (with optional modular head/outfit swaps)")
@@ -564,13 +567,15 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             if args.orbit_cmd == "guide":
+                preset_pitches = {"overhead": 25.0, "dialogue": 14.0, "tactical": 35.0, "eye": 0.0}
+                use_pitch = args.pitch if args.pitch is not None else preset_pitches.get(args.preset or "overhead", 25.0)
                 rep = orbit.make_guide(
                     args.char_dir,
                     template_id=args.template,
                     front=args.source,
                     back=args.back,
                     subject=args.subject,
-                    pitch_deg=args.pitch,
+                    pitch_deg=use_pitch,
                     path=args.path,
                     lighting=args.lighting,
                     hands=args.hands,
@@ -711,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
                     steps=args.steps,
                     resolution=args.resolution,
                     target_tris=args.tris,
+                    voxel_div=args.voxel_div,
+                    pitch_correct=not args.no_pitch_correct,
                     four_view=not args.two_view,
                 )
             elif args.orbit_cmd == "vdtm-export":
