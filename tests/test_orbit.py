@@ -350,6 +350,24 @@ class TestOrbitGuideAndBank(unittest.TestCase):
                 gpu_sheet = np.asarray(Image.open(gpu_rep["sheet"]).convert("RGBA"))
                 self.assertGreater(int((gpu_sheet[..., 3] > 200).sum()), 200)
 
+            # Export Engine-native live GPU VDTM bundle (.vdtm.glb + color/depth atlases + .vdtm.json) (#11313)
+            from puppet_studio import orbit_mocap
+
+            eng_dir = char_dir / "engine_vdtm"
+            eng_rep = orbit_vdtm.export_rvdtm_engine(rv_path, eng_dir, name="vdtm_hero")
+            self.assertEqual(eng_rep["status"], "ok")
+            self.assertTrue(Path(eng_rep["descriptor"]).exists())
+            self.assertTrue(Path(eng_rep["mesh"]).exists())
+            self.assertTrue(Path(eng_rep["color"]).exists())
+            self.assertTrue(Path(eng_rep["depth"]).exists())
+            eng_meta = json.loads(Path(eng_rep["descriptor"]).read_text())
+            self.assertEqual(eng_meta["format"], "rvdtm-engine-v1")
+            self.assertEqual(eng_meta["clips"], ["idle", "walk"])
+            glb_doc, _ = orbit_mocap._load_gltf(Path(eng_rep["mesh"]))
+            self.assertEqual(len(glb_doc["skins"][0]["joints"]), 14)
+            self.assertEqual([a["name"] for a in glb_doc["animations"]], ["idle", "walk"])
+            self.assertGreaterEqual(len(glb_doc["meshes"][0]["primitives"]), 1)
+
     def test_optical_flow_25d_interp_warp_bank_bake_and_deform_clm_without_gpu(self) -> None:
         """Offline test for 2.5D optical-flow mesh warping (#11307): synthetic orbit -> dense flow ->
         fold-free 6x6 warp grids -> offline interpolated sheet bake + live Deform Catchlight .clm."""

@@ -1744,3 +1744,505 @@ def bake_rvdtm_gpu(
         cmd.extend(["--per-facing-root", str(per_facing_root)])
     stdout, _ = _run_core(cmd)
     return json.loads(stdout)
+
+
+# --- Step 5: Engine-Native VDTM Bundle Exporter (.rvdtm -> .vdtm.glb + atlases + .vdtm.json) -
+
+VDTM_BONE_PARENTS: tuple[int, ...] = (
+    -1,  # 0: pelvis (root)
+    0,   # 1: spine1
+    1,   # 2: spine2
+    2,   # 3: head
+    2,   # 4: upperarm_r
+    4,   # 5: forearm_r
+    2,   # 6: upperarm_l
+    6,   # 7: forearm_l
+    0,   # 8: thigh_r
+    8,   # 9: shin_r
+    9,   # 10: foot_r
+    0,   # 11: thigh_l
+    11,  # 12: shin_l
+    12,  # 13: foot_l
+)
+
+
+def _oct_encode_normals(normals: np.ndarray) -> np.ndarray:
+    """Encode unit 3D normals `(N, 3)` into octahedral `[0, 1]^2` UV coordinates `(N, 2)` float32."""
+    n = normals.astype(np.float64, copy=False)
+    denom = np.maximum(np.abs(n[:, 0]) + np.abs(n[:, 1]) + np.abs(n[:, 2]), 1e-8)
+    p = n[:, :2] / denom[:, None]
+    neg = n[:, 2] < 0.0
+    sx = np.where(p[:, 0] >= 0.0, 1.0, -1.0)
+    sy = np.where(p[:, 1] >= 0.0, 1.0, -1.0)
+    px = np.where(neg, (1.0 - np.abs(p[:, 1])) * sx, p[:, 0])
+    py = np.where(neg, (1.0 - np.abs(p[:, 0])) * sy, p[:, 1])
+    return np.stack([px * 0.5 + 0.5, py * 0.5 + 0.5], axis=-1).astype(np.float32)
+
+
+def _rvdtm_rest_pivots(rest_joints: dict[str, list[float] | np.ndarray]) -> np.ndarray:
+    """Return canonical 14-bone rest pivot positions `(14, 3)` matching `_bone_transforms_from_pose`."""
+    rj = {k: np.asarray(v, dtype=np.float64) for k, v in rest_joints.items()}
+    pelvis0 = 0.5 * (rj["r_hip"] + rj["l_hip"])
+    s1_0 = pelvis0 + 0.34 * (rj["neck"] - pelvis0)
+    s2_0 = pelvis0 + 0.68 * (rj["neck"] - pelvis0)
+    pivots = {
+        "pelvis": pelvis0,
+        "spine1": s1_0,
+        "spine2": s2_0,
+        "head": rj["neck"],
+        "upperarm_r": rj["r_shoulder"],
+        "forearm_r": rj["r_elbow"],
+        "upperarm_l": rj["l_shoulder"],
+        "forearm_l": rj["l_elbow"],
+        "thigh_r": rj["r_hip"],
+        "shin_r": rj["r_knee"],
+        "foot_r": rj["r_ankle"],
+        "thigh_l": rj["l_hip"],
+        "shin_l": rj["l_knee"],
+        "foot_l": rj["l_ankle"],
+    }
+    return np.stack([pivots[b] for b in VDTM_BONES], axis=0)
+
+
+def _load_rvdtm_binary(rvdtm_path: Path) -> tuple[dict[str, Any], bytes]:
+    """Read header JSON and binary blob from a `.rvdtm` v1 file."""
+    raw = rvdtm_path.read_bytes()
+    if len(raw) < 16 or raw[:8] != RVDTM_MAGIC:
+        raise ValueError(f"{rvdtm_path}: invalid .rvdtm v1 magic")
+    hlen, blen = struct.unpack_from("<II", raw, 8)
+    if 16 + hlen + blen > len(raw):
+        raise ValueError(f"{rvdtm_path}: truncated .rvdtm payload")
+    hdr = json.loads(raw[16 : 16 + hlen].decode("utf-8"))
+    blob = raw[16 + hlen : 16 + hlen + blen]
+    return hdr, blob
+
+
+def _build_vdtm_glb(
+    V_rest: np.ndarray,
+    N_rest: np.ndarray,
+    bone_ids: np.ndarray,
+    bone_weights: np.ndarray,
+    indices_body: np.ndarray,
+    indices_head: np.ndarray,
+    rest_pivots: np.ndarray,
+    bbox_min: np.ndarray,
+    bbox_span: float,
+    clips_data: list[tuple[str, float, bool, np.ndarray, np.ndarray]],
+) -> bytes:
+    """Assemble a spec-compliant glTF 2.0 `.glb` for Engine GPU skinning + Bone-Local VDTM shading.
+
+    Encodes:
+    - `POSITION`: `V_rest` (metres, Y-up, +Z front)
+    - `NORMAL`: unit `N_rest`
+    - `TEXCOORD_0`: octahedral-encoded `N_rest` in `[0, 1]^2`
+    - `COLOR_0`: normalized `(V_rest - bbox_min) / bbox_span` (`VEC4` float32, linear)
+    - `JOINTS_0`: `VEC4` uint8 canonical 14-bone indices
+    - `WEIGHTS_0`: `VEC4` float32 normalized weights summing to 1.0
+    - 2 named material slots: slot `0` = `body`, slot `1` = `head`
+    - Hierarchical 14-bone skeleton (`pelvis` root) with `inverseBindMatrices` and all clip TRS tracks
+    """
+    n_v = len(V_rest)
+    n_b = len(VDTM_BONES)
+
+    buf = bytearray()
+    buffer_views: list[dict[str, Any]] = []
+    accessors: list[dict[str, Any]] = []
+
+    def add_view(data: bytes, target: int | None = None) -> int:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        off = len(buf)
+        buf.extend(data)
+        bv: dict[str, Any] = {"buffer": 0, "byteOffset": off, "byteLength": len(data)}
+        if target is not None:
+            bv["target"] = target
+        idx = len(buffer_views)
+        buffer_views.append(bv)
+        return idx
+
+    def add_accessor(
+        arr: np.ndarray,
+        comp_type: int,
+        acc_type: str,
+        *,
+        target: int | None = None,
+        with_minmax: bool = False,
+    ) -> int:
+        bv_idx = add_view(np.ascontiguousarray(arr).tobytes(), target=target)
+        acc: dict[str, Any] = {
+            "bufferView": bv_idx,
+            "componentType": comp_type,
+            "count": int(arr.shape[0]),
+            "type": acc_type,
+        }
+        if with_minmax:
+            if arr.ndim == 1:
+                acc["min"] = [float(np.min(arr))]
+                acc["max"] = [float(np.max(arr))]
+            else:
+                acc["min"] = [float(x) for x in np.min(arr, axis=0)]
+                acc["max"] = [float(x) for x in np.max(arr, axis=0)]
+        idx = len(accessors)
+        accessors.append(acc)
+        return idx
+
+    pos_f32 = V_rest.astype("<f4")
+    norm_len = np.maximum(np.linalg.norm(N_rest, axis=1, keepdims=True), 1e-8)
+    norm_unit = (N_rest / norm_len).astype("<f4")
+    oct_uv = _oct_encode_normals(norm_unit).astype("<f4")
+    col0 = np.ones((n_v, 4), dtype="<f4")
+    col0[:, :3] = np.clip((V_rest - bbox_min[None, :]) / max(bbox_span, 1e-6), 0.0, 1.0).astype("<f4")
+    j_u8 = np.clip(bone_ids, 0, n_b - 1).astype(np.uint8)
+    w_f32 = bone_weights.astype("<f4")
+    w_sum = np.sum(w_f32, axis=1, keepdims=True)
+    w_f32 = np.where(w_sum > 1e-6, w_f32 / np.maximum(w_sum, 1e-6), np.array([[1.0, 0.0, 0.0, 0.0]], dtype="<f4"))
+
+    acc_pos = add_accessor(pos_f32, 5126, "VEC3", target=34962, with_minmax=True)
+    acc_norm = add_accessor(norm_unit, 5126, "VEC3", target=34962)
+    acc_uv = add_accessor(oct_uv, 5126, "VEC2", target=34962)
+    acc_col = add_accessor(col0, 5126, "VEC4", target=34962)
+    acc_j = add_accessor(j_u8, 5121, "VEC4", target=34962)
+    acc_w = add_accessor(w_f32, 5126, "VEC4", target=34962)
+
+    attrs = {
+        "POSITION": acc_pos,
+        "NORMAL": acc_norm,
+        "TEXCOORD_0": acc_uv,
+        "COLOR_0": acc_col,
+        "JOINTS_0": acc_j,
+        "WEIGHTS_0": acc_w,
+    }
+
+    materials = [
+        {
+            "name": "body",
+            "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0},
+        },
+        {
+            "name": "head",
+            "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0},
+        },
+    ]
+
+    primitives: list[dict[str, Any]] = []
+    if len(indices_body) > 0:
+        acc_ib = add_accessor(indices_body.astype("<u2"), 5123, "SCALAR", target=34963)
+        primitives.append({"attributes": attrs, "indices": acc_ib, "material": 0})
+    if len(indices_head) > 0:
+        acc_ih = add_accessor(indices_head.astype("<u2"), 5123, "SCALAR", target=34963)
+        primitives.append({"attributes": attrs, "indices": acc_ih, "material": 1})
+    if not primitives:
+        raise ValueError("VDTM mesh has zero triangles")
+
+    # Nodes: 0 = skinned mesh, 1..14 = hierarchical 14-bone skeleton (pelvis root = node 1)
+    children_of: dict[int, list[int]] = {i: [] for i in range(n_b)}
+    for bi, par in enumerate(VDTM_BONE_PARENTS):
+        if par >= 0:
+            children_of[par].append(1 + bi)
+
+    nodes: list[dict[str, Any]] = [
+        {"name": "vdtm_mesh", "mesh": 0, "skin": 0},
+    ]
+    for bi, bname in enumerate(VDTM_BONES):
+        par = VDTM_BONE_PARENTS[bi]
+        t_rest = rest_pivots[bi] if par < 0 else (rest_pivots[bi] - rest_pivots[par])
+        node: dict[str, Any] = {
+            "name": bname,
+            "translation": [float(t_rest[0]), float(t_rest[1]), float(t_rest[2])],
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+        }
+        if children_of[bi]:
+            node["children"] = children_of[bi]
+        nodes.append(node)
+
+    # Inverse bind matrices: column-major Translate(-P_i) per bone
+    ibms = np.zeros((n_b, 16), dtype="<f4")
+    for bi in range(n_b):
+        p = rest_pivots[bi]
+        ibms[bi] = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            -float(p[0]), -float(p[1]), -float(p[2]), 1.0,
+        ]
+    acc_ibm = add_accessor(ibms, 5126, "MAT4")
+
+    # Animations: convert per-frame world bone (R_b, t_b) into hierarchical local (t_loc, q_loc)
+    animations: list[dict[str, Any]] = []
+    for cname, fps, looping, R_frames, t_frames in clips_data:
+        nf = R_frames.shape[0]
+        if nf == 0:
+            continue
+        # Live pivot world positions: P_live[f, i] = R_b[f, i] @ P_rest[i] + t_b[f, i]
+        P_live = np.einsum("fbij,bj->fbi", R_frames, rest_pivots) + t_frames
+        frame_indices = list(range(nf))
+        if looping and nf >= 2:
+            frame_indices.append(0)
+        n_keys = len(frame_indices)
+        times = (np.arange(n_keys, dtype="<f4") / float(max(fps, 1e-3))).astype("<f4")
+        acc_time = add_accessor(times, 5126, "SCALAR", with_minmax=True)
+
+        samplers: list[dict[str, Any]] = []
+        channels: list[dict[str, Any]] = []
+        for bi in range(n_b):
+            par = VDTM_BONE_PARENTS[bi]
+            t_keys = np.empty((n_keys, 3), dtype="<f4")
+            q_keys = np.empty((n_keys, 4), dtype="<f4")
+            prev_q: np.ndarray | None = None
+            for ki, fi in enumerate(frame_indices):
+                if par < 0:
+                    R_loc = R_frames[fi, bi]
+                    t_loc = P_live[fi, bi]
+                else:
+                    R_par = R_frames[fi, par]
+                    R_loc = R_par.T @ R_frames[fi, bi]
+                    t_loc = R_par.T @ (P_live[fi, bi] - P_live[fi, par])
+                q_wxyz = _mat_to_quat(R_loc)
+                # glTF quaternion order is [x, y, z, w]
+                q_xyzw = np.array([q_wxyz[1], q_wxyz[2], q_wxyz[3], q_wxyz[0]], dtype=np.float64)
+                if prev_q is not None and float(np.dot(prev_q, q_xyzw)) < 0.0:
+                    q_xyzw = -q_xyzw
+                prev_q = q_xyzw
+                t_keys[ki] = t_loc.astype("<f4")
+                q_keys[ki] = q_xyzw.astype("<f4")
+
+            acc_t = add_accessor(t_keys, 5126, "VEC3")
+            acc_q = add_accessor(q_keys, 5126, "VEC4")
+            s_t = len(samplers)
+            samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_t})
+            channels.append({"sampler": s_t, "target": {"node": 1 + bi, "path": "translation"}})
+            s_q = len(samplers)
+            samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_q})
+            channels.append({"sampler": s_q, "target": {"node": 1 + bi, "path": "rotation"}})
+
+        animations.append({"name": cname, "channels": channels, "samplers": samplers})
+
+    while len(buf) % 4 != 0:
+        buf.append(0)
+
+    gltf: dict[str, Any] = {
+        "asset": {"version": "2.0", "generator": "puppet-studio rvdtm-engine-v1"},
+        "scene": 0,
+        "scenes": [{"name": "vdtm_scene", "nodes": [0, 1]}],
+        "nodes": nodes,
+        "materials": materials,
+        "meshes": [{"name": "vdtm_mesh", "primitives": primitives}],
+        "skins": [
+            {
+                "name": "vdtm_rig",
+                "skeleton": 1,
+                "joints": [1 + i for i in range(n_b)],
+                "inverseBindMatrices": acc_ibm,
+            }
+        ],
+        "animations": animations,
+        "buffers": [{"byteLength": len(buf)}],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    }
+
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    while len(json_bytes) % 4 != 0:
+        json_bytes += b" "
+
+    total_len = 12 + 8 + len(json_bytes) + 8 + len(buf)
+    header = struct.pack("<III", 0x46546C67, 2, total_len)
+    chunk0 = struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes
+    chunk1 = struct.pack("<II", len(buf), 0x004E4942) + bytes(buf)
+    return header + chunk0 + chunk1
+
+
+def export_rvdtm_engine(
+    source: Path,
+    out_dir: Path,
+    *,
+    name: str | None = None,
+    sharpness: float = 10.0,
+    wardrobe: dict[str, dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Convert a `.rvdtm` binary (or character folder containing `build/vdtm.rvdtm`) into
+    Engine-native live GPU Bone-Local VDTM assets for `Rusty.Engine` / `RustyTales.Game`:
+
+    - `<name>.vdtm.glb`       (GPU-skinned 14-bone glTF 2.0 mesh with `body`+`head` slots & clips)
+    - `<name>.vdtm_color.png` (`6x4` tiled RGBA8 atlas of tight-cropped calibrated orbit cutouts)
+    - `<name>.vdtm_depth.png` (`6x4` tiled RGB8 atlas encoding 16-bit rest-pose depth in R:hi, G:lo)
+    - `<name>.vdtm.json`      (calibrated shader uniforms, bounds, slots, clips, optional wardrobe map)
+    """
+    t0 = time.monotonic()
+    rvdtm_path = source / "build" / "vdtm.rvdtm" if source.is_dir() else source
+    if not rvdtm_path.exists():
+        raise FileNotFoundError(f"VDTM binary not found at {rvdtm_path}; run `vdtm-export` first.")
+
+    hdr, blob = _load_rvdtm_binary(rvdtm_path)
+    asset_name = name or (source.name if source.is_dir() else rvdtm_path.stem)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Decode vertices (32 bytes/vert) & sorted u16 triangle slices
+    vc = hdr["vertices_chunk"]
+    vtx_dtype = np.dtype([
+        ("pos", "<f4", (3,)),
+        ("norm", "<f4", (3,)),
+        ("bids", "u1", (4,)),
+        ("bw", "u1", (4,)),
+    ])
+    vtx = np.frombuffer(blob, dtype=vtx_dtype, count=int(hdr["vertex_count"]), offset=int(vc["offset"]))
+    V_rest = vtx["pos"].astype(np.float64)
+    N_rest = vtx["norm"].astype(np.float64)
+    bone_ids = vtx["bids"].astype(np.uint8)
+    bone_weights = vtx["bw"].astype(np.float64) / 255.0
+
+    ic = hdr["indices_chunk"]
+    indices = np.frombuffer(blob, dtype="<u2", count=int(hdr["index_count"]), offset=int(ic["offset"]))
+    collar_end = int(hdr["collar_end_index"])
+    indices_body = indices[:collar_end]
+    indices_head = indices[collar_end:]
+
+    bbox_min = V_rest.min(axis=0)
+    bbox_max = V_rest.max(axis=0)
+    bbox_span = float(max(np.max(bbox_max - bbox_min), 1e-4))
+    floor_y = float(bbox_min[1])
+    height_m = float(max(bbox_max[1] - bbox_min[1], 1e-4))
+
+    rest_pivots = _rvdtm_rest_pivots(hdr["rest_joints"])
+    n_b = len(VDTM_BONES)
+
+    # Decode clips: each frame stores 14*8 dual-quat floats + optional 13 socket floats
+    clips_data: list[tuple[str, float, bool, np.ndarray, np.ndarray]] = []
+    clip_names: list[str] = []
+    for cmeta in hdr.get("clips", []):
+        cname = str(cmeta["name"])
+        fps = float(cmeta["fps"])
+        looping = bool(cmeta.get("looping", True))
+        nf = int(cmeta["frame_count"])
+        has_weapon = bool(cmeta.get("has_weapon", False))
+        stride_f = n_b * 8 + (13 if has_weapon else 0)
+        cc = cmeta["chunk"]
+        raw_f = np.frombuffer(blob, dtype="<f4", count=nf * stride_f, offset=int(cc["offset"])).reshape((nf, stride_f))
+        dq = raw_f[:, : n_b * 8].reshape((nf, n_b, 8)).astype(np.float64)
+        qr = dq[:, :, 0:4]
+        qd = dq[:, :, 4:8]
+        # Convert unit dual quaternions -> exact rigid (R_b, t_b)
+        R_frames = _quats_to_mats(qr.reshape((-1, 4))).reshape((nf, n_b, 3, 3))
+        w = qr[:, :, 0:1]
+        qv = qr[:, :, 1:4]
+        dw = qd[:, :, 0:1]
+        dv = qd[:, :, 1:4]
+        t_frames = 2.0 * (w * dv - dw * qv + np.cross(qv, dv))
+        clips_data.append((cname, fps, looping, R_frames, t_frames))
+        clip_names.append(cname)
+
+    glb_bytes = _build_vdtm_glb(
+        V_rest, N_rest, bone_ids, bone_weights, indices_body, indices_head,
+        rest_pivots, bbox_min, bbox_span, clips_data,
+    )
+    glb_name = f"{asset_name}.vdtm.glb"
+    glb_path = out_dir / glb_name
+    glb_path.write_bytes(glb_bytes)
+
+    # Pack calibrated view color + 16-bit depth PNGs into 2D tiled atlases (`6x4` for 24 views)
+    views = hdr["views"]
+    n_views = len(views)
+    cols = 6 if n_views == 24 else max(1, int(math.ceil(math.sqrt(n_views))))
+    rows = max(1, int(math.ceil(n_views / cols)))
+    tex_w = int(hdr["tex_width"])
+    tex_h = int(hdr["tex_height"])
+    depth_w = int(hdr["depth_width"])
+    depth_h = int(hdr["depth_height"])
+
+    color_atlas = Image.new("RGBA", (cols * tex_w, rows * tex_h), (0, 0, 0, 0))
+    depth_atlas = Image.new("RGBA", (cols * depth_w, rows * depth_h), (0, 0, 0, 255))
+
+    for ci in range(n_views):
+        col = ci % cols
+        row = ci // cols
+        c_ref = hdr["view_color_chunks"][ci]
+        c_im = Image.open(io.BytesIO(blob[c_ref["offset"] : c_ref["offset"] + c_ref["length"]])).convert("RGBA")
+        if c_im.size != (tex_w, tex_h):
+            c_im = c_im.resize((tex_w, tex_h), Image.LANCZOS)
+        color_atlas.paste(c_im, (col * tex_w, row * tex_h))
+
+        d_ref = hdr["view_depth_chunks"][ci]
+        d_im = Image.open(io.BytesIO(blob[d_ref["offset"] : d_ref["offset"] + d_ref["length"]]))
+        z16 = np.asarray(d_im, dtype=np.uint16)
+        if z16.shape != (depth_h, depth_w):
+            d_im = d_im.resize((depth_w, depth_h), Image.NEAREST)
+            z16 = np.asarray(d_im, dtype=np.uint16)
+        rgba = np.zeros((depth_h, depth_w, 4), dtype=np.uint8)
+        rgba[:, :, 0] = (z16 >> 8).astype(np.uint8)
+        rgba[:, :, 1] = (z16 & 0xFF).astype(np.uint8)
+        rgba[:, :, 3] = 255
+        depth_atlas.paste(Image.fromarray(rgba, "RGBA"), (col * depth_w, row * depth_h))
+
+    color_name = f"{asset_name}.vdtm_color.png"
+    depth_name = f"{asset_name}.vdtm_depth.png"
+    color_path = out_dir / color_name
+    depth_path = out_dir / depth_name
+    color_atlas.save(color_path, format="PNG", optimize=True)
+    depth_atlas.save(depth_path, format="PNG", optimize=True)
+
+    yaw0_deg = float(views[0]["yaw_deg"]) if n_views > 0 else 0.0
+    yaw_step_deg = float(views[1]["yaw_deg"] - views[0]["yaw_deg"]) if n_views > 1 else (-360.0 / max(n_views, 1))
+    uv_min = [float(views[0]["uv_min"][0]), float(views[0]["uv_min"][1])] if n_views > 0 else [0.0, 0.0]
+    uv_max = [float(views[0]["uv_max"][0]), float(views[0]["uv_max"][1])] if n_views > 0 else [1.0, 1.0]
+
+    meta: dict[str, Any] = {
+        "format": "rvdtm-engine-v1",
+        "mesh": glb_name,
+        "color": color_name,
+        "depth": depth_name,
+        "height_m": round(height_m, 6),
+        "floor_y": round(floor_y, 6),
+        "views": n_views,
+        "grid": [cols, rows],
+        "yaw0_deg": round(yaw0_deg, 4),
+        "yaw_step_deg": round(yaw_step_deg, 4),
+        "pitch_deg": round(float(hdr["pitch_deg"]), 4),
+        "target": [round(float(x), 6) for x in hdr["target"]],
+        "ortho_scale": round(float(hdr["ortho_scale"]), 6),
+        "uv_min": [round(uv_min[0], 6), round(uv_min[1], 6)],
+        "uv_max": [round(uv_max[0], 6), round(uv_max[1], 6)],
+        "z_min": round(float(hdr["z_min"]), 6),
+        "z_max": round(float(hdr["z_max"]), 6),
+        "bbox_min": [round(float(x), 6) for x in bbox_min],
+        "bbox_span": round(bbox_span, 6),
+        "sharpness": round(float(sharpness), 4),
+        "clips": clip_names,
+        "slots": {
+            "body": 0,
+            "head": 1 if len(indices_head) > 0 else 0,
+        },
+    }
+    if wardrobe:
+        meta["wardrobe"] = wardrobe
+
+    json_name = f"{asset_name}.vdtm"
+    json_path = out_dir / json_name
+    json_path.write_text(json.dumps(meta, indent=2) + "\n")
+
+    disk_bytes = glb_path.stat().st_size + color_path.stat().st_size + depth_path.stat().st_size + json_path.stat().st_size
+    vram_bytes = (
+        len(V_rest) * 48
+        + len(indices) * 2
+        + (cols * tex_w) * (rows * tex_h) * 4
+        + (cols * depth_w) * (rows * depth_h) * 4
+    )
+    return {
+        "status": "ok",
+        "name": asset_name,
+        "descriptor": str(json_path),
+        "mesh": str(glb_path),
+        "color": str(color_path),
+        "depth": str(depth_path),
+        "disk_bytes": disk_bytes,
+        "disk_mb": round(disk_bytes / (1024 * 1024), 3),
+        "vram_mb": round(vram_bytes / (1024 * 1024), 3),
+        "vertices": len(V_rest),
+        "body_tris": len(indices_body) // 3,
+        "head_tris": len(indices_head) // 3,
+        "views": n_views,
+        "grid": [cols, rows],
+        "color_atlas_size": [cols * tex_w, rows * tex_h],
+        "depth_atlas_size": [cols * depth_w, rows * depth_h],
+        "clips": clip_names,
+        "seconds": round(time.monotonic() - t0, 2),
+    }

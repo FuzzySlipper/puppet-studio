@@ -284,6 +284,13 @@ def main(argv: list[str] | None = None) -> int:
     o_ve.add_argument("--max-tex-dim", type=int, default=256, help="Max tight-cropped view texture dimension (default 256)")
     o_ve.add_argument("--max-vram-mb", type=float, default=4.65, help="Hard GPU VRAM budget in MB (default 4.65 < 5 MB)")
 
+    o_veng = osub.add_parser("vdtm-engine", help="Convert a `.rvdtm` asset into Engine-native live GPU VDTM bundle files (.vdtm descriptor + .vdtm.glb + color/depth atlases)")
+    o_veng.add_argument("source", type=Path, help="Path to `.rvdtm` binary or character folder containing `build/vdtm.rvdtm`")
+    o_veng.add_argument("--out-dir", type=Path, required=True, help="Output directory for `.vdtm`, `.vdtm.glb`, `_color.png`, and `_depth.png`")
+    o_veng.add_argument("--name", default=None, help="Output base asset name (defaults to `.rvdtm` stem or character folder name)")
+    o_veng.add_argument("--sharpness", type=float, default=10.0, help="Directional view-selection sharpness exponent (default 10.0)")
+    o_veng.add_argument("--wardrobe", action="append", default=[], help="Modular wardrobe mapping as KIND:CHOICE=FILE (e.g. outfit:plate=bone_guard_plate.vdtm)")
+
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -712,6 +719,23 @@ def main(argv: list[str] | None = None) -> int:
                     weapon_hand=args.weapon_hand,
                     max_tex_dim=args.max_tex_dim,
                     max_vram_mb=args.max_vram_mb,
+                )
+            elif args.orbit_cmd == "vdtm-engine":
+                from . import orbit_vdtm
+
+                wardrobe_map: dict[str, dict[str, str]] = {}
+                for entry in args.wardrobe:
+                    if "=" not in entry or ":" not in entry.split("=", 1)[0]:
+                        raise ValueError(f"--wardrobe expects KIND:CHOICE=FILE, got {entry!r}")
+                    lhs, rhs = entry.split("=", 1)
+                    kind, choice = lhs.split(":", 1)
+                    wardrobe_map.setdefault(kind.strip(), {})[choice.strip()] = rhs.strip()
+                rep = orbit_vdtm.export_rvdtm_engine(
+                    args.source,
+                    args.out_dir,
+                    name=args.name,
+                    sharpness=args.sharpness,
+                    wardrobe=wardrobe_map or None,
                 )
             elif args.orbit_cmd == "vdtm-bake":
                 from . import orbit_vdtm
