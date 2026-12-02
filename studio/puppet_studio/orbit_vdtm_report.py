@@ -8,6 +8,8 @@ reference path (`OrbitVDTMProxy`):
 - `own_view`   error against each painting at its own camera, by body region and worst block
 - `rotation`   colour change of fixed surface points per camera step (pops at view switches)
 - `clips`      the same under animation, plus fragments that have no valid painting to sample
+- `stretch`    mesh edges pulled past their rest length during clips, overall and in the loose
+               geometry where capes, robes and tabards sit
 
 Continuity is measured at fixed points on the surface, so camera and limb motion contribute
 nothing and only the view-dependent texture change is left.
@@ -27,7 +29,14 @@ from PIL import Image
 from .orbit import ORBIT_DIR
 from .orbit_bake import CLIP_DEFAULTS, pose_skeleton_3d, sample_clip_pose
 from .orbit_guide import make_ortho_camera
-from .orbit_vdtm import VDTM_BONES, VDTM_DIR, OrbitVDTMProxy, project_verts_ortho, rasterize_gbuffer
+from .orbit_vdtm import (
+    VDTM_BONES,
+    VDTM_DIR,
+    OrbitVDTMProxy,
+    _vdtm_bone_segments,
+    project_verts_ortho,
+    rasterize_gbuffer,
+)
 
 REGIONS: dict[str, tuple[str, ...]] = {
     "head": ("head",),
@@ -42,6 +51,11 @@ REGION_NAMES = tuple(REGIONS)
 # A surface point whose colour jumps by more than this many 8-bit levels in one step reads as a pop.
 HARD_SWITCH_LEVELS = 32.0
 OCCLUSION_BIAS_M = 0.045
+# An edge longer than this multiple of its rest length smears the paint across it.
+STRETCH_LIMIT = 1.5
+# Geometry further than this many capsule radii from every bone is "loose": cloth, armour bulk, wings.
+LOOSE_CAPSULE_RADII = 1.5
+BEHIND_TORSO_M = 0.12
 _REST_PARTS = (
     "torso", "head", "upperarm_r", "forearm_r", "upperarm_l", "forearm_l",
     "thigh_r", "shin_r", "thigh_l", "shin_l",
@@ -301,6 +315,53 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
     }
 
 
+def _edge_zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """`(edges, rest_lengths, zone_masks)`. Zones are positional heuristics, not a cloth mask:
+    `below_pelvis` is where a skirt or robe hangs and `behind_torso` where a cape does."""
+    F, V = proxy.F, proxy.V_rest
+    E = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    L0 = np.maximum(np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1), 1e-9)
+    off_bone = np.full(len(V), np.inf)
+    for a, b, rad in _vdtm_bone_segments(proxy.rest_joints).values():
+        ab = b - a
+        t = np.clip(((V - a) @ ab) / max(float(ab @ ab), 1e-8), 0.0, 1.0)
+        off_bone = np.minimum(off_bone, np.linalg.norm(V - (a + t[:, None] * ab), axis=1) / max(rad, 0.04))
+    loose = off_bone > LOOSE_CAPSULE_RADII
+    pelvis_y = 0.5 * float(proxy.rest_joints["r_hip"][1] + proxy.rest_joints["l_hip"][1])
+    neck_z = float(proxy.rest_joints["neck"][2])
+    verts = {
+        "all": np.ones(len(V), dtype=bool),
+        "loose": loose,
+        "below_pelvis": loose & (V[:, 1] < pelvis_y),
+        "behind_torso": loose & (V[:, 2] < neck_z - BEHIND_TORSO_M),
+    }
+    return E, L0, {k: m[E[:, 0]] & m[E[:, 1]] for k, m in verts.items()}
+
+
+def _stretch(proxy: OrbitVDTMProxy, clip: str, substeps: int = 2) -> dict[str, Any]:
+    E, L0, zones = _edge_zones(proxy)
+    n = int(CLIP_DEFAULTS[clip]["frames"]) * substeps
+    ratios = np.empty((n, len(E)), dtype=np.float32)
+    for k in range(n):
+        V_live, _ = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, k / float(n))))
+        ratios[k] = np.linalg.norm(V_live[E[:, 0]] - V_live[E[:, 1]], axis=1) / L0
+    total = float(L0.sum())
+    out: dict[str, Any] = {}
+    for zname, m in zones.items():
+        share = float(L0[m].sum()) / total
+        if not np.any(m):
+            out[zname] = {"share": 0.0, "stretched_max": 0.0, "p99": 1.0}
+            continue
+        w = L0[m]
+        stretched = ((ratios[:, m] > STRETCH_LIMIT) * w[None, :]).sum(axis=1) / float(w.sum())
+        out[zname] = {
+            "share": _r(share),
+            "stretched_max": _r(stretched.max()),
+            "p99": _r(_wpercentile(ratios[:, m].ravel(), np.tile(w, n), 0.99), 3),
+        }
+    return {"clip": clip, "limit": STRETCH_LIMIT, "zones": out}
+
+
 def _save_worst_step(proxy: OrbitVDTMProxy, rot: dict[str, Any], sharpness: float, out_dir: Path, name: str) -> list[str]:
     """Render the two frames either side of the worst rotation step plus a 4x amplified difference."""
     rest = (dict(proxy.rest_joints), {p: np.eye(3) for p in _REST_PARTS}, {})
@@ -354,6 +415,7 @@ def vdtm_quality_report(
             _clip(proxy, tri_region, c, p, clip_az_deg, clip_substeps, sharpness, raster_size)
             for c in clips for p in pitches
         ],
+        "stretch": [_stretch(proxy, c) for c in clips],
     }
     if frames_dir is not None:
         rep["frames"] = [f for rot in rep["rotation"] for f in _save_worst_step(proxy, rot, sharpness, frames_dir, char_dir.name)]
@@ -387,6 +449,16 @@ def format_reports(reports: list[dict[str, Any]]) -> str:
             (f"{tag}: no aligned view max", [pct(r["clips"][i]["no_aligned_view"]["max"]) for r in reports]),
             (f"{tag}: change p99, hard-switch max", [f"{r['clips'][i]['p99']}, {pct(r['clips'][i]['hard_switch_area']['max'])}" for r in reports]),
         ]
+    zone_names = ("all", "loose", "below_pelvis", "behind_torso")
+    rows.append((
+        "loose geometry share (below pelvis / behind torso)",
+        ["{} ({} / {})".format(*(pct(r["stretch"][0]["zones"][z]["share"]) for z in zone_names[1:])) if r["stretch"] else "-" for r in reports],
+    ))
+    for i, st in enumerate(reports[0]["stretch"]):
+        rows.append((
+            f"{st['clip']}: edges >{st['limit']}x, worst frame (all / loose / below pelvis / behind torso)",
+            [" / ".join(pct(r["stretch"][i]["zones"][z]["stretched_max"]) for z in zone_names) for r in reports],
+        ))
     head = ["metric"] + [r["name"] for r in reports]
     table = [head] + [[label, *vals] for label, vals in rows]
     widths = [max(len(row[c]) for row in table) for c in range(len(head))]

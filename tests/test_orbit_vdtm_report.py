@@ -124,7 +124,14 @@ class TestVdtmQualityReport(unittest.TestCase):
             self.assertLess(rep["own_view"]["mae"], 60.0)
             self.assertTrue(all(Path(p).exists() for p in rep["frames"]))
 
+            zones = rep["stretch"][0]["zones"]
+            self.assertEqual(zones["all"]["share"], 1.0)
+            self.assertLessEqual(zones["below_pelvis"]["share"], zones["loose"]["share"])
+            self.assertGreaterEqual(zones["all"]["p99"], 1.0)
+            self.assertLessEqual(zones["all"]["stretched_max"], 1.0)
+
             table = orbit_vdtm_report.format_reports([rep, rep])
+            self.assertIn("attack: edges >1.5x", table)
             self.assertIn("vdtm_hero", table.splitlines()[0])
             self.assertIn("attack p25: no valid view max", table)
             json.dumps(rep)
