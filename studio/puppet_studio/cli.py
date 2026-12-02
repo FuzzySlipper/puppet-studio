@@ -166,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     p_orbit = sub.add_parser("orbit", help="3D-skeleton-guided H3 orbit -> 8 unmirrored facings & per-part view banks (see `orbit -h`)")
     osub = p_orbit.add_subparsers(dest="orbit_cmd", required=True)
     o_guide = osub.add_parser("guide", help="Render native 3D capsule orbit guide (shaded + depth MP4, cameras.json; no Blender)")
+    o_guide.add_argument("--rig", default=None, choices=("humanoid", "winged_biped", "quadruped"), help="Rig to guide for. quadruped draws its own four-legged mannequin and needs no template; the others use --template")
     o_guide.add_argument("char_dir", type=Path)
     o_guide.add_argument("--template", default=None, help="Template id with a 3D skeleton (defaults to character/generation record)")
     o_guide.add_argument("--source", type=Path, default=None, help="Front painting PNG (defaults to source.png or picked draft)")
@@ -246,8 +247,20 @@ def main(argv: list[str] | None = None) -> int:
     o_ward.add_argument("--depth-strength", type=float, default=0.5)
     o_ward.add_argument("--skip-run", action="store_true", help="Only rebuild the bank from already-generated orbit frames")
 
+    o_ref = osub.add_parser("reference", help="Paint reference drafts of a creature over its rig mannequin, or pick one as source.png (rigs with no 2D puppet stage)")
+    o_ref.add_argument("char_dir", type=Path)
+    o_ref.add_argument("--rig", default="quadruped", choices=("quadruped",))
+    o_ref.add_argument("--subject", default=None, help="What the creature is: body, head, coat, markings")
+    o_ref.add_argument("--style", default="retro-dark-fantasy")
+    o_ref.add_argument("--seeds", default="2001,2002,2003", help="Comma-separated seeds, one draft each")
+    o_ref.add_argument("--pick", type=int, default=None, help="Make this draft's seed the character's source.png instead of painting")
+    o_ref.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port")
+    o_rig = osub.add_parser("vdtm-rig", help="Change the rig an existing VDTM proxy is skinned with (no GPU)")
+    o_rig.add_argument("char_dir", type=Path)
+    o_rig.add_argument("--rig", required=True, choices=("humanoid", "winged_biped", "quadruped"))
     o_vp = osub.add_parser("vdtm-proxy", help="Generate a fast ~20-35s 4-view Hunyuan3D-2mv proxy mesh + uniform voxel remesh from the orbit cutouts")
     o_vp.add_argument("char_dir", type=Path)
+    o_vp.add_argument("--rig", default=None, choices=("humanoid", "winged_biped", "quadruped"), help="Rig to skin this proxy with (kept from the last proxy when omitted; defaults to the orbit guide's)")
     o_vp.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Hunyuan3D-2mv nodes")
     o_vp.add_argument("--seed", type=int, default=42)
     o_vp.add_argument("--steps", type=int, default=20)
@@ -569,6 +582,15 @@ def main(argv: list[str] | None = None) -> int:
             if args.orbit_cmd == "guide":
                 preset_pitches = {"overhead": 25.0, "dialogue": 14.0, "tactical": 35.0, "eye": 0.0}
                 use_pitch = args.pitch if args.pitch is not None else preset_pitches.get(args.preset or "overhead", 25.0)
+                if args.rig == "quadruped":
+                    from . import orbit_vdtm_rig
+
+                    rep = orbit_vdtm_rig.build_rig_guide(
+                        args.char_dir, args.rig, source=args.source, subject=args.subject, pitch_deg=use_pitch,
+                        size=args.size, frames=args.frames, lighting=args.lighting, prompt=args.prompt,
+                    )
+                    print(json.dumps(rep, indent=2))
+                    return 0
                 rep = orbit.make_guide(
                     args.char_dir,
                     template_id=args.template,
@@ -602,6 +624,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.orbit_cmd == "bank":
                 gdir = (args.guide_from / "orbit" / "guide") if (args.guide_from and (args.guide_from / "orbit" / "guide").exists()) else args.guide_from
+                own_guide = args.char_dir / "orbit" / "guide" / "cameras.json"
+                if gdir is None and own_guide.exists() and json.loads(own_guide.read_text()).get("rig", "humanoid") == "quadruped":
+                    from . import orbit_vdtm_rig
+
+                    print(json.dumps(orbit_vdtm_rig.build_cutout_bank(args.char_dir, step=args.step), indent=2))
+                    return 0
                 rep = orbit.build_bank(
                     args.char_dir,
                     guide_dir=gdir,
@@ -709,6 +737,10 @@ def main(argv: list[str] | None = None) -> int:
 
                 if not args.comfy:
                     parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
+                from . import orbit_vdtm_rig
+
+                prev_json = args.char_dir / "orbit" / "vdtm" / "proxy.json"
+                keep_rig = args.rig or (json.loads(prev_json.read_text()).get("rig") if prev_json.exists() else None)
                 rep = orbit_vdtm.generate_proxy_mesh(
                     args.char_dir,
                     args.comfy,
@@ -720,6 +752,24 @@ def main(argv: list[str] | None = None) -> int:
                     pitch_correct=not args.no_pitch_correct,
                     four_view=not args.two_view,
                 )
+                if keep_rig:
+                    rep["rig"] = orbit_vdtm_rig.set_proxy_rig(args.char_dir, keep_rig)["rig"]
+            elif args.orbit_cmd == "reference":
+                from . import orbit_vdtm_rig
+
+                if args.pick is not None:
+                    rep = orbit_vdtm_rig.pick_rig_reference(args.char_dir, args.pick)
+                else:
+                    if not args.comfy or not args.subject:
+                        parser.error("orbit reference needs --subject and --comfy HOST:PORT (or --pick SEED)")
+                    rep = orbit_vdtm_rig.paint_rig_reference(
+                        args.char_dir, args.rig, args.comfy, subject=args.subject, style=args.style,
+                        seeds=tuple(int(x) for x in args.seeds.split(",") if x),
+                    )
+            elif args.orbit_cmd == "vdtm-rig":
+                from . import orbit_vdtm_rig
+
+                rep = orbit_vdtm_rig.set_proxy_rig(args.char_dir, args.rig)
             elif args.orbit_cmd == "vdtm-export":
                 from . import orbit_vdtm
 

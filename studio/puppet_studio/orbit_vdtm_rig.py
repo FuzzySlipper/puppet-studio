@@ -1,0 +1,872 @@
+"""Rig descriptions for Bone-Local VDTM (`orbit_vdtm.py`).
+
+A rig says which bones a character has, how they hang together, where each bone's capsule sits
+on the rest joints, how skin weights are found, and how its clips pose it. `humanoid` is the
+original 14-bone biped and delegates to the code in `orbit_vdtm.py` and `orbit_bake.py`
+unchanged. `winged_biped` is the same skeleton with capsule radii fitted to the mesh, for bulky
+bodies whose wings and horns are not limbs. `quadruped` is a four-legged body that still fits
+the 14-bone `.rvdtm` layout: two segments per leg, a two-link tail, and the head kept at bone
+index 3, which the face layer keys on.
+
+Non-humanoid characters have no 2D puppet stage, so this module also draws their orbit guide
+mannequin, paints a reference over it, and cuts the orbit frames into a bank of plain cutouts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import shutil
+from typing import Any
+
+import numpy as np
+from PIL import Image
+from scipy import sparse
+from scipy.sparse.linalg import spsolve
+
+RIG_IDS = ("humanoid", "winged_biped", "quadruped")
+
+
+def _rot_x(deg: float) -> np.ndarray:
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def _rot_y(deg: float) -> np.ndarray:
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _smooth(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _bump(u: float, start: float, peak: float, end: float) -> float:
+    """0 at `start`, 1 at `peak`, 0 at `end`, eased both ways."""
+    if u <= start or u >= end:
+        return 0.0
+    return _smooth((u - start) / (peak - start)) if u < peak else _smooth((end - u) / (end - peak))
+
+
+def rigid_to_dual_quats(R: np.ndarray, t: np.ndarray, parents: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """Per-bone rest-to-posed `(R, t)` as dual quaternions `(qr, qd)`, hemispheres aligned parent to child."""
+    from .orbit_vdtm import _mat_to_quat
+
+    n = len(R)
+    qr = np.empty((n, 4), dtype=np.float64)
+    qd = np.empty((n, 4), dtype=np.float64)
+    for i in range(n):
+        w, x, y, z = q = _mat_to_quat(R[i])
+        tx, ty, tz = t[i]
+        qr[i] = q
+        qd[i] = (
+            0.5 * (-tx * x - ty * y - tz * z),
+            0.5 * (tx * w + ty * z - tz * y),
+            0.5 * (-tx * z + ty * w + tz * x),
+            0.5 * (tx * y - ty * x + tz * w),
+        )
+    for bi, par in enumerate(parents):
+        if par >= 0 and float(np.dot(qr[bi], qr[par])) < 0.0:
+            qr[bi] = -qr[bi]
+            qd[bi] = -qd[bi]
+    return qr, qd
+
+
+def segment_distances(V: np.ndarray, segs: list[tuple[np.ndarray, np.ndarray, float]]) -> np.ndarray:
+    """Distance in metres from every vertex to every bone segment, `(verts, bones)`."""
+    out = np.empty((len(V), len(segs)), dtype=np.float64)
+    for bi, (a, b, _) in enumerate(segs):
+        ab = b - a
+        t = np.clip(((V - a) @ ab) / max(float(ab @ ab), 1e-8), 0.0, 1.0)
+        out[:, bi] = np.linalg.norm(V - (a + t[:, None] * ab), axis=1)
+    return out
+
+
+def fit_radii(
+    V: np.ndarray,
+    segs: list[tuple[np.ndarray, np.ndarray, float]],
+    *,
+    quantile: float = 0.6,
+    lo: float = 0.7,
+    hi: float = 2.6,
+    rounds: int = 2,
+) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """Resize each capsule to the mesh it actually sits in.
+
+    A mannequin's radii describe a lean figure. On a bulky torso they leave most of the surface
+    several radii from any bone, which the weight prior then treats as far-away geometry. Each
+    bone takes the `quantile` distance of the vertices nearest to it, kept within `lo..hi` of
+    its mannequin radius so wings and capes cannot inflate a capsule to swallow them.
+    """
+    dist = segment_distances(V, segs)
+    fitted = [r for _, _, r in segs]
+    for _ in range(rounds):
+        owner = np.argmin(dist / np.maximum(np.asarray(fitted), 1e-4)[None, :], axis=1)
+        for bi, (_, _, base) in enumerate(segs):
+            mine = dist[owner == bi, bi]
+            if len(mine) >= 12:
+                fitted[bi] = float(np.clip(np.quantile(mine, quantile), lo * base, hi * base))
+    return [(a, b, r) for (a, b, _), r in zip(segs, fitted)]
+
+
+def capsule_skin_weights(
+    V: np.ndarray,
+    F: np.ndarray,
+    segs: list[tuple[np.ndarray, np.ndarray, float]],
+    *,
+    extra_distance: np.ndarray | None = None,
+    rigid_bone: int | None = None,
+    smooth_strength: float = 0.95,
+    max_influences: int = 4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Skin weights from capsule distance, smoothed along the mesh, for any bone layout.
+
+    `extra_distance` adds metres to chosen vertex/bone pairs before normalising (a wing kept off
+    the arms). Vertices that end up mostly on `rigid_bone` are pulled fully onto it, so a head
+    keeps its shape.
+    """
+    radii = np.maximum(np.array([r for _, _, r in segs], dtype=np.float64), 0.04)
+    dist = segment_distances(V, segs)
+    if extra_distance is not None:
+        dist = dist + extra_distance
+    dists = dist / radii[None, :]
+    min_d = dists.min(axis=1, keepdims=True)
+    prior = np.exp(-4.2 * np.maximum(0.0, dists - min_d))
+    prior /= np.maximum(prior.sum(axis=1, keepdims=True), 1e-8)
+
+    e0 = np.concatenate([F[:, 0], F[:, 1], F[:, 2], F[:, 1], F[:, 2], F[:, 0]])
+    e1 = np.concatenate([F[:, 1], F[:, 2], F[:, 0], F[:, 0], F[:, 1], F[:, 2]])
+    edge_len = np.linalg.norm(V[e0] - V[e1], axis=1)
+    edge_w = np.where(edge_len < 0.08, 1.0, 0.1) / np.maximum(edge_len, 2e-3)
+    A = sparse.coo_matrix((edge_w, (e0, e1)), shape=(len(V), len(V))).tocsr()
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    L = sparse.diags(deg) - A
+    c = (1.0 / np.maximum(min_d.ravel() ** 2 + 0.12, 0.12)) * (deg / np.maximum(float(np.mean(deg)), 1e-4))
+    # A vertex no edge reaches would make the system singular.
+    W = spsolve((smooth_strength * L + sparse.diags(c + 1e-9)).tocsc(), prior * (c + 1e-9)[:, None])
+    W = np.clip(np.asarray(W), 0.0, None)
+    W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
+
+    if rigid_bone is not None:
+        pull = np.clip((W[:, rigid_bone] - 0.6) / 0.25, 0.0, 1.0)
+        pull = pull * pull * (3.0 - 2.0 * pull)
+        W *= (1.0 - pull)[:, None]
+        W[:, rigid_bone] += pull
+
+    k = min(max_influences, len(segs))
+    order = np.argsort(-W, axis=1)[:, :k]
+    top = np.take_along_axis(W, order, axis=1)
+    top = np.where(top > 0.01, top, 0.0)
+    top /= np.maximum(top.sum(axis=1, keepdims=True), 1e-8)
+    return order.astype(np.int32), top.astype(np.float32)
+
+
+class HumanoidRig:
+    """The original 14-bone biped; every method defers to the humanoid code it was written as."""
+
+    id = "humanoid"
+    head_bone = "head"
+    supports_weapon = True
+    regions: dict[str, tuple[str, ...]] = {
+        "head": ("head",),
+        "torso": ("pelvis", "spine1", "spine2"),
+        "arm_r": ("upperarm_r", "forearm_r"),
+        "arm_l": ("upperarm_l", "forearm_l"),
+        "leg_r": ("thigh_r", "shin_r", "foot_r"),
+        "leg_l": ("thigh_l", "shin_l", "foot_l"),
+    }
+    orbit_stance = (
+        "The figure stands perfectly still in the exact stance of <Video 1>, feet planted apart, "
+        "arms held clear of the torso"
+    )
+
+    @property
+    def bones(self) -> tuple[str, ...]:
+        from .orbit_vdtm import VDTM_BONES
+
+        return VDTM_BONES
+
+    @property
+    def parents(self) -> tuple[int, ...]:
+        from .orbit_vdtm import VDTM_BONE_PARENTS
+
+        return VDTM_BONE_PARENTS
+
+    @property
+    def clips(self) -> dict[str, dict[str, Any]]:
+        from .orbit_bake import CLIP_DEFAULTS
+
+        return CLIP_DEFAULTS
+
+    def segments(self, joints: dict[str, np.ndarray], V: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
+        from .orbit_vdtm import _vdtm_bone_segments
+
+        return _vdtm_bone_segments(joints)
+
+    def rest_pivots(self, joints: dict[str, Any]) -> np.ndarray:
+        from .orbit_vdtm import _rvdtm_rest_pivots
+
+        return _rvdtm_rest_pivots(joints)
+
+    def skin_weights(self, V: np.ndarray, F: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        from .orbit_vdtm import compute_laplacian_skin_weights
+
+        return compute_laplacian_skin_weights(V, F, joints)
+
+    def head_split(self, V: np.ndarray, F: np.ndarray, bone_ids: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        """`(head_tri_mask, body_tri_mask)`; the body keeps a 2 cm collar so a swapped head seats inside it."""
+        head_bi = self.bones.index(self.head_bone)
+        neck_y = float(joints["neck"][1])
+        is_head = (bone_ids[:, 0] == head_bi) & (V[:, 1] > neck_y + 0.005)
+        strict = (bone_ids[:, 0] == head_bi) & (V[:, 1] > neck_y + 0.025)
+        return is_head[F].sum(axis=1) >= 1, strict[F].sum(axis=1) < 3
+
+    def sample_pose(self, joints: dict[str, np.ndarray], clip: str, u: float, weapon_hand: str | None = None) -> Any:
+        from .orbit_bake import pose_skeleton_3d, sample_clip_pose
+
+        params = sample_clip_pose(clip, u)
+        if weapon_hand is not None:
+            params["weapon_hand"] = weapon_hand
+        return pose_skeleton_3d(joints, params)
+
+    def rest_pose(self, joints: dict[str, np.ndarray]) -> Any:
+        parts = ("torso", "head", "upperarm_r", "forearm_r", "upperarm_l", "forearm_l", "thigh_r", "shin_r", "thigh_l", "shin_l")
+        return (dict(joints), {p: np.eye(3) for p in parts}, {})
+
+    def bone_dual_quats(self, joints: dict[str, np.ndarray], pose_state: Any) -> tuple[np.ndarray, np.ndarray]:
+        from .orbit_vdtm import _pose_to_dual_quats
+
+        return _pose_to_dual_quats(joints, pose_state)
+
+    def weapon_socket(self, pose_state: Any) -> dict[str, Any] | None:
+        return pose_state[2] or None
+
+    def ground_anchor(self, joints: dict[str, np.ndarray]) -> np.ndarray:
+        return np.array([
+            0.5 * (joints["r_ankle"][0] + joints["l_ankle"][0]),
+            0.0,
+            0.5 * (joints["r_ankle"][2] + joints["l_ankle"][2]),
+        ], dtype=np.float64)
+
+    def sockets(self, joints: dict[str, np.ndarray]) -> list[dict[str, Any]]:
+        bones = self.bones
+        l_grip = joints["l_wrist"] + 0.30 * (joints["l_wrist"] - joints["l_elbow"])
+        r_grip = joints["r_wrist"] + 0.30 * (joints["r_wrist"] - joints["r_elbow"])
+        up = [0.0, 1.0, 0.0]
+        return [
+            {"name": "weapon_l", "bone_index": bones.index("forearm_l"), "rest_pos": [float(x) for x in l_grip], "rest_dir": up},
+            {"name": "weapon_r", "bone_index": bones.index("forearm_r"), "rest_pos": [float(x) for x in r_grip], "rest_dir": up},
+            {"name": "head_attach", "bone_index": bones.index("head"), "rest_pos": [float(x) for x in joints["head"]], "rest_dir": up},
+        ]
+
+    def align_height(self, joints: dict[str, np.ndarray]) -> float:
+        from .orbit_guide import FIGURE_HEIGHT_M
+
+        return FIGURE_HEIGHT_M
+
+
+class WingedBipedRig(HumanoidRig):
+    """Humanoid bones on a bulky winged body: capsules fitted to the mesh, wings carried by the upper spine."""
+
+    id = "winged_biped"
+
+    def segments(self, joints: dict[str, np.ndarray], V: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
+        base = super().segments(joints)
+        if V is None:
+            return base
+        return dict(zip(base, fit_radii(V, list(base.values()))))
+
+    def skin_weights(self, V: np.ndarray, F: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        bones = self.bones
+        segs = self.segments(joints, V)
+        seg_list = [segs[b] for b in bones]
+        dist = segment_distances(V, seg_list)
+        radii = np.array([r for _, _, r in seg_list])
+        # A wing is what still stands clear of every fitted capsule, above the hips and behind or
+        # outside the shoulders. It belongs to the upper spine, never to an arm or the head.
+        shoulder_y = 0.5 * float(joints["r_shoulder"][1] + joints["l_shoulder"][1])
+        hip_y = 0.5 * float(joints["r_hip"][1] + joints["l_hip"][1])
+        span = max(shoulder_y - hip_y, 1e-3)
+        half_width = 0.5 * abs(float(joints["l_shoulder"][0] - joints["r_shoulder"][0]))
+        clear = (dist / radii[None, :]).min(axis=1) > 1.6
+        wing = clear & (V[:, 1] > hip_y + 0.35 * span) & (
+            (V[:, 2] < float(joints["neck"][2]) - 0.25 * span) | (np.abs(V[:, 0] - float(joints["neck"][0])) > 1.9 * half_width)
+        )
+        extra = np.zeros_like(dist)
+        keep = bones.index("spine2")
+        for bi in range(len(bones)):
+            if bi != keep:
+                extra[wing, bi] = 4.0 * span
+        return capsule_skin_weights(V, F, seg_list, extra_distance=extra, rigid_bone=bones.index(self.head_bone))
+
+
+QUADRUPED_BONES = (
+    "hips", "chest", "neck", "head", "tail",
+    "foreleg_upper_r", "foreleg_lower_r", "foreleg_upper_l", "foreleg_lower_l",
+    "hindleg_upper_r", "hindleg_lower_r", "hindleg_upper_l", "hindleg_lower_l",
+    "tail_tip",
+)
+QUADRUPED_PARENTS = (-1, 0, 1, 2, 0, 1, 5, 1, 7, 0, 9, 0, 11, 4)
+
+# Metres, +Z forward, +Y up, +X the creature's left. A large wolf standing square.
+QUADRUPED_JOINTS: dict[str, tuple[float, float, float]] = {
+    "hips": (0.0, 0.70, -0.42),
+    "spine_mid": (0.0, 0.72, -0.02),
+    "chest": (0.0, 0.72, 0.36),
+    "neck": (0.0, 0.80, 0.46),
+    "head": (0.0, 1.00, 0.66),
+    "snout": (0.0, 0.93, 0.96),
+    "tail_base": (0.0, 0.74, -0.56),
+    "tail_mid": (0.0, 0.56, -0.80),
+    "tail_tip": (0.0, 0.40, -1.00),
+    "f_shoulder_r": (-0.15, 0.66, 0.36), "f_elbow_r": (-0.16, 0.40, 0.24), "f_paw_r": (-0.16, 0.04, 0.36),
+    "f_shoulder_l": (0.15, 0.66, 0.36), "f_elbow_l": (0.16, 0.40, 0.24), "f_paw_l": (0.16, 0.04, 0.36),
+    "h_hip_r": (-0.14, 0.66, -0.44), "h_knee_r": (-0.16, 0.38, -0.62), "h_paw_r": (-0.16, 0.04, -0.46),
+    "h_hip_l": (0.14, 0.66, -0.44), "h_knee_l": (0.16, 0.38, -0.62), "h_paw_l": (0.16, 0.04, -0.46),
+}
+QUADRUPED_CLIPS: dict[str, dict[str, Any]] = {
+    "walk": {"frames": 16, "fps": 12, "loop": True},
+    "idle": {"frames": 16, "fps": 12, "loop": True},
+    "attack": {"frames": 18, "fps": 16, "loop": False},
+    "recoil": {"frames": 14, "fps": 14, "loop": False},
+}
+# (bone prefix, joint prefix, side, body bone, phase in the walk cycle); a lateral-sequence walk.
+_QUAD_LEGS = (
+    ("hindleg", "h", "l", "hips", 0.00),
+    ("foreleg", "f", "l", "chest", 0.25),
+    ("hindleg", "h", "r", "hips", 0.50),
+    ("foreleg", "f", "r", "chest", 0.75),
+)
+
+
+class QuadrupedRig:
+    id = "quadruped"
+    bones = QUADRUPED_BONES
+    parents = QUADRUPED_PARENTS
+    head_bone = "head"
+    supports_weapon = False
+    clips = QUADRUPED_CLIPS
+    regions: dict[str, tuple[str, ...]] = {
+        "head": ("head", "neck"),
+        "torso": ("hips", "chest"),
+        "tail": ("tail", "tail_tip"),
+        "foreleg_r": ("foreleg_upper_r", "foreleg_lower_r"),
+        "foreleg_l": ("foreleg_upper_l", "foreleg_lower_l"),
+        "hindleg_r": ("hindleg_upper_r", "hindleg_lower_r"),
+        "hindleg_l": ("hindleg_upper_l", "hindleg_lower_l"),
+    }
+    orbit_stance = (
+        "The creature stands perfectly still on all four legs in the exact stance of <Video 1>, "
+        "four paws planted square on the ground, head held forward, tail hanging low behind"
+    )
+
+    def default_joints(self) -> dict[str, np.ndarray]:
+        return {k: np.array(v, dtype=np.float64) for k, v in QUADRUPED_JOINTS.items()}
+
+    def _upper_root(self, leg: str, joint: str, side: str) -> tuple[str, str, str]:
+        mid = "elbow" if joint == "f" else "knee"
+        root = "shoulder" if joint == "f" else "hip"
+        return f"{joint}_{root}_{side}", f"{joint}_{mid}_{side}", f"{joint}_paw_{side}"
+
+    def segments(self, joints: dict[str, np.ndarray], V: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
+        j = joints
+        back = j["hips"] + 0.25 * (j["hips"] - j["spine_mid"])
+        front = j["chest"] + 0.2 * (j["chest"] - j["spine_mid"])
+        segs = {
+            "hips": (back, j["spine_mid"], 0.19),
+            "chest": (j["spine_mid"], front, 0.21),
+            "neck": (j["neck"], j["head"], 0.11),
+            "head": (j["head"], j["snout"], 0.10),
+            "tail": (j["tail_base"], j["tail_mid"], 0.05),
+            "tail_tip": (j["tail_mid"], j["tail_tip"], 0.04),
+        }
+        for leg, joint, side, _, _ in _QUAD_LEGS:
+            root, mid, paw = self._upper_root(leg, joint, side)
+            segs[f"{leg}_upper_{side}"] = (j[root], j[mid], 0.085 if joint == "h" else 0.075)
+            segs[f"{leg}_lower_{side}"] = (j[mid], j[paw], 0.05)
+        ordered = {b: segs[b] for b in self.bones}
+        if V is None:
+            return ordered
+        return dict(zip(ordered, fit_radii(V, list(ordered.values()))))
+
+    def _pivot_joints(self) -> dict[str, str]:
+        piv = {"hips": "hips", "chest": "spine_mid", "neck": "neck", "head": "head", "tail": "tail_base", "tail_tip": "tail_mid"}
+        for leg, joint, side, _, _ in _QUAD_LEGS:
+            root, mid, _ = self._upper_root(leg, joint, side)
+            piv[f"{leg}_upper_{side}"] = root
+            piv[f"{leg}_lower_{side}"] = mid
+        return piv
+
+    def rest_pivots(self, joints: dict[str, Any]) -> np.ndarray:
+        piv = self._pivot_joints()
+        return np.stack([np.asarray(joints[piv[b]], dtype=np.float64) for b in self.bones], axis=0)
+
+    def skin_weights(self, V: np.ndarray, F: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        segs = self.segments(joints, V)
+        return capsule_skin_weights(V, F, [segs[b] for b in self.bones], rigid_bone=self.bones.index(self.head_bone))
+
+    def head_split(self, V: np.ndarray, F: np.ndarray, bone_ids: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        is_head = bone_ids[:, 0] == self.bones.index(self.head_bone)
+        count = is_head[F].sum(axis=1)
+        return count >= 1, count < 3
+
+    def rest_pose(self, joints: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        n = len(self.bones)
+        return {"R": np.broadcast_to(np.eye(3), (n, 3, 3)).copy(), "t": np.zeros((n, 3))}
+
+    def sample_pose(self, joints: dict[str, np.ndarray], clip: str, u: float, weapon_hand: str | None = None) -> dict[str, np.ndarray]:
+        if clip not in self.clips:
+            raise ValueError(f"Unknown quadruped clip {clip!r}; expected one of {tuple(self.clips)}")
+        two_pi = 2.0 * math.pi
+        off = np.zeros(3)
+        body_pitch = hips_yaw = chest_yaw = neck_pitch = neck_yaw = head_pitch = head_yaw = 0.0
+        tail_yaw = tail_pitch = 0.0
+        stride = lift = 0.0
+        if clip == "walk":
+            stride, lift = 0.30, 0.07
+            off[1] = -0.012 + 0.012 * math.cos(2.0 * two_pi * u)
+            hips_yaw = -3.0 * math.sin(two_pi * u)
+            chest_yaw = 3.0 * math.sin(two_pi * u)
+            neck_pitch = 2.0 * math.sin(2.0 * two_pi * u + 0.5)
+            tail_yaw = 8.0 * math.sin(two_pi * u)
+        elif clip == "idle":
+            breath = math.sin(two_pi * u)
+            off[1] = 0.006 * breath
+            neck_pitch = 1.5 * breath
+            head_yaw = 4.0 * math.sin(two_pi * u + 0.8)
+            tail_yaw = 10.0 * math.sin(two_pi * u)
+        elif clip == "attack":
+            windup, strike = _bump(u, 0.0, 0.25, 0.40), _bump(u, 0.28, 0.46, 0.85)
+            off[2] = -0.10 * windup + 0.26 * strike
+            off[1] = -0.07 * windup - 0.02 * strike
+            body_pitch = -5.0 * windup + 7.0 * strike
+            neck_pitch = 12.0 * windup - 16.0 * strike
+            head_pitch = -8.0 * windup + 14.0 * strike
+            tail_pitch = -22.0 * strike
+        else:
+            hit = _bump(u, 0.0, 0.2, 0.9)
+            off[2] = -0.14 * hit
+            off[1] = -0.02 * hit
+            body_pitch = -7.0 * hit
+            neck_yaw = 14.0 * hit
+            head_pitch = -10.0 * hit
+            tail_pitch = 12.0 * hit
+
+        rest = self.rest_pivots(joints)
+        idx = {b: i for i, b in enumerate(self.bones)}
+        n = len(self.bones)
+        R = np.empty((n, 3, 3))
+        P = np.empty((n, 3))
+        R[idx["hips"]] = _rot_y(hips_yaw) @ _rot_x(body_pitch)
+        P[idx["hips"]] = rest[idx["hips"]] + off
+        local = {
+            "chest": _rot_y(chest_yaw - hips_yaw),
+            "neck": _rot_x(neck_pitch) @ _rot_y(neck_yaw),
+            "head": _rot_x(head_pitch) @ _rot_y(head_yaw),
+            "tail": _rot_y(tail_yaw) @ _rot_x(tail_pitch),
+            "tail_tip": _rot_y(0.8 * tail_yaw),
+        }
+        for name in ("chest", "neck", "head", "tail", "tail_tip"):
+            bi, par = idx[name], self.parents[idx[name]]
+            R[bi] = R[par] @ local[name]
+            P[bi] = P[par] + R[par] @ (rest[bi] - rest[par])
+
+        for leg, joint, side, body, phase in _QUAD_LEGS:
+            ui, li, bi = idx[f"{leg}_upper_{side}"], idx[f"{leg}_lower_{side}"], idx[body]
+            _, _, paw_name = self._upper_root(leg, joint, side)
+            paw_rest = np.asarray(joints[paw_name], dtype=np.float64)
+            target = paw_rest.copy()
+            if stride > 0.0:
+                duty = 0.62
+                ul = (u + phase) % 1.0
+                if ul < duty:
+                    target[2] += stride * (0.5 - ul / duty)
+                else:
+                    s = (ul - duty) / (1.0 - duty)
+                    target[2] += stride * (_smooth(s) - 0.5)
+                    target[1] += lift * math.sin(math.pi * s)
+            root = P[bi] + R[bi] @ (rest[ui] - rest[bi])
+            R[ui], R[li], knee = self._leg_ik(rest[ui], rest[li], paw_rest, root, target)
+            P[ui], P[li] = root, knee
+        t = P - np.einsum("bij,bj->bi", R, rest)
+        return {"R": R, "t": t}
+
+    @staticmethod
+    def _leg_ik(root_rest: np.ndarray, knee_rest: np.ndarray, paw_rest: np.ndarray, root: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Two-bone IK in the fore-aft plane: world rotations of the upper and lower bone and the posed knee."""
+        def angle(v: np.ndarray) -> float:
+            # 0 is straight down, positive swings the foot forward.
+            return math.atan2(float(v[2]), -float(v[1]))
+
+        upper, lower = knee_rest - root_rest, paw_rest - knee_rest
+        l1 = math.hypot(upper[1], upper[2])
+        l2 = math.hypot(lower[1], lower[2])
+        a1_rest, a2_rest = angle(upper), angle(lower)
+        reach = target - root
+        d = min(max(math.hypot(reach[1], reach[2]), abs(l1 - l2) + 1e-4), l1 + l2 - 1e-4)
+        phi = angle(reach)
+        bend = math.acos(max(-1.0, min(1.0, (l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d))))
+        # Bend the same way the rest leg bends.
+        a1 = phi + math.copysign(bend, a1_rest - angle(paw_rest - root_rest) or 1.0)
+        R_upper = _rot_x(-math.degrees(a1 - a1_rest))
+        knee = root + R_upper @ upper
+        aim = root + np.array([0.0, -d * math.cos(phi), d * math.sin(phi)]) - knee
+        aim[0] = 0.0
+        R_lower = _rot_x(-math.degrees(angle(aim) - a2_rest))
+        return R_upper, R_lower, knee
+
+    def bone_dual_quats(self, joints: dict[str, np.ndarray], pose_state: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        return rigid_to_dual_quats(pose_state["R"], pose_state["t"], self.parents)
+
+    def weapon_socket(self, pose_state: Any) -> dict[str, Any] | None:
+        return None
+
+    def ground_anchor(self, joints: dict[str, np.ndarray]) -> np.ndarray:
+        paws = [np.asarray(v, dtype=np.float64) for k, v in joints.items() if "_paw_" in k]
+        c = np.mean(paws, axis=0)
+        return np.array([c[0], 0.0, c[2]], dtype=np.float64)
+
+    def sockets(self, joints: dict[str, np.ndarray]) -> list[dict[str, Any]]:
+        head = self.bones.index("head")
+        return [
+            {"name": "head_attach", "bone_index": head, "rest_pos": [float(x) for x in joints["head"]], "rest_dir": [0.0, 1.0, 0.0]},
+            {"name": "bite", "bone_index": head, "rest_pos": [float(x) for x in joints["snout"]], "rest_dir": [0.0, 0.0, 1.0]},
+        ]
+
+    def align_height(self, joints: dict[str, np.ndarray]) -> float:
+        prims = quadruped_primitives(joints)
+        lo, hi = _prim_bounds(prims)
+        return float(hi[1] - lo[1])
+
+
+_RIGS: dict[str, Any] = {r.id: r for r in (HumanoidRig(), WingedBipedRig(), QuadrupedRig())}
+
+
+def get_rig(rig_id: str | None) -> Any:
+    rid = rig_id or "humanoid"
+    if rid not in _RIGS:
+        raise ValueError(f"Unknown rig {rid!r}; expected one of {RIG_IDS}")
+    return _RIGS[rid]
+
+
+def rig_for_bones(bone_names: list[str] | tuple[str, ...]) -> Any:
+    """The rig an exported asset was built on, from its bone list (humanoid when it matches none)."""
+    names = tuple(bone_names)
+    for rig in _RIGS.values():
+        if tuple(rig.bones) == names and rig.id != "winged_biped":
+            return rig
+    return _RIGS["humanoid"]
+
+
+def rig_id_for_proxy(manifest: dict[str, Any], proxy_glb: Path | None = None) -> str:
+    """`proxy.json` beside the mesh wins, so an existing bank can be re-rigged; then the bank; then humanoid."""
+    if proxy_glb is not None:
+        side = Path(proxy_glb).with_name("proxy.json")
+        if side.exists():
+            rid = json.loads(side.read_text()).get("rig")
+            if rid:
+                return str(rid)
+    return str(manifest.get("rig") or "humanoid")
+
+
+def set_proxy_rig(char_dir: Path, rig_id: str) -> dict[str, Any]:
+    """Record `rig_id` for a character's proxy and drop the cached alignment's weights with it."""
+    from .orbit import ORBIT_DIR
+    from .orbit_vdtm import VDTM_DIR
+
+    get_rig(rig_id)
+    path = char_dir / ORBIT_DIR / VDTM_DIR / "proxy.json"
+    rec = json.loads(path.read_text()) if path.exists() else {}
+    rec["rig"] = rig_id
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec, indent=2) + "\n")
+    return {"status": "ok", "rig": rig_id, "proxy_json": str(path)}
+
+
+# --- Quadruped guide mannequin, reference painting and cutout bank ----------------------------
+
+def quadruped_primitives(joints: dict[str, np.ndarray]) -> list[dict[str, Any]]:
+    """Capsules and ellipsoids in `orbit_guide.render_frame_analytic`'s format."""
+    j = joints
+    prims: list[dict[str, Any]] = []
+
+    def cap(part: str, a: np.ndarray, b: np.ndarray, r0: float, r1: float) -> None:
+        prims.append({"kind": "capsule", "part": part, "a": np.asarray(a, dtype=np.float64), "b": np.asarray(b, dtype=np.float64), "r0": r0, "r1": r1})
+
+    def ell(part: str, c: np.ndarray, radii: tuple[float, float, float]) -> None:
+        prims.append({"kind": "ellipsoid", "part": part, "center": np.asarray(c, dtype=np.float64), "radii": np.array(radii, dtype=np.float64)})
+
+    cap("torso", j["hips"], j["spine_mid"], 0.17, 0.19)
+    cap("torso", j["spine_mid"], j["chest"], 0.19, 0.21)
+    cap("torso", j["neck"], j["head"], 0.12, 0.09)
+    ell("head", j["head"], (0.10, 0.10, 0.12))
+    cap("head", j["head"], j["snout"], 0.075, 0.045)
+    for sgn in (-1.0, 1.0):
+        ear = j["head"] + np.array([sgn * 0.07, 0.09, -0.03])
+        cap("head", ear, ear + np.array([sgn * 0.02, 0.09, -0.01]), 0.035, 0.012)
+    cap("torso", j["tail_base"], j["tail_mid"], 0.05, 0.04)
+    cap("torso", j["tail_mid"], j["tail_tip"], 0.04, 0.02)
+    for leg, joint, side, _, _ in _QUAD_LEGS:
+        mid = "elbow" if joint == "f" else "knee"
+        root = "shoulder" if joint == "f" else "hip"
+        a, m, p = j[f"{joint}_{root}_{side}"], j[f"{joint}_{mid}_{side}"], j[f"{joint}_paw_{side}"]
+        upper, lower = ("upperarm", "forearm") if joint == "f" else ("thigh", "shin")
+        cap(f"{upper}_{side}", a, m, 0.095 if joint == "h" else 0.075, 0.06)
+        cap(f"{lower}_{side}", m, p, 0.05, 0.04)
+        ell(f"{lower}_{side}", p + np.array([0.0, 0.0, 0.03]), (0.055, 0.04, 0.075))
+    return prims
+
+
+def _prim_bounds(prims: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
+    lo = np.full(3, np.inf)
+    hi = np.full(3, -np.inf)
+    for p in prims:
+        if p["kind"] == "ellipsoid":
+            lo, hi = np.minimum(lo, p["center"] - p["radii"]), np.maximum(hi, p["center"] + p["radii"])
+        else:
+            for end, r in ((p["a"], p["r0"]), (p["b"], p["r1"])):
+                lo, hi = np.minimum(lo, end - r), np.maximum(hi, end + r)
+    return lo, hi
+
+
+def _rig_guide_parts(rig: Any) -> tuple[dict[str, np.ndarray], list[dict[str, Any]]]:
+    if rig.id != "quadruped":
+        raise ValueError(f"Rig {rig.id!r} draws its guide from a template; use `orbit guide --template`.")
+    joints = rig.default_joints()
+    return joints, quadruped_primitives(joints)
+
+
+def compose_rig_orbit_prompt(rig: Any, subject: str, *, pitch_deg: float, style_desc: str = "") -> str:
+    view = f"a fixed elevated {pitch_deg:.0f}-degree overhead angle" if pitch_deg >= 8.0 else "eye level"
+    style = f" {style_desc}." if style_desc else " crisp dark ink outlines, opaque matte gouache illustration style."
+    return (
+        "<Video 1> is a guide to the camera path, viewpoint, timing and studio lighting. "
+        f"The camera orbits smoothly once 360 degrees around one stationary figure from {view}, "
+        "at an even speed and fixed distance: starting at the front view, passing round the right side at one quarter, "
+        "directly behind at halfway, round the left side at three quarters, and returning smoothly to the opening front view. "
+        f"<Picture 1> is the approved appearance of {subject}. "
+        f"Keep that exact head, proportions, markings, colours and 2D painted style consistently in every view including the back and sides.{style} "
+        f"{rig.orbit_stance}. The entire figure stays inside the frame. Plain flat solid bright green backdrop, "
+        "evenly lit from all directions with soft neutral ambient lighting, with no floor, no cast shadow, and no props. "
+        "Only the camera moves. The figure does not turn, shift, breathe or sway."
+    )
+
+
+def build_rig_guide(
+    char_dir: Path,
+    rig_id: str,
+    *,
+    source: Path | None = None,
+    subject: str | None = None,
+    pitch_deg: float = 25.0,
+    size: int | None = None,
+    frames: int | None = None,
+    lighting: str = "even",
+    prompt: str | None = None,
+    encode_video: bool = True,
+) -> dict[str, Any]:
+    """Write `<char>/orbit/guide/` and `orbit/prompt.txt` for a rig that carries its own skeleton,
+    in the layout `orbit run` and `OrbitVDTMProxy` read."""
+    from . import orbit_guide as og
+    from .orbit import ORBIT_DIR
+
+    rig = get_rig(rig_id)
+    joints, prims = _rig_guide_parts(rig)
+    size = int(size or og.DEFAULT_SIZE)
+    frames = int(frames or og.DEFAULT_FRAMES)
+    record_path = char_dir / "reference.json"
+    record = json.loads(record_path.read_text()) if record_path.exists() else {}
+    source = source or (char_dir / "source.png")
+    if not source.exists():
+        raise ValueError(f"{char_dir}: no reference painting; pass --source or run `orbit reference` first.")
+    subject = subject or record.get("subject")
+    if not subject and not prompt:
+        raise ValueError(f"{char_dir}: pass --subject (what the creature is) or --prompt.")
+
+    orbit_dir = char_dir / ORBIT_DIR
+    guide_dir = orbit_dir / "guide"
+    for sub in ("shaded", "depth"):
+        (guide_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    lo, hi = _prim_bounds(prims)
+    target = np.array([0.0, 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])], dtype=np.float64)
+    # A quadruped is longer than it is tall, so every side of the orbit must fit, not only its height.
+    reach = float(np.linalg.norm(np.maximum(hi - target, target - lo)[[0, 2]]))
+    ortho_scale = max(float(hi[1] - lo[1]), 2.0 * reach) / og.FIGURE_FILL_FRAC
+
+    cams: list[dict[str, Any]] = []
+    for f in range(frames):
+        cam = og.make_ortho_camera(-360.0 * f / max(1, frames - 1), float(pitch_deg), target, ortho_scale)
+        cam["frame"] = f
+        shaded, depth_u8, _, _ = og.render_frame_analytic(prims, cam, size, lighting=lighting)
+        Image.fromarray(shaded, "RGB").save(guide_dir / "shaded" / f"{f:03d}.png")
+        Image.fromarray(depth_u8, "L").save(guide_dir / "depth" / f"{f:03d}.png")
+        cams.append(cam)
+    if encode_video:
+        og._encode_lossless_mp4(guide_dir / "shaded", guide_dir / "shaded.mp4")
+        og._encode_lossless_mp4(guide_dir / "depth", guide_dir / "depth.mp4")
+    og.prepare_reference_painting(source, guide_dir / "ref_front.png", size=size)
+
+    doc = {
+        "spec": "puppet-orbit-guide/1",
+        "rig": rig.id,
+        "template_id": None,
+        "size": size,
+        "frames": frames,
+        "path": "level",
+        "pitch_deg": pitch_deg,
+        "lighting": lighting,
+        "hands": "open",
+        "backdrop": list(og.DEFAULT_BACKDROP),
+        "figure_height_m": round(float(hi[1] - lo[1]), 5),
+        "target": [round(float(x), 6) for x in target],
+        "ortho_scale": round(ortho_scale, 6),
+        "joints_m": {k: [round(float(x), 5) for x in v] for k, v in joints.items()},
+        "refs": {"front": "ref_front.png"},
+        "cameras": cams,
+    }
+    (guide_dir / "cameras.json").write_text(json.dumps(doc, indent=2) + "\n")
+    text = prompt or compose_rig_orbit_prompt(rig, subject, pitch_deg=pitch_deg, style_desc=str(record.get("style_suffix", "")))
+    (orbit_dir / "prompt.txt").write_text(text.strip() + "\n")
+    summary = {
+        "status": "ok",
+        "rig": rig.id,
+        "guide_dir": str(guide_dir),
+        "frames": frames,
+        "size": size,
+        "pitch_deg": pitch_deg,
+        "ortho_scale": round(ortho_scale, 4),
+        "guide_sha": hashlib.sha256((guide_dir / "cameras.json").read_bytes()).hexdigest()[:16],
+        "prompt_file": str(orbit_dir / "prompt.txt"),
+    }
+    (guide_dir / "guide.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
+def paint_rig_reference(
+    char_dir: Path,
+    rig_id: str,
+    host: str,
+    *,
+    subject: str,
+    style: str = "retro-dark-fantasy",
+    seeds: tuple[int, ...] = (2001, 2002, 2003),
+    az_deg: float = -40.0,
+    pitch_deg: float = 10.0,
+    size: int = 1024,
+    denoise: float | None = None,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """Paint reference drafts of a creature over its rig mannequin seen three-quarters on.
+
+    The mannequin fixes the stance and proportions the orbit guide will ask for; the style's
+    img2img repaints it. Drafts land in `candidates/`; `pick_rig_reference` makes one `source.png`.
+    """
+    from . import comfy
+    from . import orbit_guide as og
+    from .generate import load_style
+
+    rig = get_rig(rig_id)
+    joints, prims = _rig_guide_parts(rig)
+    st = load_style(style)
+    lo, hi = _prim_bounds(prims)
+    target = 0.5 * (lo + hi)
+    cam = og.make_ortho_camera(az_deg, pitch_deg, target, float(np.linalg.norm(hi - lo)) / og.FIGURE_FILL_FRAC)
+    shaded, _, _, _ = og.render_frame_analytic(prims, cam, size, lighting="even")
+    (char_dir / "candidates").mkdir(parents=True, exist_ok=True)
+    mannequin = char_dir / "mannequin.png"
+    Image.fromarray(shaded, "RGB").save(mannequin)
+
+    prompt = (
+        f"{st['prefix']} {subject}, full-body creature standing on all four legs, seen three-quarters from the front, "
+        "head toward the viewer, all four legs and the tail clearly visible and apart, "
+        "isolated on a plain flat solid pure bright green background (#00FF00), no floor shadow, no text, no border "
+        f"{st['suffix']}"
+    )
+    use_denoise = float(denoise if denoise is not None else st["denoise"])
+    remote = comfy.upload(host, mannequin)
+    drafts: dict[str, str] = {}
+    for seed in seeds:
+        out = char_dir / "candidates" / f"seed-{seed}.png"
+        comfy.run(host, comfy.img2img_graph(st, remote, prompt, int(seed), use_denoise), out)
+        drafts[str(seed)] = str(out.relative_to(char_dir))
+    record = {
+        "spec": "puppet-rig-reference/1",
+        "name": name or char_dir.name,
+        "rig": rig.id,
+        "style": st,
+        "style_suffix": st["suffix"],
+        "subject": subject,
+        "prompt": prompt,
+        "view": {"az_deg": az_deg, "pitch_deg": pitch_deg, "size": size},
+        "denoise": use_denoise,
+        "host": host,
+        "candidates": drafts,
+        "picked": None,
+    }
+    (char_dir / "reference.json").write_text(json.dumps(record, indent=2) + "\n")
+    return {"status": "ok", "rig": rig.id, "drafts": drafts, "record": str(char_dir / "reference.json")}
+
+
+def pick_rig_reference(char_dir: Path, seed: int) -> dict[str, Any]:
+    path = char_dir / "reference.json"
+    record = json.loads(path.read_text())
+    rel = record["candidates"].get(str(seed))
+    if rel is None:
+        raise ValueError(f"{char_dir}: no reference draft with seed {seed}; have {sorted(record['candidates'])}")
+    shutil.copy2(char_dir / rel, char_dir / "source.png")
+    record["picked"] = int(seed)
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    return {"status": "ok", "picked": int(seed), "source": str(char_dir / "source.png")}
+
+
+def build_cutout_bank(char_dir: Path, *, step: int = 3) -> dict[str, Any]:
+    """Cut the orbit frames into `<char>/orbit/bank/cutouts/` with the manifest VDTM reads.
+
+    The humanoid bank also segments every frame into puppet parts for the 2D rigs; a rig with no
+    2D stage needs only the keyed frames.
+    """
+    from .orbit import FACING_NAMES, ORBIT_DIR, cutout_orbit_frame
+
+    orbit_dir = char_dir / ORBIT_DIR
+    run_path = orbit_dir / "run.json"
+    run_rec = json.loads(run_path.read_text()) if run_path.exists() else {}
+    guide_dir = Path(run_rec["guide_dir"]) if run_rec.get("guide_dir") else orbit_dir / "guide"
+    cam_doc = json.loads((guide_dir / "cameras.json").read_text())
+    cam_by_f = {int(c["frame"]): c for c in cam_doc["cameras"]}
+    frame_files = sorted((orbit_dir / "frames").glob("*.png"))
+    if not frame_files:
+        raise FileNotFoundError(f"No orbit frames in {orbit_dir / 'frames'}; run `puppet-studio orbit run` first.")
+
+    n_total = len(frame_files)
+    canonical = [round(i * (n_total - 1) / 8) for i in range(8)] if n_total >= 8 else list(range(n_total))
+    sampled = sorted(set(range(0, max(1, n_total - 1), max(1, step))) | set(canonical))
+    sampled = [f for f in sampled if f < n_total and f in cam_by_f]
+
+    bank_dir = orbit_dir / "bank"
+    if bank_dir.exists():
+        shutil.rmtree(bank_dir)
+    (bank_dir / "cutouts").mkdir(parents=True)
+    for f in sampled:
+        cutout_orbit_frame(Image.open(frame_files[f])).save(bank_dir / "cutouts" / f"f{f:02d}.png")
+    manifest = {
+        "spec": "puppet-orbit-bank/1",
+        "rig": cam_doc.get("rig", "humanoid"),
+        "guide_dir": str(guide_dir.resolve()),
+        "size": int(cam_doc["size"]),
+        "pitch_deg": float(cam_doc["pitch_deg"]),
+        "target": cam_doc["target"],
+        "ortho_scale": float(cam_doc["ortho_scale"]),
+        "joints_m": cam_doc["joints_m"],
+        "sample_frames": sampled,
+        "facing_frames": {FACING_NAMES[i]: canonical[i] for i in range(min(8, len(canonical)))},
+        "frame_iou": {},
+        "parts": {},
+    }
+    (bank_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return {"status": "ok", "rig": manifest["rig"], "bank_dir": str(bank_dir), "angles": len(sampled), "facing_frames": manifest["facing_frames"]}

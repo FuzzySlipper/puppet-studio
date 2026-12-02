@@ -29,26 +29,16 @@ import numpy as np
 from PIL import Image
 
 from .orbit import ORBIT_DIR
-from .orbit_bake import CLIP_DEFAULTS, pose_skeleton_3d, sample_clip_pose
 from .orbit_guide import make_ortho_camera
+from .orbit_vdtm_rig import HumanoidRig
 from .orbit_vdtm import (
-    VDTM_BONES,
     VDTM_DIR,
     OrbitVDTMProxy,
-    _vdtm_bone_segments,
     project_verts_ortho,
     rasterize_gbuffer,
 )
 
-REGIONS: dict[str, tuple[str, ...]] = {
-    "head": ("head",),
-    "torso": ("pelvis", "spine1", "spine2"),
-    "arm_r": ("upperarm_r", "forearm_r"),
-    "arm_l": ("upperarm_l", "forearm_l"),
-    "leg_r": ("thigh_r", "shin_r", "foot_r"),
-    "leg_l": ("thigh_l", "shin_l", "foot_l"),
-}
-REGION_NAMES = tuple(REGIONS)
+REGION_NAMES = tuple(HumanoidRig.regions)
 
 # A surface point whose colour jumps by more than this many 8-bit levels in one step reads as a pop.
 HARD_SWITCH_LEVELS = 32.0
@@ -60,10 +50,6 @@ FALLBACK_DOMINATES = 0.5
 # Geometry further than this many capsule radii from every bone is "loose": cloth, armour bulk, wings.
 LOOSE_CAPSULE_RADII = 1.5
 BEHIND_TORSO_M = 0.12
-_REST_PARTS = (
-    "torso", "head", "upperarm_r", "forearm_r", "upperarm_l", "forearm_l",
-    "thigh_r", "shin_r", "thigh_l", "shin_l",
-)
 
 
 def _r(x: float, nd: int = 4) -> float:
@@ -78,11 +64,16 @@ def _wpercentile(vals: np.ndarray, w: np.ndarray, q: float) -> float:
     return float(vals[order][min(len(vals) - 1, int(np.searchsorted(cw, q * cw[-1])))])
 
 
+def _region_names(proxy: Any) -> tuple[str, ...]:
+    return tuple(proxy.rig.regions)
+
+
 def _tri_regions(proxy: OrbitVDTMProxy) -> np.ndarray:
-    bone_region = np.empty(len(VDTM_BONES), dtype=np.int32)
-    for ri, rname in enumerate(REGION_NAMES):
-        for b in REGIONS[rname]:
-            bone_region[VDTM_BONES.index(b)] = ri
+    bones = tuple(proxy.rig.bones)
+    bone_region = np.zeros(len(bones), dtype=np.int32)
+    for ri, members in enumerate(proxy.rig.regions.values()):
+        for b in members:
+            bone_region[bones.index(b)] = ri
     dom_bone = proxy.bone_ids[proxy.F, 0]
     dom_w = proxy.bone_w[proxy.F, 0]
     pick = np.argmax(dom_w, axis=1)
@@ -151,8 +142,9 @@ def _visible_tris(V_live: np.ndarray, F: np.ndarray, cam: dict[str, Any], size: 
 class _Continuity:
     """Accumulates colour change of fixed surface points between consecutive samples."""
 
-    def __init__(self, tri_region: np.ndarray):
+    def __init__(self, tri_region: np.ndarray, names: tuple[str, ...] = REGION_NAMES):
         self.tri_region = tri_region
+        self.names = names
         self.prev: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.labels: list[float] = []
         self.step_mean: list[float] = []
@@ -187,7 +179,7 @@ class _Continuity:
         reg = np.concatenate(self.regions)
         i_worst, i_hard = int(np.argmax(means)), int(np.argmax(hard))
         by_region: dict[str, Any] = {}
-        for ri, rname in enumerate(REGION_NAMES):
+        for ri, rname in enumerate(self.names):
             m = reg == ri
             if np.any(m):
                 by_region[rname] = {
@@ -230,7 +222,7 @@ def _coverage(proxy: OrbitVDTMProxy, tri_region: np.ndarray) -> dict[str, Any]:
     unseen = ~np.any(_valid_views(proxy, tv.mean(axis=1)) & (facing > 0.1), axis=1)
     by_region = {
         rname: _r(area2[unseen & (tri_region == ri)].sum() / max(float(area2[tri_region == ri].sum()), 1e-12))
-        for ri, rname in enumerate(REGION_NAMES)
+        for ri, rname in enumerate(_region_names(proxy))
         if np.any(tri_region == ri)
     }
     return {
@@ -244,8 +236,9 @@ def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, b
     res = proxy.tex_res
     R_id = np.broadcast_to(np.eye(3), (len(proxy.V_rest), 3, 3))
     view_mae: list[float] = []
-    reg_sum = np.zeros(len(REGION_NAMES))
-    reg_cnt = np.zeros(len(REGION_NAMES))
+    names = _region_names(proxy)
+    reg_sum = np.zeros(len(names))
+    reg_cnt = np.zeros(len(names))
     worst_block: dict[str, Any] = {"mae": 0.0}
     fb_n = fb_err = fb_weight = rest_n = rest_err = 0.0
     has_fallback = False
@@ -292,10 +285,10 @@ def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, b
             worst_block = {
                 "mae": _r(b_mae[by, bx], 2),
                 "frame": int(proxy.view_frames[c]),
-                "region": REGION_NAMES[int(np.bincount(tri_region[t_b[t_b >= 0]]).argmax())],
+                "region": names[int(np.bincount(tri_region[t_b[t_b >= 0]]).argmax())],
                 "at_uv": [_r((bx + 0.5) * block / res, 3), _r((by + 0.5) * block / res, 3)],
             }
-    by_region = {REGION_NAMES[i]: _r(reg_sum[i] / reg_cnt[i], 2) for i in range(len(REGION_NAMES)) if reg_cnt[i] > 0}
+    by_region = {names[i]: _r(reg_sum[i] / reg_cnt[i], 2) for i in range(len(names)) if reg_cnt[i] > 0}
     return {
         "mae": _r(np.mean(view_mae), 2) if view_mae else None,
         "worst_view_mae": _r(np.max(view_mae), 2) if view_mae else None,
@@ -313,7 +306,7 @@ def _own_view(proxy: OrbitVDTMProxy, tri_region: np.ndarray, sharpness: float, b
 
 def _rotation(proxy: OrbitVDTMProxy, tri_region: np.ndarray, pitch: float, step_deg: float, sharpness: float, size: int) -> dict[str, Any]:
     R_id = np.broadcast_to(np.eye(3), (len(proxy.V_rest), 3, 3))
-    acc = _Continuity(tri_region)
+    acc = _Continuity(tri_region, _region_names(proxy))
     n = int(round(360.0 / step_deg))
     for k in range(n + 1):
         az = -k * step_deg
@@ -329,15 +322,15 @@ def _rotation(proxy: OrbitVDTMProxy, tri_region: np.ndarray, pitch: float, step_
 def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float, az: float, substeps: int, sharpness: float, size: int) -> dict[str, Any]:
     cam = make_ortho_camera(az, pitch, proxy.target, proxy.ortho_scale * 1.18)
     v_to_cam = np.asarray(cam["v_to_cam"], dtype=np.float64)
-    acc = _Continuity(tri_region)
-    n = int(CLIP_DEFAULTS[clip]["frames"]) * substeps
+    acc = _Continuity(tri_region, _region_names(proxy))
+    n = int(proxy.rig.clips[clip]["frames"]) * substeps
     cen_rest = proxy.V_rest[proxy.F].mean(axis=1)
     fallback: list[float] = []
     zero_align: list[float] = []
     baked: list[float] = []
     for k in range(n):
         phase = k / float(n)
-        V_live, R_vert = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, phase)))
+        V_live, R_vert = proxy.skin_pose(proxy.rig.sample_pose(proxy.rest_joints, clip, phase))
         vis, w = _visible_tris(V_live, proxy.F, cam, size)
         idx = np.nonzero(vis)[0]
         rgb = np.zeros((len(proxy.F), 3), dtype=np.float32)
@@ -368,24 +361,23 @@ def _clip(proxy: OrbitVDTMProxy, tri_region: np.ndarray, clip: str, pitch: float
 def _zones(proxy: OrbitVDTMProxy) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """`(edges, rest_lengths, edge_zone_masks, triangle_zone_masks)`. Zones are positional
     heuristics, not a cloth mask: `below_pelvis` is where a skirt or robe hangs and
-    `behind_torso` where a cape does."""
+    `behind_torso` where a cape does. Both are empty on a rig with no upright torso."""
     F, V = proxy.F, proxy.V_rest
     E = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
     L0 = np.maximum(np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1), 1e-9)
     off_bone = np.full(len(V), np.inf)
-    for a, b, rad in _vdtm_bone_segments(proxy.rest_joints).values():
+    for a, b, rad in proxy.rig.segments(proxy.rest_joints, V).values():
         ab = b - a
         t = np.clip(((V - a) @ ab) / max(float(ab @ ab), 1e-8), 0.0, 1.0)
         off_bone = np.minimum(off_bone, np.linalg.norm(V - (a + t[:, None] * ab), axis=1) / max(rad, 0.04))
     loose = off_bone > LOOSE_CAPSULE_RADII
-    pelvis_y = 0.5 * float(proxy.rest_joints["r_hip"][1] + proxy.rest_joints["l_hip"][1])
-    neck_z = float(proxy.rest_joints["neck"][2])
-    verts = {
-        "all": np.ones(len(V), dtype=bool),
-        "loose": loose,
-        "below_pelvis": loose & (V[:, 1] < pelvis_y),
-        "behind_torso": loose & (V[:, 2] < neck_z - BEHIND_TORSO_M),
-    }
+    verts = {"all": np.ones(len(V), dtype=bool), "loose": loose}
+    if "r_hip" in proxy.rest_joints:
+        pelvis_y = 0.5 * float(proxy.rest_joints["r_hip"][1] + proxy.rest_joints["l_hip"][1])
+        verts["below_pelvis"] = loose & (V[:, 1] < pelvis_y)
+        verts["behind_torso"] = loose & (V[:, 2] < float(proxy.rest_joints["neck"][2]) - BEHIND_TORSO_M)
+    else:
+        verts["below_pelvis"] = verts["behind_torso"] = np.zeros(len(V), dtype=bool)
     return (
         E,
         L0,
@@ -400,11 +392,11 @@ def _stretch(proxy: OrbitVDTMProxy, clip: str, substeps: int = 2) -> dict[str, A
     rest_tv = proxy.V_rest[F]
     rest_fn = np.cross(rest_tv[:, 1] - rest_tv[:, 0], rest_tv[:, 2] - rest_tv[:, 0])
     tri_area = 0.5 * np.linalg.norm(rest_fn, axis=1)
-    n = int(CLIP_DEFAULTS[clip]["frames"]) * substeps
+    n = int(proxy.rig.clips[clip]["frames"]) * substeps
     ratios = np.empty((n, len(E)), dtype=np.float32)
     flipped = np.empty((n, len(F)), dtype=bool)
     for k in range(n):
-        V_live, R_vert = proxy.skin_pose(pose_skeleton_3d(proxy.rest_joints, sample_clip_pose(clip, k / float(n))))
+        V_live, R_vert = proxy.skin_pose(proxy.rig.sample_pose(proxy.rest_joints, clip, k / float(n)))
         ratios[k] = np.linalg.norm(V_live[E[:, 0]] - V_live[E[:, 1]], axis=1) / L0
         tv = V_live[F]
         live_fn = np.cross(tv[:, 1] - tv[:, 0], tv[:, 2] - tv[:, 0])
@@ -431,7 +423,7 @@ def _stretch(proxy: OrbitVDTMProxy, clip: str, substeps: int = 2) -> dict[str, A
 
 def _save_worst_step(proxy: OrbitVDTMProxy, rot: dict[str, Any], sharpness: float, out_dir: Path, name: str) -> list[str]:
     """Render the two frames either side of the worst rotation step plus a 4x amplified difference."""
-    rest = (dict(proxy.rest_joints), {p: np.eye(3) for p in _REST_PARTS}, {})
+    rest = proxy.rig.rest_pose(proxy.rest_joints)
     az1 = float(rot["hard_switch_area"]["at"])
     az0 = az1 + float(rot["step_deg"])
     ims = [
@@ -471,6 +463,7 @@ def vdtm_quality_report(
     tri_region = _tri_regions(proxy)
     rep: dict[str, Any] = {
         "name": char_dir.name,
+        "rig": proxy.rig.id,
         "sharpness": sharpness,
         "triangles": int(len(proxy.F)),
         "views": len(proxy.view_frames),

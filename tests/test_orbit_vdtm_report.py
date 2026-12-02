@@ -137,6 +137,7 @@ class TestVdtmQualityReport(unittest.TestCase):
                 self.assertLessEqual(frac, 1.0)
             self.assertGreaterEqual(rep["clips"][0]["no_valid_view"]["max"], rep["clips"][0]["no_aligned_view"]["max"])
             self.assertIn(rep["own_view"]["worst_region"], orbit_vdtm_report.REGION_NAMES)
+            self.assertEqual(rep["rig"], "humanoid")
             self.assertLess(rep["own_view"]["mae"], 60.0)
             self.assertTrue(all(Path(p).exists() for p in rep["frames"]))
 

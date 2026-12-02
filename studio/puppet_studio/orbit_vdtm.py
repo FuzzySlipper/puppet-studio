@@ -36,7 +36,7 @@ from scipy.sparse.linalg import spsolve
 
 from . import comfy
 from .orbit import FACING_NAMES, FACING_YAWS, ORBIT_DIR
-from .orbit_bake import CLIP_DEFAULTS, CLIPS, load_weapon_sprite, pose_skeleton_3d, sample_clip_pose
+from .orbit_bake import load_weapon_sprite
 from .orbit_guide import make_ortho_camera, project_point
 from .pipeline import _run_core
 
@@ -672,14 +672,18 @@ def align_proxy_to_orbit(
     facing_frames: dict[str, int],
     *,
     align_sz: int = 128,
+    height_m: float = 1.72,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Align raw Hunyuan3D-2mv mesh to calibrated 8-view H3 orbit cutouts via exact filled-triangle silhouette IoU."""
+    """Align raw Hunyuan3D-2mv mesh to calibrated 8-view H3 orbit cutouts via exact filled-triangle silhouette IoU.
+
+    `height_m` is the standing height the mesh is first scaled to, the rig's own for a body that
+    is not a 1.72 m biped."""
     vmin, vmax = V.min(0), V.max(0)
     V0 = V.copy()
     V0[:, 0] -= 0.5 * (vmin[0] + vmax[0])
     V0[:, 2] -= 0.5 * (vmin[2] + vmax[2])
     V0[:, 1] -= vmin[1]
-    V0 *= 1.72 / max(float(vmax[1] - vmin[1]), 1e-4)
+    V0 *= height_m / max(float(vmax[1] - vmin[1]), 1e-4)
 
     test_fs = [int(facing_frames[fn]) for fn in FACING_NAMES if fn in facing_frames]
     masks = {}
@@ -1220,6 +1224,9 @@ class OrbitVDTMProxy:
         self.pitch_deg = float(self.manifest["pitch_deg"])
         self.target = np.array(self.manifest["target"], dtype=np.float64)
         self.ortho_scale = float(self.manifest["ortho_scale"])
+        from .orbit_vdtm_rig import get_rig, rig_id_for_proxy
+
+        self.rig = get_rig(rig_id_for_proxy(self.manifest, proxy_glb))
 
         # Load or align proxy mesh
         if cache_align is not None and cache_align.exists():
@@ -1230,7 +1237,8 @@ class OrbitVDTMProxy:
         else:
             V_raw, F_raw = load_glb_trimesh(proxy_glb)
             self.V_rest, self.align_info = align_proxy_to_orbit(
-                V_raw, F_raw, bank_dir, self.cam_by_f, self.manifest["facing_frames"]
+                V_raw, F_raw, bank_dir, self.cam_by_f, self.manifest["facing_frames"],
+                height_m=self.rig.align_height(self.rest_joints),
             )
             self.F = F_raw
             if cache_align is not None:
@@ -1239,18 +1247,10 @@ class OrbitVDTMProxy:
                 cache_align.with_suffix(".json").write_text(json.dumps(self.align_info, indent=2) + "\n")
 
         self.N_rest = compute_vertex_normals(self.V_rest, self.F)
-        self.bone_ids, self.bone_w = compute_laplacian_skin_weights(self.V_rest, self.F, self.rest_joints)
+        self.bone_ids, self.bone_w = self.rig.skin_weights(self.V_rest, self.F, self.rest_joints)
 
-        # Precompute bone-region triangle masks (`head` vs `body`) for modular shared-guide VDTM swaps
-        head_bi = VDTM_BONES.index("head")
-        neck_y = float(self.rest_joints["neck"][1])
-        v_is_head = (self.bone_ids[:, 0] == head_bi) & (self.V_rest[:, 1] > neck_y + 0.005)
-        v_strict_head = (self.bone_ids[:, 0] == head_bi) & (self.V_rest[:, 1] > neck_y + 0.025)
-        f_head_cnt = v_is_head[self.F].sum(axis=1)
-        f_strict_cnt = v_strict_head[self.F].sum(axis=1)
-        self.head_tri_mask = f_head_cnt >= 1
-        # Keep a tiny 2cm collar overlap on body so swapped heads seat seamlessly inside collars/pauldrons
-        self.body_tri_mask = f_strict_cnt < 3
+        # Bone-region triangle masks (`head` vs `body`) for modular shared-guide VDTM swaps
+        self.head_tri_mask, self.body_tri_mask = self.rig.head_split(self.V_rest, self.F, self.bone_ids, self.rest_joints)
 
         # Load unbaked H3 orbit cutouts (default all 24 sampled angles, scaled to `tex_res` for fast crisp sampling)
         sample_fs = self.manifest["sample_frames"][::max(1, view_step)]
@@ -1313,7 +1313,7 @@ class OrbitVDTMProxy:
         pose_state: tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]],
     ) -> tuple[np.ndarray, np.ndarray]:
         """Apply volume-preserving 14-bone Dual Quaternion Skinning (DQS) -> `(V_live_Nx3, R_vert_Nx3x3)`."""
-        qr_b, qd_b = _pose_to_dual_quats(self.rest_joints, pose_state)
+        qr_b, qd_b = self.rig.bone_dual_quats(self.rest_joints, pose_state)
 
         # Blend hierarchy-aligned dual quaternions smoothly across the mesh (no discontinuous per-vertex sign flip)
         qr_sum = np.zeros((len(self.V_rest), 4), dtype=np.float64)
@@ -1513,7 +1513,7 @@ class OrbitVDTMProxy:
                 zbuf[hy, hx] = np.maximum(zbuf[hy, hx], zbuf_h[hy, hx])
 
         # Depth-aware 3D weapon compositing against the exact proxy mesh Z-buffer!
-        if weapon is not None:
+        if weapon is not None and self.rig.weapon_socket(pose_state) is not None:
             from .orbit_bake import _warp_weapon_pm
 
             sword_3d = pose_state[2]
@@ -1546,12 +1546,7 @@ class OrbitVDTMProxy:
         rgb_out = np.where(a > 1e-3, canvas_pm[..., :3] * (255.0 / safe_a), 0.0)
         out = np.concatenate([rgb_out, a], axis=-1).clip(0, 255).astype(np.uint8)
 
-        feet_3d = np.array([
-            0.5 * (self.rest_joints["r_ankle"][0] + self.rest_joints["l_ankle"][0]),
-            0.0,
-            0.5 * (self.rest_joints["r_ankle"][2] + self.rest_joints["l_ankle"][2]),
-        ], dtype=np.float64)
-        fx, fy, _ = project_point(feet_3d, cam, size)
+        fx, fy, _ = project_point(self.rig.ground_anchor(self.rest_joints), cam, size)
         return Image.fromarray(out, "RGBA"), (fx, fy)
 
 
@@ -1576,8 +1571,6 @@ def bake_vdtm_sheet(
 ) -> dict[str, Any]:
     """Bake an 8-direction sprite sheet using 14-bone DQS Bone-Local VDTM (with optional modular
     `outfit_dir` body swap and `head_dir` head/helmet swap on shared-guide proxies)."""
-    if mocap_path is None and clip not in CLIPS:
-        raise ValueError(f"Unknown clip {clip!r}; expected one of {CLIPS} or pass --mocap")
     body_root = outfit_dir or char_dir
     b_dir = bank_dir if outfit_dir is None and bank_dir is not None else (body_root / ORBIT_DIR / "bank")
     vdir = body_root / ORBIT_DIR / VDTM_DIR
@@ -1595,6 +1588,11 @@ def bake_vdtm_sheet(
             raise FileNotFoundError(f"Modular head VDTM proxy not found at {h_glb}; run `orbit vdtm-proxy` on {eff_head_dir}.")
         head_proxy = OrbitVDTMProxy(eff_head_dir / ORBIT_DIR / "bank", h_glb, cache_align=h_vdir / "aligned_mesh.npz")
     weapon = load_weapon_sprite(weapon_path) if weapon_path is not None else None
+    rig = proxy.rig
+    if mocap_path is None and clip not in rig.clips:
+        raise ValueError(f"Unknown clip {clip!r} for the {rig.id} rig; expected one of {tuple(rig.clips)} or pass --mocap")
+    if mocap_path is not None and rig.id == "quadruped":
+        raise ValueError("Mocap retargeting is humanoid only; the quadruped rig plays its built-in clips.")
 
     mocap_poses = None
     if mocap_path is not None:
@@ -1608,7 +1606,7 @@ def bake_vdtm_sheet(
         use_fps = fps or mfps
         clip_label = clip if clip and clip != "walk" else rmc.lower().replace(" ", "_")
     else:
-        cdef = CLIP_DEFAULTS[clip]
+        cdef = rig.clips[clip]
         n_frames = frames_count or int(cdef["frames"])
         use_fps = fps or int(cdef["fps"])
         clip_label = clip
@@ -1629,9 +1627,7 @@ def bake_vdtm_sheet(
             if mocap_poses is not None:
                 pstate = mocap_poses[fi]
             else:
-                pp = sample_clip_pose(clip, fi / float(n_frames))
-                pp["weapon_hand"] = weapon_hand
-                pstate = pose_skeleton_3d(proxy.rest_joints, pp)
+                pstate = rig.sample_pose(proxy.rest_joints, clip, fi / float(n_frames), weapon_hand=weapon_hand)
             im, anc = proxy.render_vdtm_frame(
                 pstate, cam_az_deg=az, pitch_deg=pitch_deg, size=render_sz, weapon=weapon, head_proxy=head_proxy,
             )
@@ -1665,7 +1661,7 @@ def bake_vdtm_sheet(
     sheet = Image.new("RGBA", (cols * fw, rows * fh), (0, 0, 0, 0))
     m_frames: list[dict[str, Any]] = []
     per_facing_frames: dict[str, list[tuple[int, Image.Image, float, float]]] = {}
-    is_loop = bool(CLIP_DEFAULTS.get(clip, {}).get("loop", True)) if mocap_poses is None else False
+    is_loop = bool(rig.clips.get(clip, {}).get("loop", True)) if mocap_poses is None else False
     for idx, (fname, fi, im, (fx, fy)) in enumerate(raw_frames):
         crop = im.crop((x0, y0, x1, y1)).resize((fw, fh), Image.LANCZOS)
         crop.save(target_dir / "frames" / f"f_{idx:04d}.png")
@@ -1834,6 +1830,7 @@ def export_rvdtm(
         b_dir, p_glb, view_step=view_step, tex_res=use_tex_res, depth_res=use_depth_res,
         cache_align=vdir / "aligned_mesh.npz",
     )
+    rig = proxy.rig
     n_v = len(proxy.V_rest)
     if n_v > 65535:
         raise ValueError(f"Proxy mesh has {n_v} vertices (> 65535 u16 index limit); remesh with --tris <= 20000.")
@@ -1975,10 +1972,14 @@ def export_rvdtm(
         pose_list: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]],
     ) -> None:
         rows: list[np.ndarray] = []
+        has_weapon = all(rig.weapon_socket(ps) is not None for ps in pose_list)
         for pstate in pose_list:
-            qr_b, qd_b = _pose_to_dual_quats(proxy.rest_joints, pstate)
+            qr_b, qd_b = rig.bone_dual_quats(proxy.rest_joints, pstate)
             dq_flat = np.concatenate([qr_b, qd_b], axis=1).astype("<f4").ravel()
-            sw = pstate[2]
+            if not has_weapon:
+                rows.append(dq_flat)
+                continue
+            sw = rig.weapon_socket(pstate)
             side_v = sw.get("side")
             if side_v is None:
                 side_v = _norm(np.cross(sw["dir"], sw["flat"]))
@@ -1996,24 +1997,22 @@ def export_rvdtm(
             "fps": float(fps_val),
             "looping": bool(looping),
             "frame_count": len(pose_list),
-            "has_weapon": True,
+            "has_weapon": has_weapon,
             "chunk": _append_chunk(raw_c),
         })
 
     for cname in clips:
-        if cname not in CLIPS:
-            raise ValueError(f"Unknown built-in clip {cname!r}; expected one of {CLIPS}")
-        cdef = CLIP_DEFAULTS[cname]
+        if cname not in rig.clips:
+            raise ValueError(f"Unknown built-in clip {cname!r} for the {rig.id} rig; expected one of {tuple(rig.clips)}")
+        cdef = rig.clips[cname]
         nf = int(cdef["frames"])
         cfps = float(cdef["fps"])
         cloop = bool(cdef.get("loop", True))
-        poses: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]] = []
-        for fi in range(nf):
-            pp = sample_clip_pose(cname, fi / float(nf))
-            pp["weapon_hand"] = weapon_hand
-            poses.append(pose_skeleton_3d(proxy.rest_joints, pp))
+        poses = [rig.sample_pose(proxy.rest_joints, cname, fi / float(nf), weapon_hand=weapon_hand) for fi in range(nf)]
         _pack_clip_frames(cname, cfps, cloop, poses)
 
+    if mocaps and rig.id == "quadruped":
+        raise ValueError("Mocap retargeting is humanoid only; the quadruped rig plays its built-in clips.")
     if mocaps:
         from .orbit_mocap import load_mocap_clip
 
@@ -2026,13 +2025,7 @@ def export_rvdtm(
 
     # Canonical 3D attachment sockets
     rj = proxy.rest_joints
-    l_grip = rj["l_wrist"] + 0.30 * (rj["l_wrist"] - rj["l_elbow"])
-    r_grip = rj["r_wrist"] + 0.30 * (rj["r_wrist"] - rj["r_elbow"])
-    sockets = [
-        {"name": "weapon_l", "bone_index": VDTM_BONES.index("forearm_l"), "rest_pos": [float(x) for x in l_grip], "rest_dir": [0.0, 1.0, 0.0]},
-        {"name": "weapon_r", "bone_index": VDTM_BONES.index("forearm_r"), "rest_pos": [float(x) for x in r_grip], "rest_dir": [0.0, 1.0, 0.0]},
-        {"name": "head_attach", "bone_index": VDTM_BONES.index("head"), "rest_pos": [float(x) for x in rj["head"]], "rest_dir": [0.0, 1.0, 0.0]},
-    ]
+    sockets = rig.sockets(rj)
 
     # Optionally embed calibrated straight-on animated face fusion atlas (`orbit/vdtm/face_atlas.png` + `face_calib.json`)
     face_meta: dict[str, Any] | None = None
@@ -2065,7 +2058,7 @@ def export_rvdtm(
         "pitch_deg": float(proxy.pitch_deg),
         "z_min": float(z_min),
         "z_max": float(z_max),
-        "bone_names": list(VDTM_BONES),
+        "bone_names": list(rig.bones),
         "rest_joints": {k: [float(x) for x in v] for k, v in rj.items()},
         "vertex_count": n_v,
         "index_count": index_count,
@@ -2248,6 +2241,8 @@ def _build_vdtm_glb(
     bbox_min: np.ndarray,
     bbox_span: float,
     clips_data: list[tuple[str, float, bool, np.ndarray, np.ndarray]],
+    bones: tuple[str, ...] = VDTM_BONES,
+    parents: tuple[int, ...] = VDTM_BONE_PARENTS,
 ) -> bytes:
     """Assemble a spec-compliant glTF 2.0 `.glb` for Engine GPU skinning + Bone-Local VDTM shading.
 
@@ -2262,7 +2257,7 @@ def _build_vdtm_glb(
     - Hierarchical 14-bone skeleton (`pelvis` root) with `inverseBindMatrices` and all clip TRS tracks
     """
     n_v = len(V_rest)
-    n_b = len(VDTM_BONES)
+    n_b = len(bones)
 
     buf = bytearray()
     buffer_views: list[dict[str, Any]] = []
@@ -2356,15 +2351,15 @@ def _build_vdtm_glb(
 
     # Nodes: 0 = skinned mesh, 1..14 = hierarchical 14-bone skeleton (pelvis root = node 1)
     children_of: dict[int, list[int]] = {i: [] for i in range(n_b)}
-    for bi, par in enumerate(VDTM_BONE_PARENTS):
+    for bi, par in enumerate(parents):
         if par >= 0:
             children_of[par].append(1 + bi)
 
     nodes: list[dict[str, Any]] = [
         {"name": "vdtm_mesh", "mesh": 0, "skin": 0},
     ]
-    for bi, bname in enumerate(VDTM_BONES):
-        par = VDTM_BONE_PARENTS[bi]
+    for bi, bname in enumerate(bones):
+        par = parents[bi]
         t_rest = rest_pivots[bi] if par < 0 else (rest_pivots[bi] - rest_pivots[par])
         node: dict[str, Any] = {
             "name": bname,
@@ -2405,7 +2400,7 @@ def _build_vdtm_glb(
         samplers: list[dict[str, Any]] = []
         channels: list[dict[str, Any]] = []
         for bi in range(n_b):
-            par = VDTM_BONE_PARENTS[bi]
+            par = parents[bi]
             t_keys = np.empty((n_keys, 3), dtype="<f4")
             q_keys = np.empty((n_keys, 4), dtype="<f4")
             prev_q: np.ndarray | None = None
@@ -2529,8 +2524,11 @@ def export_rvdtm_engine(
     floor_y = float(bbox_min[1])
     height_m = float(max(bbox_max[1] - bbox_min[1], 1e-4))
 
-    rest_pivots = _rvdtm_rest_pivots(hdr["rest_joints"])
-    n_b = len(VDTM_BONES)
+    from .orbit_vdtm_rig import rig_for_bones
+
+    rig = rig_for_bones(hdr.get("bone_names") or VDTM_BONES)
+    rest_pivots = rig.rest_pivots(hdr["rest_joints"])
+    n_b = len(rig.bones)
 
     # Decode clips: each frame stores 14*8 dual-quat floats + optional 13 socket floats
     clips_data: list[tuple[str, float, bool, np.ndarray, np.ndarray]] = []
@@ -2560,6 +2558,7 @@ def export_rvdtm_engine(
     glb_bytes = _build_vdtm_glb(
         V_rest, N_rest, bone_ids, bone_weights, indices_body, indices_head,
         rest_pivots, bbox_min, bbox_span, clips_data,
+        bones=tuple(rig.bones), parents=tuple(rig.parents),
     )
     glb_name = f"{asset_name}.vdtm.glb"
     glb_path = out_dir / glb_name
