@@ -11,6 +11,10 @@
 
   const DEFAULT_BONE_COUNT = 14;
   const MAX_BONES = 32;
+  // View sharpness on the head bone: at 800 the head is one painting except within about half a
+  // degree of the midpoint between two paintings, where it cross-fades. At 200 that band was five
+  // degrees of every fifteen, and a face inside it is a ghosted mix. 0 turns the rule off.
+  const HEAD_SHARPNESS = 800.0;
   const DEFAULT_BONE_PARENTS = [-1, 0, 1, 2, 2, 4, 2, 6, 0, 8, 9, 0, 11, 12];
   const MAX_VIEWS = 32;
 
@@ -120,6 +124,7 @@ in vec3 v_bone_color;
 in vec4 v_fallback_rgba;
 
 uniform vec4 u_cam_dir_sharp;
+uniform float u_head_sharpness;    // view sharpness on the head bone; 0 = shade the head like the body
 uniform vec4 u_asset_params;       // x=num_views, y=z_min, z=z_max, w=occ_bias
 uniform vec4 u_view_dir_ortho[32];
 uniform vec4 u_view_right_loc[32];
@@ -192,6 +197,13 @@ void main() {
   float best_valid = 0.0;
   float best_n_facing = 0.0;
 
+  // Head rule: the two paintings nearest the camera, ranked the same way for every pixel of the
+  // head (log scores, so a high sharpness cannot underflow).
+  float h_l1 = -1e30;
+  float h_l2 = -1e30;
+  vec3 h_col1 = vec3(0.0);
+  vec3 h_col2 = vec3(0.0);
+
   for (int c = 0; c < 32; c++) {
     if (c >= num_views) break;
     vec3 v_dir = u_view_dir_ortho[c].xyz;
@@ -228,6 +240,17 @@ void main() {
       col2 = texel.rgb;
     }
 
+    float h_l = u_head_sharpness * log(max(align, 1e-4)) + log(vis_mult);
+    if (h_l > h_l1) {
+      h_l2 = h_l1;
+      h_col2 = h_col1;
+      h_l1 = h_l;
+      h_col1 = texel.rgb;
+    } else if (h_l > h_l2) {
+      h_l2 = h_l;
+      h_col2 = texel.rgb;
+    }
+
     if (is_valid) {
       best_valid = max(best_valid, align * smoothstep(0.0, 0.12, facing));
       best_n_facing = max(best_n_facing, facing);
@@ -248,6 +271,17 @@ void main() {
   float w1_raw = max(sc1, 0.0) / w_sum;
   float w1 = mix(w1_raw, 1.0, smoothstep(0.72, 0.94, w1_raw));
   vec3 rgb = col1 * w1 + col2 * (1.0 - w1);
+
+  // A face cannot take a mix of paintings: they disagree on its small features, and a mix ghosts
+  // them. Ranking by the surface's own facing also lets each cheek choose a different painting.
+  // So the head takes the one painting nearest the camera, whole, and fades to the next only
+  // within about half a degree of the midpoint between two paintings.
+  if (u_head_sharpness > 0.0) {
+    float hw1_raw = 1.0 / (1.0 + exp(h_l2 - h_l1));
+    float hw1 = mix(hw1_raw, 1.0, smoothstep(0.72, 0.94, hw1_raw));
+    vec3 head_rgb = h_col1 * hw1 + h_col2 * (1.0 - hw1);
+    rgb = mix(rgb, head_rgb, smoothstep(0.25, 0.75, v_head_weight));
+  }
 
   float view_trust = smoothstep(0.10, 0.35, best_valid);
   if (view_trust < 0.999) {
@@ -717,6 +751,7 @@ void main() {
       this.u = {
         viewProj: gl.getUniformLocation(prog, 'u_view_proj'),
         camDirSharp: gl.getUniformLocation(prog, 'u_cam_dir_sharp'),
+        headSharpness: gl.getUniformLocation(prog, 'u_head_sharpness'),
         boneQr: gl.getUniformLocation(prog, 'u_bone_qr'),
         boneQd: gl.getUniformLocation(prog, 'u_bone_qd'),
         assetParams: gl.getUniformLocation(prog, 'u_asset_params'),
@@ -738,7 +773,9 @@ void main() {
       // State
       this.body = null;
       this.head = null;
-      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0 };
+      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0, headSharpness: HEAD_SHARPNESS };
+      // false = bilinear colour (smooth when zoomed in), true = nearest (each texel a hard square).
+      this.pixelTexels = false;
       this.bg = [34 / 255, 38 / 255, 46 / 255, 1.0];
       this.anim = {
         clip: 'idle',
@@ -917,8 +954,9 @@ void main() {
           gl.RGBA, gl.UNSIGNED_BYTE, parsed.colorRgbas[i]
         );
       }
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      const colorFilter = this.pixelTexels ? gl.NEAREST : gl.LINEAR;
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, colorFilter);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, colorFilter);
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
@@ -1030,6 +1068,25 @@ void main() {
       this._disposeGpu(this.head);
       this.head = this._uploadParsed(parsed);
       return parsed;
+    }
+
+    /** Sample the view paintings unfiltered (hard texels, a pixel-art read) or bilinear (smooth). */
+    setPixelTexels(on) {
+      this.pixelTexels = !!on;
+      const gl = this.gl;
+      const filter = this.pixelTexels ? gl.NEAREST : gl.LINEAR;
+      for (const asset of [this.body, this.head]) {
+        if (!asset || !asset.colorTex) continue;
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, asset.colorTex);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, filter);
+      }
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    }
+
+    /** One painting at a time on the head (true) or the same two-painting blend as the body (false). */
+    setHeadLock(on) {
+      this.camera.headSharpness = on ? HEAD_SHARPNESS : 0.0;
     }
 
     setBackgroundHex(hex) {
@@ -1161,6 +1218,7 @@ void main() {
 
       gl.uniformMatrix4fv(this.u.viewProj, false, cam.mat);
       gl.uniform4f(this.u.camDirSharp, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2], this.camera.sharpness);
+      gl.uniform1f(this.u.headSharpness, this.camera.headSharpness);
       gl.uniform4fv(this.u.boneQr, bones.qr);
       gl.uniform4fv(this.u.boneQd, bones.qd);
       gl.uniform4f(this.u.faceEyeCells, eyeCell, eyeCell, 0.0, this.face.enabled ? this.face.strength : 0.0);

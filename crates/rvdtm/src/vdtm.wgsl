@@ -20,6 +20,8 @@ struct FrameUniforms {
     face_mouth_cells: vec4<f32>,
     // x = cos(view_fade_lo), y = cos(view_fade_hi), z = norm_fade_lo, w = norm_fade_hi
     face_angles: vec4<f32>,
+    // x = view sharpness on the head bone (0 = shade the head like the body); yzw unused
+    blend: vec4<f32>,
 }
 
 struct ViewCameraGpu {
@@ -161,6 +163,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var best_valid = 0.0;
     var best_n_facing = 0.0;
 
+    // Head rule: the two paintings nearest the camera, ranked the same way for every pixel of the
+    // head (log scores, so a high sharpness cannot underflow).
+    let head_sharpness = frame.blend.x;
+    var h_l1 = -1e30;
+    var h_l2 = -1e30;
+    var h_col1 = vec3<f32>(0.0);
+    var h_col2 = vec3<f32>(0.0);
+
     for (var c = 0u; c < num_views; c = c + 1u) {
         let vc = asset.views[c];
         let v_dir = vc.v_to_cam_ortho.xyz;
@@ -197,6 +207,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             col2 = texel.rgb;
         }
 
+        let h_l = head_sharpness * log(max(align, 1e-4)) + log(vis_mult);
+        if h_l > h_l1 {
+            h_l2 = h_l1;
+            h_col2 = h_col1;
+            h_l1 = h_l;
+            h_col1 = texel.rgb;
+        } else if h_l > h_l2 {
+            h_l2 = h_l;
+            h_col2 = texel.rgb;
+        }
+
         if is_valid {
             best_valid = max(best_valid, align * smoothstep(0.0, 0.12, facing));
             best_n_facing = max(best_n_facing, facing);
@@ -217,6 +238,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let w1_raw = max(sc1, 0.0) / w_sum;
     let w1 = mix(w1_raw, 1.0, smoothstep(0.72, 0.94, w1_raw));
     var rgb = col1 * w1 + col2 * (1.0 - w1);
+
+    // A face cannot take a mix of paintings: they disagree on its small features, and a mix ghosts
+    // them. Ranking by the surface's own facing also lets each cheek choose a different painting.
+    // So the head takes the one painting nearest the camera, whole, and fades to the next only
+    // within about half a degree of the midpoint between two paintings.
+    if head_sharpness > 0.0 {
+        let hw1_raw = 1.0 / (1.0 + exp(h_l2 - h_l1));
+        let hw1 = mix(hw1_raw, 1.0, smoothstep(0.72, 0.94, hw1_raw));
+        let head_rgb = h_col1 * hw1 + h_col2 * (1.0 - hw1);
+        rgb = mix(rgb, head_rgb, smoothstep(0.25, 0.75, in.head_weight));
+    }
 
     // Two-stage soft fallback (#11335): foreshortened limbs glide into top-2 unoccluded normal-aligned
     // views; truly unseen surfaces (armpits/flanks) glide into baked per-vertex fallback RGB.

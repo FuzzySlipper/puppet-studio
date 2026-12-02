@@ -1313,6 +1313,12 @@ def _bake_fallback_volume_rgba(
     return Image.fromarray(img, "RGBA")
 
 
+# View sharpness on the head bone (the body's is 10). At 800 the head is one painting except
+# within about half a degree of the midpoint between two paintings; at 200 that cross-fade band was
+# five degrees of every fifteen. Matches `HEAD_SHARPNESS` in `crates/rvdtm` and the web viewer.
+HEAD_SHARPNESS = 800.0
+
+
 class OrbitVDTMProxy:
     """Aligned & Laplacian-skinned proxy mesh paired with an unbaked 24-angle H3 orbit painting bank."""
 
@@ -1556,8 +1562,12 @@ class OrbitVDTMProxy:
         R_vert: np.ndarray,
         v_to_cam: np.ndarray,
         sharpness: float,
+        head_sharpness: float = HEAD_SHARPNESS,
     ) -> np.ndarray:
-        """Evaluate Bone-Local VDTM RGB `(P, 3)` float32 for hit fragments `(fg_ys, fg_xs)`."""
+        """Evaluate Bone-Local VDTM RGB `(P, 3)` float32 for hit fragments `(fg_ys, fg_xs)`.
+
+        The body blends its two best paintings. The head takes the one painting nearest the camera
+        (`head_sharpness`, 0 to shade it like the body), as the GPU shaders do."""
         w0 = bary[fg_ys, fg_xs, 0:1].astype(np.float64)
         w1 = bary[fg_ys, fg_xs, 1:2].astype(np.float64)
         w2 = bary[fg_ys, fg_xs, 2:3].astype(np.float64)
@@ -1636,6 +1646,30 @@ class OrbitVDTMProxy:
 
         vdtm_rgb = sample_bilinear(c1) * w1_c[:, None] + sample_bilinear(c2) * w2_c[:, None]
 
+        # A face cannot take a mix of paintings: they disagree on its small features, and a mix
+        # ghosts them; ranking by the surface's own facing also lets each cheek choose a different
+        # painting. So the head ranks paintings by camera alignment alone, the same for every
+        # pixel, and takes the nearest whole, fading to the next only within about half a degree
+        # of the midpoint between two. Log scores, so the high sharpness cannot underflow.
+        if head_sharpness > 0.0:
+            head_w = self._head_vertex_weight()
+            hw = (w0[:, 0] * head_w[i0] + w1[:, 0] * head_w[i1] + w2[:, 0] * head_w[i2])
+            head_mask = _smoothstep_np(0.25, 0.75, hw).astype(np.float32)
+            h_idx = np.nonzero(head_mask > 0.0)[0]
+            if len(h_idx) > 0:
+                h_log = head_sharpness * np.log(np.maximum(align[h_idx], 1e-4)) + np.log(vis_mult[h_idx])
+                h_top = np.argpartition(-h_log, kth=min(2, n_c - 1), axis=1)[:, :2]
+                l_a = np.take_along_axis(h_log, h_top[:, 0:1], axis=1).ravel()
+                l_b = np.take_along_axis(h_log, h_top[:, 1:2], axis=1).ravel()
+                h_swap = l_b > l_a
+                hc1 = np.where(h_swap, h_top[:, 1], h_top[:, 0])
+                hc2 = np.where(h_swap, h_top[:, 0], h_top[:, 1])
+                hw1 = 1.0 / (1.0 + np.exp(-np.abs(l_a - l_b)))
+                hw1 = (hw1 + (1.0 - hw1) * _smoothstep_np(0.72, 0.94, hw1)).astype(np.float32)
+                head_rgb = sample_bilinear(hc1, h_idx) * hw1[:, None] + sample_bilinear(hc2, h_idx) * (1.0 - hw1)[:, None]
+                hm = head_mask[h_idx, None]
+                vdtm_rgb[h_idx] = vdtm_rgb[h_idx] * (1.0 - hm) + head_rgb * hm
+
         # Two-stage soft fallback (#11335):
         # 1) Foreshortened limbs (align -> 0) glide smoothly into top-2 unoccluded normal-aligned paintings.
         # 2) Truly unseen surfaces (armpits, inner thighs, flanks) glide into baked per-vertex fallback RGB.
@@ -1675,6 +1709,15 @@ class OrbitVDTMProxy:
         vt_s = view_trust[fb_idx, None]
         vdtm_rgb[fb_idx] = base_unseen * (1.0 - vt_s) + vdtm_rgb[fb_idx] * vt_s
         return vdtm_rgb
+
+    def _head_vertex_weight(self) -> np.ndarray:
+        """Each vertex's weight on the head bone, `(N,)` float64; the GPU's `head_weight`."""
+        cached = getattr(self, "_head_w_cache", None)
+        if cached is None or len(cached) != len(self.V_rest):
+            head = list(self.bone_names).index(self.rig.head_bone)
+            cached = np.where(self.bone_ids == head, self.bone_w, 0.0).sum(axis=1).astype(np.float64)
+            self._head_w_cache = cached
+        return cached
 
     def render_vdtm_frame(
         self,

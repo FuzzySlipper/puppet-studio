@@ -42,7 +42,15 @@ pub struct CameraParams {
     pub target: [f32; 3],
     pub ortho_scale: f32,
     pub sharpness: f32,
+    /// View sharpness on the head bone. At the default the head takes the one painting nearest
+    /// the camera and cross-fades to the next within about half a degree of the midpoint between
+    /// them, so a face is almost never a mix of paintings. `0.0` shades the head like the body.
+    pub head_sharpness: f32,
 }
+
+/// Default [`CameraParams::head_sharpness`]. At 200 the cross-fade band was five degrees of every
+/// fifteen, and a face inside it is a ghosted mix of two paintings.
+pub const HEAD_SHARPNESS: f32 = 800.0;
 
 impl CameraParams {
     #[must_use]
@@ -53,6 +61,7 @@ impl CameraParams {
             target: asset.target,
             ortho_scale: asset.ortho_scale * ortho_pad,
             sharpness: 10.0,
+            head_sharpness: HEAD_SHARPNESS,
         }
     }
 
@@ -181,6 +190,7 @@ struct FrameUniformsGpu {
     face_eye_cells: [f32; 4],
     face_mouth_cells: [f32; 4],
     face_angles: [f32; 4],
+    blend: [f32; 4],
 }
 
 #[repr(C)]
@@ -576,6 +586,7 @@ impl RvdtmRenderer {
                 def_face.norm_fade_lo,
                 def_face.norm_fade_hi,
             ],
+            blend: [HEAD_SHARPNESS, 0.0, 0.0, 0.0],
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rvdtm-frame-ubo"),
@@ -1023,6 +1034,7 @@ impl RvdtmRenderer {
                 face.norm_fade_lo,
                 face.norm_fade_hi,
             ],
+            blend: [camera.head_sharpness, 0.0, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&ubo));

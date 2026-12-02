@@ -16,5 +16,6 @@ pub use format::{
     RvdtmVertex, RvdtmView, SocketPose, VramBreakdown, blend_poses, blend_poses_with_parents,
 };
 pub use renderer::{
-    CameraParams, FaceControl, RenderRegion, RvdtmGpuAsset, RvdtmRenderer, RvdtmWeaponGpu,
+    CameraParams, FaceControl, HEAD_SHARPNESS, RenderRegion, RvdtmGpuAsset, RvdtmRenderer,
+    RvdtmWeaponGpu,
 };

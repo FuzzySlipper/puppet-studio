@@ -15,7 +15,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "studio"))
 
-from puppet_studio import orbit, orbit_guide, orbit_vdtm_report  # noqa: E402
+from puppet_studio import orbit, orbit_guide, orbit_vdtm, orbit_vdtm_report  # noqa: E402
 from puppet_studio.templates import load_template  # noqa: E402
 
 _BOXES = (
@@ -99,6 +99,62 @@ class TestVdtmQualityReport(unittest.TestCase):
         np.testing.assert_allclose(weight, share, atol=1e-6)
         np.testing.assert_array_equal(proxy.fallback_rgb, np.full((3, 3), 40.0, dtype=np.float32))
         self.assertIsNone(orbit_vdtm_report._fallback_weight(object(), shade))
+
+    def test_the_head_takes_one_painting_where_the_body_mixes_two(self) -> None:
+        tpl = load_template("lineup-front")
+        with tempfile.TemporaryDirectory() as tmp:
+            char_dir = Path(tmp) / "vdtm_hero"
+            guide_dir = char_dir / "orbit" / "guide"
+            frames_dir = char_dir / "orbit" / "frames"
+            vdtm_dir = char_dir / "orbit" / "vdtm"
+            frames_dir.mkdir(parents=True)
+            vdtm_dir.mkdir(parents=True)
+            (vdtm_dir / "proxy.glb").write_bytes(_box_humanoid_glb())
+            orbit_guide.build_orbit_guide(
+                tpl, guide_dir, size=160, frames=25, pitch_deg=25.0,
+                lighting="even", hands="fists", encode_video=False,
+            )
+            for f in range(25):
+                shutil.copy2(guide_dir / "shaded" / f"{f:03d}.png", frames_dir / f"frame_{f + 1:05d}_.png")
+            orbit.build_bank(char_dir, guide_dir=guide_dir, step=1)
+            proxy = orbit_vdtm.OrbitVDTMProxy(char_dir / "orbit" / "bank", vdtm_dir / "proxy.glb", tex_res=96, depth_res=96)
+
+        # Give every painting one flat colour of its own, so a shaded pixel shows which it came from.
+        n_views = len(proxy.view_frames)
+        self.assertGreaterEqual(n_views, 12)
+        colours = np.stack([np.array([10.0 * c, 250.0 - 10.0 * c, 128.0]) for c in range(n_views)]).astype(np.float32)
+        proxy.view_rgb_stack = np.broadcast_to(colours[:, None, None, :], proxy.view_rgb_stack.shape).copy()
+
+        head_w = proxy._head_vertex_weight()
+        self.assertGreater(int((head_w > 0.99).sum()), 0)
+        step = float(np.degrees(np.arccos(np.clip(proxy.view_dirs[0] @ proxy.view_dirs[1], -1.0, 1.0))))
+        az0 = float(proxy.view_cams[0].get("azimuth_deg", 0.0))
+        sign = -1.0 if proxy.view_cams[1].get("azimuth_deg", -step) < az0 else 1.0
+        R_id = np.broadcast_to(np.eye(3), (len(proxy.V_rest), 3, 3))
+
+        def head_colours(az: float, head_sharpness: float) -> np.ndarray:
+            cam = orbit_guide.make_ortho_camera(az, proxy.pitch_deg, proxy.target, proxy.ortho_scale)
+            _, tri, bary = orbit_vdtm.rasterize_gbuffer(proxy.V_rest, proxy.F, cam, 96, cull_backface=True)
+            ys, xs = np.nonzero(tri >= 0)
+            rgb = proxy._shade_vdtm_pixels(
+                ys, xs, tri[ys, xs], bary, proxy.F, R_id, np.asarray(cam["v_to_cam"]), 10.0, head_sharpness=head_sharpness,
+            )
+            on_head = (head_w[proxy.F[tri[ys, xs]]] > 0.99).all(axis=1)
+            self.assertGreater(int(on_head.sum()), 8)
+            return rgb[on_head]
+
+        def paintings_used(rgb: np.ndarray) -> np.ndarray:
+            """Per pixel, how far its colour is from the nearest single painting's colour."""
+            return np.abs(rgb[:, None, :] - colours[None, :, :]).max(axis=2).min(axis=1)
+
+        for az in (az0, az0 + sign * 0.3 * step, az0 + sign * 0.8 * step):
+            locked = head_colours(az, orbit_vdtm.HEAD_SHARPNESS)
+            # Every head pixel is one painting's colour, and most of the head is the same painting.
+            self.assertLess(float(np.percentile(paintings_used(locked), 90)), 1.0, az)
+            nearest = np.abs(locked[:, None, :] - colours[None, :, :]).max(axis=2).argmin(axis=1)
+            self.assertGreater(float(np.mean(nearest == np.bincount(nearest).argmax())), 0.8, az)
+            mixed = head_colours(az, 0.0)
+            self.assertGreater(float(np.median(paintings_used(mixed))), 1.0, az)
 
     def test_report_on_synthetic_character(self) -> None:
         tpl = load_template("lineup-front")

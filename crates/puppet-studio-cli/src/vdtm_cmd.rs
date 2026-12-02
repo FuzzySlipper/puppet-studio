@@ -205,6 +205,7 @@ pub fn cmd_vdtm_render(
     size: u32,
     ortho_pad: f32,
     sharpness: f32,
+    head_sharpness: f32,
     face_eye: u32,
     face_mouth: u32,
     no_face: bool,
@@ -223,6 +224,7 @@ pub fn cmd_vdtm_render(
 
     let mut cam = CameraParams::from_asset(&asset, az_deg, pitch_deg, ortho_pad);
     cam.sharpness = sharpness;
+    cam.head_sharpness = head_sharpness;
     let pose = eval_pose(&asset, clip, time_sec, blend_clip, blend_time, blend_weight);
     let target = renderer.create_offscreen_target(size, size);
     let face_ctl = if no_face {

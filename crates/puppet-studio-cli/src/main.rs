@@ -74,6 +74,9 @@ enum Commands {
         /// View-selection cosine sharpness exponent (default 10.0).
         #[arg(long, default_value_t = 10.0)]
         sharpness: f32,
+        /// View sharpness on the head bone (default 800: one painting at a time; 0 shades the head like the body).
+        #[arg(long, default_value_t = rvdtm::HEAD_SHARPNESS)]
+        head_sharpness: f32,
         /// Optional straight-on face fusion eye/brow cell index (default 0).
         #[arg(long, default_value_t = 0)]
         face_eye: u32,
@@ -180,6 +183,7 @@ fn main() -> Result<()> {
             size,
             ortho_pad,
             sharpness,
+            head_sharpness,
             face_eye,
             face_mouth,
             no_face,
@@ -199,6 +203,7 @@ fn main() -> Result<()> {
             size,
             ortho_pad,
             sharpness,
+            head_sharpness,
             face_eye,
             face_mouth,
             no_face,

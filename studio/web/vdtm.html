@@ -211,6 +211,10 @@
           <span id="val-sharp" class="pill">10.0</span>
         </label>
         <input id="rng-sharp" type="range" min="3" max="22" step="0.5" value="10" />
+        <div class="btn-row">
+          <button id="btn-head-lock" class="btn active" style="flex:1" title="The head takes the one painting nearest the camera instead of a mix of two, so the face stays sharp. It cross-fades to the next painting within about half a degree of the midpoint between them.">One Painting on Head</button>
+          <button id="btn-pixel-texels" class="btn" style="flex:1" title="Sample the paintings unfiltered: each texel is a hard square, as in pixel art. Off is bilinear, which smooths texels when zoomed in.">Pixel Texels</button>
+        </div>
         <label class="field">
           <span>Inspect Mode</span>
           <select id="sel-debug">
@@ -444,6 +448,18 @@
       document.getElementById('rng-sharp').oninput = (e) => {
         vp.camera.sharpness = parseFloat(e.target.value);
         document.getElementById('val-sharp').textContent = vp.camera.sharpness.toFixed(1);
+      };
+      const btnHeadLock = document.getElementById('btn-head-lock');
+      btnHeadLock.onclick = () => {
+        const on = !btnHeadLock.classList.contains('active');
+        btnHeadLock.classList.toggle('active', on);
+        vp.setHeadLock(on);
+      };
+      const btnPixelTexels = document.getElementById('btn-pixel-texels');
+      btnPixelTexels.onclick = () => {
+        const on = !btnPixelTexels.classList.contains('active');
+        btnPixelTexels.classList.toggle('active', on);
+        vp.setPixelTexels(on);
       };
       btnBonesToggle.onclick = () => {
         vp.overlay.showBones = !vp.overlay.showBones;
