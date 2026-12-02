@@ -70,6 +70,7 @@ func IsCharacterDir(dir string) bool {
 	markers := []string{
 		ManifestFile,
 		"splat_pipeline.json",
+		"00-brief/npc.json",
 		"generation.json",
 		"character.json",
 		"orbit/bank/manifest.json",
@@ -152,7 +153,7 @@ func Summarize(wsRoot, charDir string, m *Manifest, hasManifest bool) AssetSumma
 			if art.Kind == ArtifactRvdtm && rvdtm == "" {
 				rvdtm = relToRoot(wsRoot, ResolveArtifactPath(charDir, art.Path))
 			}
-			if thumb == "" && (art.Key == "source" || art.Key == "ref_front" || art.Key == "mv_front" || art.Key == "rig_gate" || art.Key == "orbit_views") {
+			if thumb == "" && (art.Key == "source" || art.Key == "front_approved" || art.Key == "ref_front" || art.Key == "mv_front" || art.Key == "rig_gate" || art.Key == "orbit_views") {
 				thumb = relToRoot(wsRoot, ResolveArtifactPath(charDir, art.Path))
 			}
 		}

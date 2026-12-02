@@ -162,7 +162,7 @@ func Adopt(charDir string) (*Manifest, error) {
 	hasSplat := false
 	hasVDTM := false
 
-	// Detect existing splat_pipeline.json
+	// Detect existing splat_pipeline.json OR rusty-dagger bound splat character layout
 	splatDoc, hasSplatFile := readJSONMap(filepath.Join(absDir, "splat_pipeline.json"))
 	if hasSplatFile {
 		hasSplat = true
@@ -174,6 +174,13 @@ func Adopt(charDir string) (*Manifest, error) {
 				m.Recipe[k] = v
 			}
 		}
+	}
+	npcDoc, hasDaggerNpc := readJSONMap(filepath.Join(absDir, "00-brief", "npc.json"))
+	daggerCharDoc, hasDaggerChar := readJSONMap(filepath.Join(absDir, "character.json"))
+	isDaggerSplat := hasDaggerNpc || (hasDaggerChar && strVal(daggerCharDoc, "recipe") == "bound-scaffold") ||
+		firstExisting(absDir, "02-guide/scaffold/scaffold.glb", "09-game/bound/final", "09-game/bound/playable/character.json") != ""
+	if isDaggerSplat {
+		hasSplat = true
 	}
 
 	// Detect VDTM indicators
@@ -649,9 +656,12 @@ func Adopt(charDir string) (*Manifest, error) {
 		}
 	}
 
-	// --- Splat Track Import (from splat_pipeline.json) ---
+	// --- Splat Track Import (from splat_pipeline.json and/or rusty-dagger dagger-characters layout) ---
 	if hasSplat && splatDoc != nil {
 		importSplatStages(absDir, splatDoc, m)
+	}
+	if isDaggerSplat {
+		importDaggerSplatStages(absDir, npcDoc, daggerCharDoc, m)
 	}
 
 	// Compute initial input hashes for done stages (preserving existing hashes when present)

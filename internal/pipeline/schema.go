@@ -328,8 +328,9 @@ func FileDigest(absPath string) (string, int64, bool) {
 		return "", info.Size(), true
 	}
 	defer f.Close()
-	// Hash up to the first 4 MiB plus file size so multi-hundred-MB datasets stay instant.
-	_, _ = io.CopyN(h, f, 4*1024*1024)
+	// Hash file size + up to the first 256 KiB so scanning 100+ character workspaces stays sub-second.
+	_, _ = io.WriteString(h, string(rune(info.Size()&0xff)))
+	_, _ = io.CopyN(h, f, 256*1024)
 	return hex.EncodeToString(h.Sum(nil))[:16], info.Size(), true
 }
 
@@ -397,8 +398,14 @@ func RefreshStaleness(charDir string, m *Manifest) {
 		if st.Stale {
 			continue
 		}
-		// Check if any upstream stage is itself stale or finished after this stage
+		// Check if any upstream stage is itself stale or finished after this stage.
+		// Note: in rusty-dagger's bound-scaffold layout, clay proxy-mesh & scaffold rig are built
+		// BEFORE the H3 orbit-guide/orbit-bank clip, so orbit-bank being newer than proxy-mesh is expected.
+		isDaggerLayout := m.Recipe != nil && m.Recipe["layout"] == "rusty-dagger"
 		for _, depID := range def.DependsOn {
+			if isDaggerLayout && def.ID == "proxy-mesh" && depID == "orbit-bank" {
+				continue
+			}
 			dep, ok := m.Stages[depID]
 			if !ok {
 				continue

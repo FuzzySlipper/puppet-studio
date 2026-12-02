@@ -21,6 +21,7 @@ import (
 
 	"github.com/FuzzySlipper/puppet-studio/internal/pipeline"
 	"github.com/FuzzySlipper/puppet-studio/internal/runner"
+	"github.com/FuzzySlipper/puppet-studio/internal/splat"
 )
 
 // Server is the Go HTTP server for Puppet Studio (Asset Lineage, VDTM 3D Orbit, Splats Pipeline).
@@ -71,6 +72,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/mannequin/presets", s.handleMannequinPresets)
 	s.mux.HandleFunc("/api/vdtm/list", s.handleVdtmList)
 	s.mux.HandleFunc("/api/vdtm/file/", s.handleVdtmFile)
+	s.mux.HandleFunc("/api/splat/catalog", s.handleSplatCatalog)
 	s.mux.HandleFunc("/api/splat/characters", s.handleSplatCharacters)
 	s.mux.HandleFunc("/api/splat/", s.handleSplatChar)
 	s.mux.HandleFunc("/vendor/", s.handleVendor)
@@ -378,6 +380,14 @@ func (s *Server) handlePipelineChar(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "bones" && r.Method == http.MethodGet:
 		s.handleGetRigBones(w, r, charID, charDir)
+
+	case sub == "splat-status" && r.Method == http.MethodGet:
+		rep, err := splat.InspectStatus(charDir)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
 
 	default:
 		writeErr(w, http.StatusNotFound, "unknown pipeline endpoint")
@@ -789,6 +799,13 @@ func (s *Server) handleVdtmFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveFileWithHeaders(w, r, abs)
+}
+
+func (s *Server) handleSplatCatalog(w http.ResponseWriter, r *http.Request) {
+	kind := splat.ToolKind(r.URL.Query().Get("kind"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tools": splat.FilterByKind(kind),
+	})
 }
 
 func (s *Server) handleSplatCharacters(w http.ResponseWriter, _ *http.Request) {

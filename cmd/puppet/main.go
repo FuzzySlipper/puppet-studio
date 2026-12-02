@@ -56,6 +56,10 @@ Usage:
   puppet serve <workspace-dir> [--host 127.0.0.1] [--port 7860]
       Serve Puppet Studio (Asset Lineage, VDTM 3D Orbit, Splats Pipeline) over HTTP.
 
+  puppet splat <steps|status|run|fix|check> ...
+      Structured Go CLI for the bound Gaussian-splat pipeline (normal stages vs optional
+      refinements, diagnostic checks, and special-handling repair tools; uses Studio mannequins).
+
   puppet legacy <args...>
       Forward an un-migrated Python subcommand to studio/puppet_studio/cli.py.
 `)
@@ -92,6 +96,8 @@ func main() {
 		err = cmdRun(args)
 	case "serve":
 		err = cmdServe(args)
+	case "splat":
+		err = cmdSplat(args)
 	case "legacy":
 		err = cmdLegacy(args)
 	default:

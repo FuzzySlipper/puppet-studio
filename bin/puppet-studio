@@ -5,7 +5,7 @@ GO_BIN="$ROOT/bin/puppet"
 
 # Ensure the Go `puppet` binary is built and dispatch structured commands through it.
 case "${1:-}" in
-  serve|adopt|list|status|stages|run)
+  serve|adopt|list|status|stages|run|splat)
     if [[ ! -x "$GO_BIN" ]]; then
       (cd "$ROOT" && go build -o "$GO_BIN" ./cmd/puppet)
     fi

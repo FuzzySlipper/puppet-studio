@@ -892,6 +892,67 @@ details.settled[open] > summary { margin-bottom: 10px; }
   display: block;
 }
 
+.lin-search-wrap {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.lin-search-input {
+  width: 100%;
+  background: #0d121a;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.lin-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.lin-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lin-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 11px;
+}
+.lin-tool-row.is-next {
+  border-color: var(--accent);
+  background: rgba(78, 205, 196, 0.08);
+}
+.lin-tool-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.lin-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.lin-tool-tag {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+.lin-tool-tag.tag-optional { background: rgba(116, 179, 255, 0.18); color: #8ec3ff; }
+.lin-tool-tag.tag-check { background: rgba(91, 227, 157, 0.18); color: #75ebb0; }
+.lin-tool-tag.tag-fix { background: rgba(245, 185, 66, 0.2); color: #f5b942; }
+.lin-tool-act { flex-shrink: 0; }
+
 .lin-rig-panel {
   border: 1px solid var(--border);
   border-radius: 10px;

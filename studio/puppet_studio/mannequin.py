@@ -797,6 +797,7 @@ def build_orbit_guide_from_mannequin(
     back_painting: Path | None = None,
     frames_override: int | None = None,
     size_override: int | None = None,
+    backdrop: tuple[int, int, int] = DEFAULT_BACKDROP,
     encode_video: bool = True,
 ) -> dict[str, Any]:
     """Render full `shaded.mp4`, `depth.mp4`, `cameras.json`, and `guide_check.png` directly from `mannequin.json`."""
@@ -823,7 +824,7 @@ def build_orbit_guide_from_mannequin(
         el = pitch_deg if path == "level" else pitch_deg * abs(math.sin(math.pi * u / 36.0))
         cam = make_ortho_camera(az, el, target, ortho_scale)
         cam["frame"] = f
-        shaded, depth_u8, _, _ = render_frame_analytic(prims, cam, size, lighting=lighting, backdrop=DEFAULT_BACKDROP)
+        shaded, depth_u8, _, _ = render_frame_analytic(prims, cam, size, lighting=lighting, backdrop=backdrop)
         Image.fromarray(shaded, "RGB").save(shaded_dir / f"{f:03d}.png")
         Image.fromarray(depth_u8, "L").save(depth_dir / f"{f:03d}.png")
         cams.append(cam)
@@ -834,9 +835,9 @@ def build_orbit_guide_from_mannequin(
 
     refs: dict[str, str] = {}
     if front_painting is not None and front_painting.is_file():
-        refs["front"] = prepare_reference_painting(front_painting, guide_dir / "ref_front.png", size=size, backdrop=DEFAULT_BACKDROP).name
+        refs["front"] = prepare_reference_painting(front_painting, guide_dir / "ref_front.png", size=size, backdrop=backdrop).name
     if back_painting is not None and back_painting.is_file():
-        refs["back"] = prepare_reference_painting(back_painting, guide_dir / "ref_back.png", size=size, backdrop=DEFAULT_BACKDROP).name
+        refs["back"] = prepare_reference_painting(back_painting, guide_dir / "ref_back.png", size=size, backdrop=backdrop).name
 
     cameras_doc = {
         "spec": "puppet-orbit-guide/1",
@@ -848,7 +849,7 @@ def build_orbit_guide_from_mannequin(
         "pitch_deg": pitch_deg,
         "lighting": lighting,
         "hands": d["hands"],
-        "backdrop": list(DEFAULT_BACKDROP),
+        "backdrop": list(backdrop),
         "figure_height_m": round(fig_h, 5),
         "target": [round(float(x), 6) for x in target],
         "ortho_scale": round(float(ortho_scale), 6),
@@ -897,6 +898,8 @@ def main(argv: list[str] | None = None) -> int:
     p_r.add_argument("char_dir", type=Path)
     p_r.add_argument("--frames", type=int, default=None)
     p_r.add_argument("--size", type=int, default=None)
+    p_r.add_argument("--backdrop", default=None, help="Optional R,G,B backdrop override (e.g. 128,128,128 or 255,0,255)")
+    p_r.add_argument("--dagger-guide", action="store_true", help="Also mirror shaded.mp4 & depth.mp4 into rusty-dagger 02-guide/wip/orbit-guide/<size>/ layout")
     p_r.add_argument("--no-video", action="store_true")
 
     sub.add_parser("presets", help="List available mannequin presets and templates")
@@ -957,12 +960,41 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "render-guide":
         if not m_path.is_file():
             raise SystemExit(f"mannequin.json not found at {m_path}; run `mannequin build` first.")
-        front = next((p for p in (char_dir / "source.png", char_dir / "orbit/guide/ref_front.png") if p.is_file()), None)
+        front = next((p for p in (
+            char_dir / "01-concept/wip/cut/front-cut.png",
+            char_dir / "01-concept/approved/front.png",
+            char_dir / "source.png",
+            char_dir / "orbit/guide/ref_front.png",
+        ) if p.is_file()), None)
+        back = next((p for p in (
+            char_dir / "01-concept/wip/cut/back-cut.png",
+            char_dir / "01-concept/approved/back.png",
+        ) if p.is_file()), None)
+        bd = DEFAULT_BACKDROP
+        if args.backdrop:
+            parts = [int(x.strip()) for x in str(args.backdrop).split(",")]
+            if len(parts) == 3:
+                bd = (parts[0], parts[1], parts[2])
+        elif args.dagger_guide:
+            bd = (128, 128, 128)
         res = build_orbit_guide_from_mannequin(
             m_path, char_dir / "orbit/guide",
-            front_painting=front, frames_override=args.frames, size_override=args.size,
-            encode_video=not args.no_video,
+            front_painting=front, back_painting=back,
+            frames_override=args.frames, size_override=args.size,
+            backdrop=bd, encode_video=not args.no_video,
         )
+        if args.dagger_guide:
+            import shutil
+            sz = int(res["size"])
+            dg_root = char_dir / "02-guide/wip/orbit-guide" / str(sz)
+            (dg_root / "stick-L11").mkdir(parents=True, exist_ok=True)
+            (dg_root / "stick").mkdir(parents=True, exist_ok=True)
+            if (char_dir / "orbit/guide/shaded.mp4").is_file():
+                shutil.copy2(char_dir / "orbit/guide/shaded.mp4", dg_root / "stick-L11/shaded.mp4")
+            if (char_dir / "orbit/guide/depth.mp4").is_file():
+                shutil.copy2(char_dir / "orbit/guide/depth.mp4", dg_root / "stick/depth.mp4")
+            shutil.copy2(char_dir / "orbit/guide/cameras.json", dg_root / "cameras.json")
+            res["dagger_guide_dir"] = str(dg_root)
         print(json.dumps(res, indent=2))
         return 0
 

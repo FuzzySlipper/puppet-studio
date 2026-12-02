@@ -5,7 +5,11 @@
   const st = {
     assets: [],
     stagesRegistry: [],
+    splatCatalog: [],
+    splatStatus: null,
+    splatToolTab: "normal", // normal | optional | check | fix
     filter: "all", // all | vdtm | splat
+    search: "",
     selectedId: null,
     selectedStage: null,
     detail: null,
@@ -13,6 +17,7 @@
     showLog: false,
     pollTimer: null,
     jsonCache: new Map(), // url -> text
+    initialDeepLinkApplied: false,
   };
 
   function esc(v) {
@@ -112,9 +117,14 @@
   function renderSidebar() {
     const list = $("lineage-char-list");
     if (!list) return;
+    const q = (st.search || "").trim().toLowerCase();
     const filtered = st.assets.filter((a) => {
-      if (st.filter === "vdtm") return a.kind === "vdtm-character" || a.kind === "hybrid-character";
-      if (st.filter === "splat") return a.kind === "splat-character" || a.kind === "hybrid-character";
+      if (st.filter === "vdtm" && !(a.kind === "vdtm-character" || a.kind === "hybrid-character")) return false;
+      if (st.filter === "splat" && !(a.kind === "splat-character" || a.kind === "hybrid-character")) return false;
+      if (q) {
+        const hay = `${a.id} ${a.name || ""} ${a.rig || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
     if (!filtered.length) {
@@ -449,6 +459,8 @@
           </div>
         </section>
       ` : ""}
+
+      ${(d.kind === "splat-character" || d.kind === "hybrid-character") ? renderSplatToolbox(d) : ""}
     `;
 
     // Wire events
@@ -561,6 +573,83 @@
     if (selDef && selDef.id === "rig") {
       loadRigBonePanel(d.id);
     }
+
+    main.querySelectorAll("[data-splat-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        st.splatToolTab = btn.dataset.splatTab;
+        renderDetail();
+      };
+    });
+    main.querySelectorAll("[data-copy-splat]").forEach((btn) => {
+      btn.onclick = async () => {
+        const cmd = btn.dataset.copySplat;
+        try {
+          await navigator.clipboard.writeText(cmd);
+          toast(`Copied: ${cmd}`);
+        } catch {
+          toast(cmd);
+        }
+      };
+    });
+  }
+
+  function renderSplatToolbox(d) {
+    const tools = st.splatCatalog || [];
+    if (!tools.length) return "";
+    const statusMap = new Map((st.splatStatus?.steps || []).map((s) => [s.id, s]));
+    const charPath = st.splatStatus?.char_dir || `workspace/${d.id}`;
+    const nextStep = st.splatStatus?.next_normal_step || "";
+    const cls = st.splatStatus?.class || d.recipe?.class || "static";
+
+    const tabs = [
+      ["normal", "Normal Pipeline"],
+      ["optional", "Optional Refinements"],
+      ["check", "Checks"],
+      ["fix", "Fix / Special-Handling"],
+    ];
+    const items = tools.filter((t) => t.kind === st.splatToolTab);
+    const cliVerb = st.splatToolTab === "fix" ? "fix" : (st.splatToolTab === "check" ? "check" : "run");
+
+    const rows = items.map((t) => {
+      const sInfo = statusMap.get(t.id);
+      const isNext = nextStep && t.id === nextStep;
+      const badge = sInfo
+        ? (sInfo.done
+          ? `<span class="splat-badge st-done">done</span>`
+          : (isNext ? `<span class="splat-badge st-running">next</span>` : `<span class="splat-badge st-pending">pending</span>`))
+        : `<span class="lin-tool-tag tag-${esc(t.kind)}">${esc(t.kind)}</span>`;
+      const cmd = `puppet splat ${cliVerb} ${charPath} ${t.id}${t.example_args ? ` -- ${t.example_args}` : ""}`;
+      return `
+        <div class="lin-tool-row${isNext ? " is-next" : ""}">
+          <div class="lin-tool-main">
+            <div class="lin-tool-head">
+              <code>${esc(t.id)}</code>
+              <strong>${esc(t.label)}</strong>
+              ${badge}
+              <span class="muted xs">${esc(t.applies_to)} · ${esc(t.host)}</span>
+            </div>
+            <div class="small">${esc(t.summary)}</div>
+            ${t.when_to_use ? `<div class="muted xs">When to use: ${esc(t.when_to_use)}</div>` : ""}
+          </div>
+          <div class="lin-tool-act">
+            <button class="btn small" data-copy-splat="${esc(cmd)}" title="${esc(cmd)}">Copy CLI</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    return `
+      <section class="lin-stage-detail lin-toolbox">
+        <div class="lin-stage-detail-head">
+          <div>
+            <h3>Go Splat CLI &amp; Script Organization <span class="splat-pill">${esc(cls)}</span></h3>
+            <p class="muted small">Clear separation between standard green-path pipeline steps and optional / diagnostic / special-handling repair scripts.</p>
+          </div>
+          <div class="seg">
+            ${tabs.map(([k, lbl]) => `<button data-splat-tab="${k}" class="${st.splatToolTab === k ? "active" : ""}">${lbl}</button>`).join("")}
+          </div>
+        </div>
+        <div class="lin-tool-list">${rows}</div>
+      </section>`;
   }
 
   async function loadRigBonePanel(charId) {
@@ -678,6 +767,11 @@
   async function loadDetail(id) {
     try {
       st.detail = await apiJson(`api/pipeline/${encodeURIComponent(id)}`);
+      if (st.detail?.kind === "splat-character" || st.detail?.kind === "hybrid-character") {
+        st.splatStatus = await apiJson(`api/pipeline/${encodeURIComponent(id)}/splat-status`).catch(() => null);
+      } else {
+        st.splatStatus = null;
+      }
       renderDetail();
       if (st.detail?.active_job?.status === "running") startPolling();
     } catch (err) {
@@ -691,10 +785,26 @@
         const reg = await apiJson("api/pipeline/stages").catch(() => ({ stages: [] }));
         st.stagesRegistry = reg.stages || [];
       }
+      if (!st.splatCatalog.length) {
+        const cat = await apiJson("api/splat/catalog").catch(() => ({ tools: [] }));
+        st.splatCatalog = cat.tools || [];
+      }
       const data = await apiJson("api/pipeline/assets");
       st.assets = data.assets || [];
       const wsEl = $("ws-path");
       if (wsEl && data.workspace) wsEl.textContent = data.workspace;
+
+      if (!st.initialDeepLinkApplied) {
+        st.initialDeepLinkApplied = true;
+        const qp = new URLSearchParams(window.location.search);
+        const wantChar = qp.get("char");
+        const wantStage = qp.get("stage");
+        if (wantChar && st.assets.some((a) => a.id === wantChar)) {
+          st.selectedId = wantChar;
+          if (wantStage) st.selectedStage = wantStage;
+        }
+      }
+
       if (!st.selectedId || !st.assets.some((a) => a.id === st.selectedId)) {
         st.selectedId = selectFirst ? (st.assets[0]?.id || null) : null;
       }
@@ -714,6 +824,14 @@
     };
   });
 
+  const searchInput = $("lineage-search");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      st.search = searchInput.value || "";
+      renderSidebar();
+    });
+  }
+
   window.addEventListener("message", async (ev) => {
     if (ev.data?.type === "mannequin-saved" && ev.data.charId === st.selectedId) {
       const gateStr = ev.data.gate?.gate ? ` · gate ${String(ev.data.gate.gate).toUpperCase()}` : "";
@@ -723,5 +841,16 @@
     }
   });
 
-  window.PuppetStudioLineage = { load: () => loadAssets(true) };
+  window.PuppetStudioLineage = {
+    load: () => loadAssets(true),
+    focus: async (charId, stageId = null) => {
+      if (!st.assets.length) await loadAssets(false);
+      if (charId && st.assets.some((a) => a.id === charId)) {
+        st.selectedId = charId;
+        st.selectedStage = stageId || null;
+        renderSidebar();
+        await loadDetail(charId);
+      }
+    },
+  };
 })();
