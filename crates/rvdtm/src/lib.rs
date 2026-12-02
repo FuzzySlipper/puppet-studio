@@ -12,9 +12,9 @@ pub mod renderer;
 
 pub use format::{
     BONE_COUNT, DEFAULT_BONE_NAMES, DualQuat, MAX_VIEWS, RvdtmAsset, RvdtmClip, RvdtmError,
-    RvdtmHeader, RvdtmPose, RvdtmSocket, RvdtmVertex, RvdtmView, SocketPose, VramBreakdown,
-    blend_poses,
+    RvdtmFace, RvdtmFaceMeta, RvdtmHeader, RvdtmPose, RvdtmSocket, RvdtmVertex, RvdtmView,
+    SocketPose, VramBreakdown, blend_poses,
 };
 pub use renderer::{
-    CameraParams, RenderRegion, RvdtmGpuAsset, RvdtmRenderer, RvdtmWeaponGpu,
+    CameraParams, FaceControl, RenderRegion, RvdtmGpuAsset, RvdtmRenderer, RvdtmWeaponGpu,
 };

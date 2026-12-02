@@ -9,7 +9,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use image::{ImageBuffer, Rgba, RgbaImage, imageops::FilterType};
 use rvdtm::{
-    CameraParams, RvdtmAsset, RvdtmGpuAsset, RvdtmPose, RvdtmRenderer, RvdtmWeaponGpu,
+    CameraParams, FaceControl, RvdtmAsset, RvdtmGpuAsset, RvdtmPose, RvdtmRenderer, RvdtmWeaponGpu,
     blend_poses,
 };
 use serde::{Deserialize, Serialize};
@@ -105,6 +105,16 @@ pub fn cmd_vdtm_inspect(model: &Path) -> Result<()> {
     }
 
     #[derive(Serialize)]
+    struct FaceInfo {
+        size: [u32; 2],
+        grid: [u32; 2],
+        center: [f32; 3],
+        ortho_scale: f32,
+        split_v: f32,
+        cell_names: Vec<String>,
+    }
+
+    #[derive(Serialize)]
     struct InspectOut {
         name: String,
         disk_bytes: u64,
@@ -124,6 +134,8 @@ pub fn cmd_vdtm_inspect(model: &Path) -> Result<()> {
         ortho_scale: f32,
         sockets: Vec<String>,
         clips: Vec<ClipInfo>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<FaceInfo>,
     }
 
     let total_tris = u32::try_from(asset.indices.len() / 3).unwrap_or(0);
@@ -160,6 +172,14 @@ pub fn cmd_vdtm_inspect(model: &Path) -> Result<()> {
                 has_weapon: c.frames.iter().any(|f| f.weapon.is_some()),
             })
             .collect(),
+        face: asset.face.as_ref().map(|f| FaceInfo {
+            size: [f.width, f.height],
+            grid: f.grid,
+            center: f.center,
+            ortho_scale: f.ortho_scale,
+            split_v: f.split_v,
+            cell_names: f.cell_names.clone(),
+        }),
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
@@ -182,6 +202,9 @@ pub fn cmd_vdtm_render(
     size: u32,
     ortho_pad: f32,
     sharpness: f32,
+    face_eye: u32,
+    face_mouth: u32,
+    no_face: bool,
 ) -> Result<()> {
     let asset = RvdtmAsset::load(model)?;
     let head_asset = head.map(RvdtmAsset::load).transpose()?;
@@ -199,13 +222,19 @@ pub fn cmd_vdtm_render(
     cam.sharpness = sharpness;
     let pose = eval_pose(&asset, clip, time_sec, blend_clip, blend_time, blend_weight);
     let target = renderer.create_offscreen_target(size, size);
-    let rgba = renderer.render_to_rgba(
+    let face_ctl = if no_face {
+        FaceControl::off()
+    } else {
+        FaceControl::cells(face_eye, face_mouth)
+    };
+    let rgba = renderer.render_to_rgba_with_face(
         &target,
         &gpu_body,
         gpu_head.as_ref(),
         gpu_weapon.as_ref(),
         &cam,
         &pose,
+        face_ctl,
     )?;
 
     if let Some(parent) = out.parent()

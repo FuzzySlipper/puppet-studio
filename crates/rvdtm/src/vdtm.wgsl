@@ -1,10 +1,11 @@
 // Bone-Local View-Dependent Texture Mapping (VDTM) shader for `.rvdtm` assets.
 //
 // Vertex stage: 14-bone Dual Quaternion Skinning (DQS) with hemisphere alignment +
-// exact bone-local camera view direction `d_local = R_vert^T * v_to_cam`.
+// exact bone-local camera view direction `d_local = R_vert^T * v_to_cam` + rigid head weight.
 // Fragment stage: evaluates all calibrated orbit views in hardware against tight-cropped
-// RGBA8 view textures and R16Unorm rest-pose self-occlusion depth maps, blending the top-2
-// unoccluded painted views cleanly into the hardware Depth32Float Z-buffer.
+// RGBA8 view textures and R16Unorm rest-pose self-occlusion depth maps, smoothly blending
+// the top-2 unoccluded painted views into the hardware Depth32Float Z-buffer, with optional
+// high-resolution straight-on animated face/viseme fusion (`face_atlas`) on the head bone.
 
 struct FrameUniforms {
     view_proj: mat4x4<f32>,
@@ -13,6 +14,12 @@ struct FrameUniforms {
     // 14 bone dual-quaternions (padded to 16): qr = (w, x, y, z), qd = (dw, dx, dy, dz)
     bone_qr: array<vec4<f32>, 16>,
     bone_qd: array<vec4<f32>, 16>,
+    // x = eye_cell_a, y = eye_cell_b, z = eye_blend_t, w = face_enable [0..1]
+    face_eye_cells: vec4<f32>,
+    // x = mouth_cell_a, y = mouth_cell_b, z = mouth_blend_t, w = unused
+    face_mouth_cells: vec4<f32>,
+    // x = cos(view_fade_lo), y = cos(view_fade_hi), z = norm_fade_lo, w = norm_fade_hi
+    face_angles: vec4<f32>,
 }
 
 struct ViewCameraGpu {
@@ -31,6 +38,10 @@ struct ViewCameraGpu {
 struct AssetUniforms {
     // x = num_views, y = z_min, z = z_max, w = occlusion_bias (0.045 m)
     params: vec4<f32>,
+    // xyz = calibrated frontal face center in rest space; w = calibrated frontal ortho scale (0 = disabled)
+    face_center_ortho: vec4<f32>,
+    // x = cols, y = rows, z = nose-bridge split_v, w = has_face (1.0 when embedded)
+    face_grid_split: vec4<f32>,
     views: array<ViewCameraGpu, 32>,
 }
 
@@ -41,6 +52,7 @@ struct AssetUniforms {
 @group(1) @binding(2) var view_depths: texture_2d_array<f32>;
 @group(1) @binding(3) var color_sampler: sampler;
 @group(1) @binding(4) var depth_sampler: sampler;
+@group(1) @binding(5) var face_atlas: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) pos_rest: vec3<f32>,
@@ -54,6 +66,7 @@ struct VertexOut {
     @location(0) pos_rest: vec3<f32>,
     @location(1) norm_rest: vec3<f32>,
     @location(2) d_local: vec3<f32>,
+    @location(3) head_weight: f32,
 }
 
 fn quat_rot(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -101,12 +114,35 @@ fn vs_main(v: VertexIn) -> VertexOut {
     let pos_live = quat_rot(qr, v.pos_rest) + t_v;
     let d_local = quat_rot_inv(qr, frame.cam_dir_sharp.xyz);
 
+    // Bone 3 is the rigid head bone in canonical 14-bone VDTM rigs.
+    var hw = 0.0;
+    if b0 == 3u { hw += v.bone_weights.x; }
+    if b1 == 3u { hw += v.bone_weights.y; }
+    if b2 == 3u { hw += v.bone_weights.z; }
+    if b3 == 3u { hw += v.bone_weights.w; }
+
     var out: VertexOut;
     out.clip_pos = frame.view_proj * vec4<f32>(pos_live, 1.0);
     out.pos_rest = v.pos_rest;
     out.norm_rest = v.norm_rest;
     out.d_local = d_local;
+    out.head_weight = hw;
     return out;
+}
+
+fn sample_face_cell(local_uv: vec2<f32>, cell_f: f32) -> vec4<f32> {
+    let cols = max(asset.face_grid_split.x, 1.0);
+    let rows = max(asset.face_grid_split.y, 1.0);
+    let dims = vec2<f32>(textureDimensions(face_atlas, 0));
+    let cell_px = dims / vec2<f32>(cols, rows);
+    let half_px = vec2<f32>(0.5) / max(cell_px, vec2<f32>(1.0));
+    let uv_inset = clamp(local_uv, half_px, vec2<f32>(1.0) - half_px);
+
+    let idx = max(0.0, floor(cell_f + 0.5));
+    let c = idx % cols;
+    let r = floor(idx / cols);
+    let atlas_uv = (vec2<f32>(c, r) + uv_inset) / vec2<f32>(cols, rows);
+    return textureSampleLevel(face_atlas, color_sampler, atlas_uv, 0.0);
 }
 
 @fragment
@@ -147,7 +183,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let in_paint = in_bounds && (texel.a > 0.25);
 
         let vis_mult = select(select(1e-6, 1e-4, in_paint), 1.0, unoccluded && in_paint);
-        let score = pow(align, sharpness) * pow(facing + 0.08, 1.2) * vis_mult;
+        let score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
 
         if score > sc1 {
             sc2 = sc1;
@@ -161,10 +197,42 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     let w_sum = max(sc1 + max(sc2, 0.0), 1e-12);
-    var w1 = max(sc1, 0.0) / w_sum;
-    if w1 > 0.80 {
-        w1 = 1.0;
+    let w1_raw = max(sc1, 0.0) / w_sum;
+    let w1 = mix(w1_raw, 1.0, smoothstep(0.72, 0.94, w1_raw));
+    var rgb = col1 * w1 + col2 * (1.0 - w1);
+
+    // Optional high-resolution straight-on animated face fusion on the head bone.
+    let face_strength = asset.face_grid_split.w * frame.face_eye_cells.w;
+    if face_strength > 0.001 && asset.face_center_ortho.w > 1e-4 {
+        let rel = in.pos_rest - asset.face_center_ortho.xyz;
+        let fuv = vec2<f32>(
+            rel.x / asset.face_center_ortho.w + 0.5,
+            0.5 - rel.y / asset.face_center_ortho.w,
+        );
+        if fuv.x > 0.002 && fuv.x < 0.998 && fuv.y > 0.002 && fuv.y < 0.998 {
+            let front_view = normalize(vec3<f32>(0.0, 0.18, 0.984));
+            let view_w = smoothstep(frame.face_angles.x, frame.face_angles.y, dot(d_local, front_view));
+            let surf_w = smoothstep(frame.face_angles.z, frame.face_angles.w, dot(n_rest, vec3<f32>(0.0, 0.0, 1.0)));
+            let head_mask = smoothstep(0.25, 0.75, in.head_weight);
+
+            let eye_col = mix(
+                sample_face_cell(fuv, frame.face_eye_cells.x),
+                sample_face_cell(fuv, frame.face_eye_cells.y),
+                frame.face_eye_cells.z,
+            );
+            let mouth_col = mix(
+                sample_face_cell(fuv, frame.face_mouth_cells.x),
+                sample_face_cell(fuv, frame.face_mouth_cells.y),
+                frame.face_mouth_cells.z,
+            );
+            let split_v = asset.face_grid_split.z;
+            let lower_t = smoothstep(split_v - 0.012, split_v + 0.012, fuv.y);
+            let face_sample = mix(eye_col, mouth_col, lower_t);
+
+            let blend_w = clamp(face_strength * view_w * surf_w * head_mask * face_sample.a, 0.0, 1.0);
+            rgb = mix(rgb, face_sample.rgb, blend_w);
+        }
     }
-    let rgb = col1 * w1 + col2 * (1.0 - w1);
+
     return vec4<f32>(rgb, 1.0);
 }

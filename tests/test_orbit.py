@@ -449,6 +449,84 @@ class TestOrbitGuideAndBank(unittest.TestCase):
         self.assertEqual(int(co_s[110, 34, 3]), 0)  # floor shadow stripped
         self.assertEqual(int(co_s[64, 64, 3]), 255)  # figure preserved
 
+    def test_vdtm_face_harmonization_and_registration(self) -> None:
+        """_harmonize_face_cells matches skin tone/detail softness and _fit_face_registration recovers face scale."""
+        from puppet_studio import orbit_vdtm
+
+        res = 128
+        raw = np.full((res, res, 3), [175, 118, 88], dtype=np.uint8)
+        # Soft eyes + mouth bars on raw head
+        raw[44:52, 46:58] = [40, 32, 28]
+        raw[44:52, 70:82] = [40, 32, 28]
+        raw[68:74, 54:74] = [75, 40, 36]
+
+        sharp = np.full((res, res, 3), [210, 148, 108], dtype=np.uint8)
+        sharp[44:52, 46:58] = [10, 10, 10]
+        sharp[44:52, 70:82] = [10, 10, 10]
+        sharp[68:74, 54:74] = [30, 15, 15]
+        # High-frequency micro-lines on generated portrait
+        sharp[42:54:2, 44:84] = [15, 12, 12]
+
+        cells = [sharp.copy() for _ in range(8)]
+        atlas_crisp, stats_crisp = orbit_vdtm._harmonize_face_cells(cells, raw, detail_match=0.0, skin_match=0.85)
+        atlas_soft, stats_soft = orbit_vdtm._harmonize_face_cells(cells, raw, detail_match=0.75, skin_match=0.85)
+        self.assertEqual(atlas_crisp.shape, (res * 2, res * 4, 4))
+        self.assertEqual(atlas_soft.shape, (res * 2, res * 4, 4))
+        # Outer border must stay transparent (interior-oval alpha only, no jaw ink contour)
+        self.assertEqual(int(atlas_soft[4, 4, 3]), 0)
+        self.assertGreater(int(atlas_soft[res // 2, res // 2, 3]), 200)
+        # Higher detail_match softens excess sharpness and pulls skin gain below 1.0 toward raw skin
+        self.assertLess(stats_soft["skin_gain"][0], 0.95)
+        self.assertEqual(stats_crisp["blur_sigma_px"], 0.0)
+        self.assertGreater(stats_soft["blur_sigma_px"], 0.0)
+
+        center, ortho, corr = orbit_vdtm._fit_face_registration(raw, sharp, [0.0, 1.56, 0.0], 0.37)
+        self.assertGreater(corr, 0.2)
+        self.assertGreater(ortho, 0.30)
+        self.assertLess(ortho, 0.55)
+        self.assertAlmostEqual(center[0], 0.0, places=5)
+
+    def test_vdtm_viewer_http_api_and_static_assets(self) -> None:
+        """puppet-studio server lists/serves .rvdtm files (including symlinks) and WebGL2 viewer static files."""
+        import threading
+        import urllib.error
+        import urllib.request
+        from puppet_studio.server import create_server
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            char_build = root / "hero" / "build"
+            char_build.mkdir(parents=True)
+            rv_bytes = b"RVDTM\x00\x01\x00" + b"\x00" * 16
+            (char_build / "vdtm.rvdtm").write_bytes(rv_bytes)
+
+            srv = create_server(root, host="127.0.0.1", port=0)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                listing = json.loads(urllib.request.urlopen(f"{base}/api/vdtm/list", timeout=5).read())
+                self.assertEqual(len(listing["items"]), 1)
+                item = listing["items"][0]
+                self.assertEqual(item["label"], "hero")
+                self.assertNotIn("path", item)
+
+                fetched = urllib.request.urlopen(f"{base}{item['url']}", timeout=5).read()
+                self.assertEqual(fetched, rv_bytes)
+
+                html = urllib.request.urlopen(f"{base}/vdtm.html", timeout=5).read().decode("utf-8")
+                self.assertIn("VdtmViewport", html)
+                js = urllib.request.urlopen(f"{base}/vdtm-viewer.js", timeout=5).read().decode("utf-8")
+                self.assertIn("parseRvdtm", js)
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{base}/api/vdtm/file/../../etc/passwd", timeout=5)
+                self.assertEqual(ctx.exception.code, 404)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@
       <div class="seg" id="view-group">
         <button data-view="wall" class="active" title="Built puppets looping at game scale">Triage Wall</button>
         <button data-view="drafts" title="Rounds of drafts to mark and pick from">Drafts</button>
+        <button data-view="vdtm" title="Interactive WebGL2 3D runtime orbit &amp; zoom viewer for .rvdtm assets">VDTM 3D Orbit</button>
       </div>
     </div>
     <div class="topbar-actions">
@@ -57,6 +58,10 @@
       </div>
     </div>
     <div id="drafts-list"></div>
+  </main>
+
+  <main id="vdtm-view" class="vdtm-view hidden">
+    <iframe id="vdtm-frame" title="VDTM 3D Runtime Orbit Viewer"></iframe>
   </main>
 
   <main id="inspector-view" class="inspector-view hidden">

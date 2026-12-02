@@ -23,6 +23,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import time
 from typing import Any
 import urllib.parse
@@ -1439,6 +1440,7 @@ def export_rvdtm(
     max_vram_mb: float = 4.65,
     z_min: float = -1.5,
     z_max: float = 1.5,
+    include_face: bool = True,
 ) -> dict[str, Any]:
     """Pack a 14-bone VDTM proxy, tight-cropped calibrated H3 views (<5 MB VRAM), modular
     body/collar/head triangle slices, 3D weapon sockets, and skeletal clips into `.rvdtm` v1."""
@@ -1651,7 +1653,30 @@ def export_rvdtm(
         {"name": "head_attach", "bone_index": VDTM_BONES.index("head"), "rest_pos": [float(x) for x in rj["head"]], "rest_dir": [0.0, 1.0, 0.0]},
     ]
 
-    header = {
+    # Optionally embed calibrated straight-on animated face fusion atlas (`orbit/vdtm/face_atlas.png` + `face_calib.json`)
+    face_meta: dict[str, Any] | None = None
+    face_vram_bytes = 0
+    face_png_path = vdir / "face_atlas.png"
+    face_calib_path = vdir / "face_calib.json"
+    if include_face and face_png_path.exists() and face_calib_path.exists():
+        f_calib = json.loads(face_calib_path.read_text())
+        f_im = Image.open(face_png_path).convert("RGBA")
+        f_buf = io.BytesIO()
+        f_im.save(f_buf, format="PNG", optimize=True)
+        f_chunk = _append_chunk(f_buf.getvalue())
+        face_meta = {
+            "center": [float(x) for x in f_calib["center"]],
+            "ortho_scale": float(f_calib["ortho_scale"]),
+            "split_v": float(f_calib.get("split_v", 0.47)),
+            "grid": [int(x) for x in f_calib.get("grid", [4, 2])],
+            "cell_names": [str(x) for x in f_calib.get("cell_names", [c[0] for c in FACE_CELLS])],
+            "width": int(f_im.width),
+            "height": int(f_im.height),
+            "chunk": f_chunk,
+        }
+        face_vram_bytes = int(f_im.width) * int(f_im.height) * 4
+
+    header: dict[str, Any] = {
         "version": 1,
         "name": char_dir.name,
         "target": [float(x) for x in proxy.target],
@@ -1677,6 +1702,8 @@ def export_rvdtm(
         "view_color_chunks": view_color_chunks,
         "view_depth_chunks": view_depth_chunks,
     }
+    if face_meta is not None:
+        header["face"] = face_meta
     header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
 
     dst = out_path or (char_dir / "build" / "vdtm.rvdtm")
@@ -1688,8 +1715,14 @@ def export_rvdtm(
         fh.write(blob)
 
     disk_bytes = dst.stat().st_size
-    vram_bytes = len(vtx_bytes) + len(idx_bytes) + 2576 + n_views * (tex_w * tex_h * 4 + depth_w * depth_h * 2)
-    return {
+    vram_bytes = (
+        len(vtx_bytes)
+        + len(idx_bytes)
+        + 2608
+        + n_views * (tex_w * tex_h * 4 + depth_w * depth_h * 2)
+        + face_vram_bytes
+    )
+    out_rep: dict[str, Any] = {
         "status": "ok",
         "rvdtm": str(dst),
         "name": char_dir.name,
@@ -1703,8 +1736,12 @@ def export_rvdtm(
         "tex_size": [tex_w, tex_h],
         "depth_size": [depth_w, depth_h],
         "clips": [c["name"] for c in clips_meta],
+        "has_face": face_meta is not None,
         "seconds": round(time.monotonic() - t0, 2),
     }
+    if face_meta is not None:
+        out_rep["face_size"] = [face_meta["width"], face_meta["height"]]
+    return out_rep
 
 
 def bake_rvdtm_gpu(
@@ -2215,18 +2252,45 @@ def export_rvdtm_engine(
     if wardrobe:
         meta["wardrobe"] = wardrobe
 
+    face_bytes_disk = 0
+    face_bytes_vram = 0
+    face_hdr = hdr.get("face")
+    if isinstance(face_hdr, dict) and "chunk" in face_hdr:
+        fc = face_hdr["chunk"]
+        face_png_bytes = blob[int(fc["offset"]) : int(fc["offset"]) + int(fc["length"])]
+        face_name = f"{asset_name}.vdtm_face.png"
+        face_path = out_dir / face_name
+        face_path.write_bytes(face_png_bytes)
+        face_bytes_disk = len(face_png_bytes)
+        face_bytes_vram = int(face_hdr["width"]) * int(face_hdr["height"]) * 4
+        meta["face"] = {
+            "atlas": face_name,
+            "center": [round(float(x), 6) for x in face_hdr["center"]],
+            "ortho_scale": round(float(face_hdr["ortho_scale"]), 6),
+            "split_v": round(float(face_hdr.get("split_v", 0.47)), 6),
+            "grid": [int(x) for x in face_hdr.get("grid", [4, 2])],
+            "cell_names": list(face_hdr.get("cell_names", [])),
+        }
+
     json_name = f"{asset_name}.vdtm"
     json_path = out_dir / json_name
     json_path.write_text(json.dumps(meta, indent=2) + "\n")
 
-    disk_bytes = glb_path.stat().st_size + color_path.stat().st_size + depth_path.stat().st_size + json_path.stat().st_size
+    disk_bytes = (
+        glb_path.stat().st_size
+        + color_path.stat().st_size
+        + depth_path.stat().st_size
+        + json_path.stat().st_size
+        + face_bytes_disk
+    )
     vram_bytes = (
         len(V_rest) * 48
         + len(indices) * 2
         + (cols * tex_w) * (rows * tex_h) * 4
         + (cols * depth_w) * (rows * depth_h) * 4
+        + face_bytes_vram
     )
-    return {
+    rep: dict[str, Any] = {
         "status": "ok",
         "name": asset_name,
         "descriptor": str(json_path),
@@ -2244,5 +2308,510 @@ def export_rvdtm_engine(
         "color_atlas_size": [cols * tex_w, rows * tex_h],
         "depth_atlas_size": [cols * depth_w, rows * depth_h],
         "clips": clip_names,
+        "seconds": round(time.monotonic() - t0, 2),
+    }
+    if "face" in meta:
+        rep["face"] = str(out_dir / meta["face"]["atlas"])
+    return rep
+
+
+# --- Straight-On Animated Face Fusion (`puppet-studio orbit vdtm-face`) -------------------------
+
+# Canonical 4x2 combinatorial expression & viseme sheet.
+# Eyes/brows above `split_v` and mouth visemes below `split_v` mix freely across a pixel-identical nose bridge.
+FACE_CELLS: tuple[tuple[str, str, str], ...] = (
+    ("neutral", "none", ""),
+    (
+        "blink",
+        "eyes",
+        "Edit only her eyes: close both eyes gently in a relaxed natural blink with smooth closed eyelids "
+        "and dark curved eyelashes, keeping eyebrows calm and natural.",
+    ),
+    (
+        "talk_ah",
+        "mouth",
+        "Edit only the mouth: open the mouth naturally into a clear mid-speech 'AH' vowel shape, "
+        "showing a glimpse of upper teeth and dark open mouth interior while speaking.",
+    ),
+    (
+        "talk_oh",
+        "mouth",
+        "Edit only the mouth: shape the lips into a neat rounded pursed 'OH / OO' speaking vowel "
+        "with a small oval dark opening in the center of the lips.",
+    ),
+    (
+        "talk_ee",
+        "mouth",
+        "Edit only the mouth: part the lips slightly wide into a crisp speaking 'EE / IH' vowel shape, "
+        "showing a clean narrow line of upper and lower teeth while speaking.",
+    ),
+    (
+        "smile",
+        "both",
+        "Give a warm confident friendly expression: gentle happy slightly crinkled eyes with softly "
+        "lifted eyebrows, and a warm genuine smile.",
+    ),
+    (
+        "angry",
+        "both",
+        "Give a fierce determined angry battle expression: sharply furrowed lowered eyebrows knitted "
+        "together, intense narrowed eyes glaring forward, and a tense grimacing frown with clenched teeth slightly visible.",
+    ),
+    (
+        "surprised",
+        "both",
+        "Give an alert surprised expression: eyebrows raised high, eyes opened wide with clear bright "
+        "sclera around the irises, and the mouth open in a small startled 'O' gasp.",
+    ),
+)
+
+
+def _interior_face_alpha(res: int, *, feather_sigma: float = 14.0) -> np.ndarray:
+    """Smooth interior-face oval alpha strictly inside painted jaw/ear/hairline ink contours."""
+    from PIL import ImageDraw
+    from scipy.ndimage import gaussian_filter
+
+    poly_uv = [
+        (0.500, 0.215),
+        (0.592, 0.238),
+        (0.630, 0.298),
+        (0.642, 0.375),
+        (0.625, 0.455),
+        (0.592, 0.532),
+        (0.548, 0.588),
+        (0.500, 0.606),
+        (0.452, 0.588),
+        (0.408, 0.532),
+        (0.375, 0.455),
+        (0.358, 0.375),
+        (0.370, 0.298),
+        (0.408, 0.238),
+    ]
+    mask_im = Image.new("L", (res, res), 0)
+    ImageDraw.Draw(mask_im).polygon([(u * res, v * res) for u, v in poly_uv], fill=255)
+    sigma_scaled = feather_sigma * (res / 512.0)
+    alpha_f = gaussian_filter(np.asarray(mask_im, dtype=np.float32) / 255.0, sigma=sigma_scaled)
+    alpha_f = np.clip(alpha_f * 1.32, 0.0, 1.0)
+
+    clip_poly = [
+        (0.500, 0.185),
+        (0.612, 0.212),
+        (0.655, 0.285),
+        (0.668, 0.375),
+        (0.646, 0.470),
+        (0.610, 0.552),
+        (0.556, 0.612),
+        (0.500, 0.624),
+        (0.444, 0.612),
+        (0.390, 0.552),
+        (0.354, 0.470),
+        (0.332, 0.375),
+        (0.345, 0.285),
+        (0.388, 0.212),
+    ]
+    clip_im = Image.new("L", (res, res), 0)
+    ImageDraw.Draw(clip_im).polygon([(u * res, v * res) for u, v in clip_poly], fill=255)
+    clip_f = gaussian_filter(np.asarray(clip_im, dtype=np.float32) / 255.0, sigma=3.5 * (res / 512.0))
+    return np.clip(alpha_f * clip_f, 0.0, 1.0)
+
+
+def _laplacian_energy(rgb: np.ndarray) -> float:
+    """High-frequency brushstroke/edge energy inside the central face crop."""
+    from scipy.ndimage import laplace
+
+    h, w = rgb.shape[:2]
+    crop = rgb[int(0.24 * h) : int(0.60 * h), int(0.35 * w) : int(0.65 * w), :].mean(axis=2)
+    return float(np.std(laplace(crop.astype(np.float32))))
+
+
+def _skin_stats(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Median RGB and dark-floor percentile of cheek/forehead skin & dark strokes."""
+    h, w = arr.shape[:2]
+    p1 = arr[int(0.42 * h) : int(0.48 * h), int(0.38 * w) : int(0.45 * w)].reshape(-1, 3)
+    p2 = arr[int(0.42 * h) : int(0.48 * h), int(0.55 * w) : int(0.62 * w)].reshape(-1, 3)
+    p3 = arr[int(0.22 * h) : int(0.27 * h), int(0.42 * w) : int(0.58 * w)].reshape(-1, 3)
+    skin = np.concatenate([p1, p2, p3], axis=0)
+    face_box = arr[int(0.24 * h) : int(0.60 * h), int(0.35 * w) : int(0.65 * w)].reshape(-1, 3)
+    dark_floor = np.percentile(face_box, 4, axis=0)
+    return np.median(skin, axis=0), dark_floor
+
+
+def _harmonize_face_cells(
+    cells_rgb: list[np.ndarray],
+    raw_vdtm_head: np.ndarray,
+    *,
+    skin_match: float = 0.80,
+    detail_match: float = 0.55,
+    feather_sigma: float = 14.0,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Harmonize generated face cells in skin tone, black-floor contrast, and brush sharpness
+    to the surrounding VDTM head painting so straight-on fusion avoids pasted-on dissonance."""
+    from scipy.ndimage import gaussian_filter
+
+    res = cells_rgb[0].shape[0]
+    raw_resized = np.asarray(
+        Image.fromarray(raw_vdtm_head.astype(np.uint8), "RGB").resize((res, res), Image.LANCZOS),
+        dtype=np.float32,
+    )
+    neu = cells_rgb[0].astype(np.float32)
+
+    raw_skin, raw_dark = _skin_stats(raw_resized)
+    neu_skin, neu_dark = _skin_stats(neu)
+    raw_gain = np.clip(raw_skin / np.maximum(neu_skin, 1.0), 0.80, 1.22)
+    gain = 1.0 + float(np.clip(skin_match, 0.0, 1.0)) * (raw_gain - 1.0)
+
+    # Measure high-frequency edge sharpness ratio between VDTM head and generated portrait.
+    # When portrait ink is noticeably sharper than the surrounding VDTM head, apply gentle
+    # proportional micro-softening + ink black-floor harmonization controlled by `detail_match`.
+    e_raw = _laplacian_energy(raw_resized)
+    e_neu = max(_laplacian_energy(neu), 1e-4)
+    sharp_ratio = e_neu / max(e_raw, 1e-4)
+    dm = float(np.clip(detail_match, 0.0, 1.0))
+    blur_sigma = 0.0
+    if dm > 0.01 and sharp_ratio > 1.15:
+        # Smooth, bounded softening: ~0.9-1.6 px at 512px (proportionally scaled to `res`)
+        blur_sigma = min(2.1, 0.55 * math.log2(sharp_ratio) * dm * 1.45) * (res / 512.0)
+
+    # Gently lift pure-black vector lines toward the VDTM head's warm ink floor
+    dark_lift = np.maximum(0.0, raw_dark - neu_dark) * (0.55 * dm)
+    # Subtle painterly contrast blending (keeps eyes/lips crisp while easing harsh cheek-to-ink contrast)
+    contrast_keep = 1.0 - 0.14 * dm
+
+    alpha_f = _interior_face_alpha(res, feather_sigma=feather_sigma)
+    alpha_u8 = np.clip(np.round(alpha_f * 255.0), 0, 255).astype(np.uint8)
+
+    cols, rows = 4, 2
+    atlas = np.zeros((res * rows, res * cols, 4), dtype=np.uint8)
+    for i, rgb_u8 in enumerate(cells_rgb):
+        arr = rgb_u8.astype(np.float32)
+        if blur_sigma > 0.12:
+            # Blend softened brush layer while retaining a subtle crispness core in eyes/mouth
+            soft = np.stack([gaussian_filter(arr[..., c], sigma=blur_sigma) for c in range(3)], axis=-1)
+            arr = arr * (1.0 - 0.78 * dm) + soft * (0.78 * dm)
+        arr = arr * gain[None, None, :]
+        arr = neu_skin[None, None, :] * gain[None, None, :] + (arr - neu_skin[None, None, :] * gain[None, None, :]) * contrast_keep
+        arr = arr + dark_lift[None, None, :] * np.clip(1.0 - arr / 110.0, 0.0, 1.0)
+
+        col, row = i % cols, i // cols
+        atlas[row * res : (row + 1) * res, col * res : (col + 1) * res, :3] = np.clip(np.round(arr), 0, 255).astype(np.uint8)
+        atlas[row * res : (row + 1) * res, col * res : (col + 1) * res, 3] = alpha_u8
+
+    stats = {
+        "raw_skin_rgb": [round(float(x), 1) for x in raw_skin],
+        "neutral_skin_rgb": [round(float(x), 1) for x in neu_skin],
+        "skin_gain": [round(float(x), 3) for x in gain],
+        "laplacian_ratio": round(float(sharp_ratio), 3),
+        "blur_sigma_px": round(float(blur_sigma), 3),
+        "detail_match": round(dm, 3),
+        "skin_match": round(float(skin_match), 3),
+    }
+    return atlas, stats
+
+
+def _fit_face_registration(
+    raw_head: np.ndarray,
+    neutral_head: np.ndarray,
+    base_center: list[float],
+    base_ortho: float,
+) -> tuple[list[float], float, float]:
+    """Sub-pixel 2-parameter `(center_y, ortho_scale)` registration maximizing normalized
+    cross-correlation between the generated neutral face features and the raw frontal VDTM head."""
+    res = 128
+    r_lum = np.asarray(Image.fromarray(raw_head.astype(np.uint8), "RGB").resize((res, res), Image.LANCZOS), dtype=np.float32).mean(axis=2)
+    n_im = Image.fromarray(neutral_head.astype(np.uint8), "RGB")
+
+    # Compare inside the eyes-to-mouth core (`u=[0.36..0.64]`, `v=[0.31..0.60]`, excluding forehead/hairline)
+    # using Sobel-like vertical edge energy so dark eye/mouth horizontals lock tightly without skin bias.
+    y0, y1, x0, x1 = int(0.31 * res), int(0.60 * res), int(0.36 * res), int(0.64 * res)
+    r_gy = np.abs(np.diff(r_lum, axis=0, prepend=r_lum[:1, :]))
+    ref = r_gy[y0:y1, x0:x1]
+    ref = ref - ref.mean()
+    ref_n = float(np.linalg.norm(ref)) + 1e-6
+
+    best_score = -1e9
+    best_scale = 1.0
+    best_dy_uv = 0.0
+    for sc in np.linspace(0.95, 1.32, 16):
+        nw = max(8, int(round(res * sc)))
+        s_lum = np.asarray(n_im.resize((nw, nw), Image.LANCZOS), dtype=np.float32).mean(axis=2)
+        s_gy = np.abs(np.diff(s_lum, axis=0, prepend=s_lum[:1, :]))
+        ox = (nw - res) // 2
+        for dy_px in range(-8, 9):
+            oy = (nw - res) // 2 + dy_px
+            if oy + y0 < 0 or oy + y1 > nw or ox + x0 < 0 or ox + x1 > nw:
+                continue
+            cand = s_gy[oy + y0 : oy + y1, ox + x0 : ox + x1]
+            cand = cand - cand.mean()
+            score = float((ref * cand).sum()) / (ref_n * (float(np.linalg.norm(cand)) + 1e-6))
+            if score > best_score:
+                best_score = score
+                best_scale = float(sc)
+                best_dy_uv = float(dy_px) / float(res)
+
+    # Larger image scale on canvas corresponds to larger ortho_scale in world meters;
+    # negative dy_px crops higher in the candidate image (shifting its painted features downward
+    # on screen), which corresponds to lowering `center_y` in world meters.
+    fitted_ortho = base_ortho * best_scale
+    fitted_center = [
+        float(base_center[0]),
+        float(base_center[1] + best_dy_uv * base_ortho),
+        float(base_center[2]),
+    ]
+    return fitted_center, float(fitted_ortho), float(best_score)
+
+
+def _find_qwen_edit_tool() -> Path:
+    import os
+
+    from .wardrobe import REPO_ROOT
+
+    root = Path(os.environ.get("ASSET_PIPELINE", REPO_ROOT.parent / "asset-pipeline"))
+    tool = root / "tools/texture-edit/qwen_edit.py"
+    if not tool.exists():
+        raise FileNotFoundError(
+            f"Qwen edit tool not found at {tool}; set ASSET_PIPELINE to your asset-pipeline checkout."
+        )
+    return tool
+
+
+def generate_vdtm_face(
+    char_dir: Path,
+    *,
+    comfy_host: str | None = None,
+    proxy_glb: Path | None = None,
+    bank_dir: Path | None = None,
+    cell_res: int = 256,
+    detail_match: float = 0.55,
+    skin_match: float = 0.80,
+    feather_sigma: float = 14.0,
+    seed: int = 7100,
+    steps: int = 24,
+    rebuild_atlas: bool = False,
+    auto_register: bool = True,
+) -> dict[str, Any]:
+    """Generate (or re-harmonize) a calibrated 4x2 straight-on animated face/viseme fusion atlas
+    for a Bone-Local VDTM character (`orbit/vdtm/face_atlas.png` + `face_calib.json`).
+
+    When `rebuild_atlas=True`, skips ComfyUI generation and re-runs registration + detail/skin
+    harmonization directly from existing `orbit/vdtm/face_cells/*.png` in <1 second.
+    """
+    import os
+    from PIL import ImageDraw, ImageFilter
+
+    t0 = time.monotonic()
+    b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    p_glb = proxy_glb or (vdir / "proxy.glb")
+    if not p_glb.exists():
+        raise FileNotFoundError(f"VDTM proxy mesh not found at {p_glb}; run `orbit vdtm-proxy` first.")
+
+    cells_dir = vdir / "face_cells"
+    cells_dir.mkdir(parents=True, exist_ok=True)
+    raw_head_path = vdir / "face_raw_ortho.png"
+    calib_path = vdir / "face_calib.json"
+    atlas_path = vdir / "face_atlas.png"
+    contact_path = vdir / "face_expressions_contact.png"
+
+    # 1. Render calibrated straight-on orthographic head base (512x512) from full-res orbit cutouts
+    gen_res = 512
+    base_center: list[float]
+    base_ortho: float
+    if rebuild_atlas and raw_head_path.exists() and calib_path.exists():
+        prev = json.loads(calib_path.read_text())
+        base_center = list(prev.get("raw_center", prev["center"]))
+        base_ortho = float(prev.get("raw_ortho_scale", prev["ortho_scale"]))
+        raw_head_rgb = np.asarray(Image.open(raw_head_path).convert("RGB"), dtype=np.uint8)
+    else:
+        proxy = OrbitVDTMProxy(
+            b_dir, p_glb, view_step=1, tex_res=1088, depth_res=512,
+            cache_align=vdir / "aligned_mesh.npz",
+        )
+        head_vids = np.unique(proxy.F[proxy.head_tri_mask])
+        hv = proxy.V_rest[head_vids]
+        hmin, hmax = hv.min(0), hv.max(0)
+        cx = 0.5 * (float(hmin[0]) + float(hmax[0]))
+        cy = 0.5 * (float(hmin[1]) + float(hmax[1])) + 0.005
+        cz = 0.5 * (float(hmin[2]) + float(hmax[2]))
+        span = max(float(hmax[0] - hmin[0]), float(hmax[1] - hmin[1])) * 1.28
+        base_center = [cx, cy, cz]
+        base_ortho = span
+
+        head_cam = make_ortho_camera(0.0, 0.0, base_center, base_ortho)
+        _, t_hit, bary = rasterize_gbuffer(proxy.V_rest, proxy.F, head_cam, gen_res, cull_backface=True)
+        ys, xs = np.nonzero(t_hit >= 0)
+        R_id = np.broadcast_to(np.eye(3, dtype=np.float64), (len(proxy.V_rest), 3, 3)).copy()
+        rgb = proxy._shade_vdtm_pixels(ys, xs, t_hit[ys, xs], bary, proxy.F, R_id, head_cam["v_to_cam"], sharpness=12.0)
+        raw_head_rgb = np.full((gen_res, gen_res, 3), [56, 62, 72], dtype=np.uint8)
+        raw_head_rgb[ys, xs] = np.clip(np.round(rgb), 0, 255).astype(np.uint8)
+        Image.fromarray(raw_head_rgb, "RGB").save(raw_head_path)
+
+    split_v = 0.470
+
+    # 2. Generate neutral + 7 masked expression/viseme cells via Qwen-Image-2.1 (unless --rebuild-atlas)
+    if not rebuild_atlas:
+        if not comfy_host:
+            raise ValueError("vdtm-face requires --comfy HOST:PORT (or PUPPET_STUDIO_COMFY) unless --rebuild-atlas is set.")
+        qwen_tool = _find_qwen_edit_tool()
+        comfy_url = comfy_host if comfy_host.startswith("http") else f"http://{comfy_host}"
+        q_env = {**os.environ, "COMFY_URL": comfy_url}
+
+        refs: list[Path] = [raw_head_path]
+        mv_front = vdir / "mv_front.png"
+        if mv_front.exists():
+            mvf = Image.open(mv_front).convert("RGBA")
+            bg = Image.new("RGB", mvf.size, (56, 62, 72))
+            bg.paste(mvf, mask=mvf.split()[3])
+            mw, mh = bg.size
+            ref_mv = vdir / "face_ref_mvfront.png"
+            bg.crop((int(mw * 0.38), int(mh * 0.08), int(mw * 0.62), int(mh * 0.32))).resize((gen_res, gen_res), Image.LANCZOS).save(ref_mv)
+            refs.append(ref_mv)
+        src_png = char_dir / "source.png"
+        if src_png.exists():
+            src = Image.open(src_png).convert("RGB")
+            sw, sh = src.size
+            ref_src = vdir / "face_ref_source.png"
+            src.crop((int(sw * 0.28), int(sh * 0.01), int(sw * 0.72), int(sh * 0.33))).resize((gen_res, gen_res), Image.LANCZOS).save(ref_src)
+            refs.append(ref_src)
+
+        neutral_raw_out = cells_dir / "00_neutral_raw.png"
+        neutral_cmd = [sys.executable, str(qwen_tool)]
+        for r in refs:
+            neutral_cmd += ["--image", str(r)]
+        neutral_cmd += [
+            "--resolution", str(gen_res),
+            "--steps", str(steps),
+            "--seed", str(seed),
+            "--prompt", (
+                "Restore and repaint Picture 1 into a clean, straight-on eye-level close-up portrait of the "
+                "exact character shown in Picture 2. Match the EXACT painterly gouache brushwork, ink thickness, "
+                "soft matte shading, skin tone, and hand-painted texture of Picture 2 (not glossy or overly sharp). "
+                "Keep the EXACT head outline, forehead height, eye positions, nose tip position, mouth position, "
+                "jawline, neck, collar, and flat dark slate grey background (#383e48) pixel-aligned to Picture 1. "
+                "Remove any vertical nose seam and dark under-chin smudge, painting symmetrical eyes looking straight "
+                "forward and calm closed neutral lips."
+            ),
+            "--out", str(neutral_raw_out),
+        ]
+        done = subprocess.run(neutral_cmd, env=q_env, capture_output=True, text=True)
+        if done.returncode != 0 or not neutral_raw_out.exists():
+            raise RuntimeError(f"Qwen neutral face generation failed: {done.stderr[-800:] or done.stdout[-800:]}")
+
+        # Gentle alignment scaling so portrait proportions fill the head proxy cleanly
+        neu_im = Image.open(neutral_raw_out).convert("RGB")
+        sx, sy, dy = 1.13, 1.11, -6
+        nw, nh = int(round(gen_res * sx)), int(round(gen_res * sy))
+        aligned = Image.new("RGB", (gen_res, gen_res), (56, 62, 72))
+        aligned.paste(neu_im.resize((nw, nh), Image.LANCZOS), ((gen_res - nw) // 2, (gen_res - nh) // 2 + dy))
+        neutral_path = cells_dir / "00_neutral.png"
+        aligned.save(neutral_path)
+
+        # Build clean eye/mouth masks with guaranteed untouched nose-bridge band around `split_v`
+        def _box_mask(u0: float, v0: float, u1: float, v1: float, blur_px: int = 7) -> np.ndarray:
+            im = Image.new("L", (gen_res, gen_res), 0)
+            ImageDraw.Draw(im).rounded_rectangle(
+                [int(u0 * gen_res), int(v0 * gen_res), int(u1 * gen_res), int(v1 * gen_res)],
+                radius=int(0.05 * gen_res),
+                fill=255,
+            )
+            return np.array(im.filter(ImageFilter.GaussianBlur(blur_px)), dtype=np.uint8)
+
+        m_e = _box_mask(0.32, 0.255, 0.68, 0.435, blur_px=7)
+        m_m = _box_mask(0.37, 0.502, 0.63, 0.635, blur_px=7)
+        m_e[int(0.455 * gen_res) :, :] = 0
+        m_m[: int(0.488 * gen_res), :] = 0
+        mask_paths = {
+            "eyes": vdir / "face_mask_eyes.png",
+            "mouth": vdir / "face_mask_mouth.png",
+            "both": vdir / "face_mask_both.png",
+        }
+        Image.fromarray(m_e, "L").save(mask_paths["eyes"])
+        Image.fromarray(m_m, "L").save(mask_paths["mouth"])
+        Image.fromarray(np.maximum(m_e, m_m), "L").save(mask_paths["both"])
+
+        for idx, (cname, mask_kind, prompt_body) in enumerate(FACE_CELLS):
+            if idx == 0:
+                continue
+            cell_out = cells_dir / f"{idx:02d}_{cname}.png"
+            cmd = [
+                sys.executable, str(qwen_tool),
+                "--image", str(neutral_path),
+                "--mask", str(mask_paths[mask_kind]),
+                "--resolution", str(gen_res),
+                "--steps", str(steps),
+                "--seed", str(seed + 100 + idx),
+                "--prompt", (
+                    f"{prompt_body} Keep the exact same character, natural skin tone, painterly gouache brushwork, "
+                    "lighting, nose, hair, jawline, neck, collar, and flat dark grey background completely unchanged."
+                ),
+                "--out", str(cell_out),
+            ]
+            done = subprocess.run(cmd, env=q_env, capture_output=True, text=True)
+            if done.returncode != 0 or not cell_out.exists():
+                raise RuntimeError(f"Qwen face cell '{cname}' failed: {done.stderr[-800:] or done.stdout[-800:]}")
+            for suffix in (".edit.png", ".mask.png", ".history.json", ".prompt.json", ".guide.png"):
+                Path(str(cell_out) + suffix).unlink(missing_ok=True)
+
+    # 3. Load all 8 cells, register (center_y, ortho_scale), harmonize detail/skin, and pack 4x2 RGBA8 atlas
+    cells_512: list[np.ndarray] = []
+    cells_out: list[np.ndarray] = []
+    for idx, (cname, _, _) in enumerate(FACE_CELLS):
+        p = cells_dir / f"{idx:02d}_{cname}.png"
+        if not p.exists():
+            raise FileNotFoundError(f"Missing face cell {p}; run without --rebuild-atlas first.")
+        im = Image.open(p).convert("RGB")
+        cells_512.append(np.asarray(im.resize((gen_res, gen_res), Image.LANCZOS), dtype=np.uint8))
+        cells_out.append(np.asarray(im.resize((cell_res, cell_res), Image.LANCZOS), dtype=np.uint8))
+
+    if auto_register:
+        fitted_center, fitted_ortho, reg_corr = _fit_face_registration(
+            raw_head_rgb, cells_512[0], base_center, base_ortho
+        )
+    else:
+        fitted_center, fitted_ortho, reg_corr = list(base_center), float(base_ortho), 0.0
+
+    atlas_rgba, harm_stats = _harmonize_face_cells(
+        cells_out,
+        raw_head_rgb,
+        skin_match=skin_match,
+        detail_match=detail_match,
+        feather_sigma=feather_sigma,
+    )
+    Image.fromarray(atlas_rgba, "RGBA").save(atlas_path, format="PNG", optimize=True)
+
+    # Save visual contact sheet of the 8 expression cells
+    contact = Image.new("RGB", (cell_res * 4, cell_res * 2))
+    dr = ImageDraw.Draw(contact)
+    for idx, (cname, _, _) in enumerate(FACE_CELLS):
+        cx, cy = (idx % 4) * cell_res, (idx // 4) * cell_res
+        contact.paste(Image.fromarray(cells_out[idx], "RGB"), (cx, cy))
+        dr.rectangle([cx + 4, cy + 4, cx + 130, cy + 22], fill=(16, 20, 26))
+        dr.text((cx + 8, cy + 7), f"{idx:02d}_{cname}", fill=(255, 240, 175))
+    contact.save(contact_path)
+
+    calib = {
+        "center": [round(float(x), 6) for x in fitted_center],
+        "ortho_scale": round(float(fitted_ortho), 6),
+        "raw_center": [round(float(x), 6) for x in base_center],
+        "raw_ortho_scale": round(float(base_ortho), 6),
+        "split_v": split_v,
+        "grid": [4, 2],
+        "cell_res": int(cell_res),
+        "cell_names": [c[0] for c in FACE_CELLS],
+        "reg_corr": round(float(reg_corr), 4),
+        "harmonization": harm_stats,
+    }
+    calib_path.write_text(json.dumps(calib, indent=2) + "\n")
+
+    return {
+        "status": "ok",
+        "face_atlas": str(atlas_path),
+        "face_calib": str(calib_path),
+        "contact": str(contact_path),
+        "atlas_size": [int(atlas_rgba.shape[1]), int(atlas_rgba.shape[0])],
+        "disk_kb": round(atlas_path.stat().st_size / 1024.0, 1),
+        "center": calib["center"],
+        "ortho_scale": calib["ortho_scale"],
+        "reg_corr": calib["reg_corr"],
+        "harmonization": harm_stats,
         "seconds": round(time.monotonic() - t0, 2),
     }

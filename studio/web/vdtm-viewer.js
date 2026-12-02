@@ -1,0 +1,1082 @@
+/* Real-time WebGL2 Bone-Local VDTM (.rvdtm) + Straight-On Animated Face Fusion runtime viewer.
+ *
+ * Parses compact binary `.rvdtm` v1 assets directly in the browser (zero external dependencies),
+ * decodes 24 calibrated RGBA8 orbit views + exact 16-bit rest-depth PNGs into WebGL2 TEXTURE_2D_ARRAYs
+ * plus optional embedded 4x2 animated face atlases, and renders 14-bone Dual Quaternion Skinned
+ * characters at 60+ FPS with full 360° orbit, zoom, pan, modular head swaps, clip playback,
+ * procedural conversational head motion, and live facial expression/viseme mixing.
+ */
+(function (global) {
+  'use strict';
+
+  const BONE_COUNT = 14;
+  const MAX_VIEWS = 32;
+
+  const VS_SRC = `#version 300 es
+precision highp float;
+precision highp int;
+
+layout(location = 0) in vec3 a_pos_rest;
+layout(location = 1) in vec3 a_norm_rest;
+layout(location = 2) in uvec4 a_bone_ids;
+layout(location = 3) in vec4 a_bone_weights;
+
+uniform mat4 u_view_proj;
+uniform vec4 u_cam_dir_sharp;
+uniform vec4 u_bone_qr[16];
+uniform vec4 u_bone_qd[16];
+
+out vec3 v_pos_rest;
+out vec3 v_norm_rest;
+out vec3 v_d_local;
+out float v_head_weight;
+
+vec3 quat_rot(vec4 q, vec3 v) {
+  vec3 qv = q.yzw;
+  return v + 2.0 * cross(qv, cross(qv, v) + q.x * v);
+}
+
+vec3 quat_rot_inv(vec4 q, vec3 v) {
+  vec3 qv = -q.yzw;
+  return v + 2.0 * cross(qv, cross(qv, v) + q.x * v);
+}
+
+void main() {
+  uint b0 = min(a_bone_ids.x, 15u);
+  uint b1 = min(a_bone_ids.y, 15u);
+  uint b2 = min(a_bone_ids.z, 15u);
+  uint b3 = min(a_bone_ids.w, 15u);
+
+  vec4 dom_qr = u_bone_qr[b0];
+  vec4 qr_sum = dom_qr * a_bone_weights.x;
+  vec4 qd_sum = u_bone_qd[b0] * a_bone_weights.x;
+
+  vec4 qr1 = u_bone_qr[b1];
+  float s1 = (dot(dom_qr, qr1) < 0.0 ? -1.0 : 1.0) * a_bone_weights.y;
+  qr_sum += qr1 * s1;
+  qd_sum += u_bone_qd[b1] * s1;
+
+  vec4 qr2 = u_bone_qr[b2];
+  float s2 = (dot(dom_qr, qr2) < 0.0 ? -1.0 : 1.0) * a_bone_weights.z;
+  qr_sum += qr2 * s2;
+  qd_sum += u_bone_qd[b2] * s2;
+
+  vec4 qr3 = u_bone_qr[b3];
+  float s3 = (dot(dom_qr, qr3) < 0.0 ? -1.0 : 1.0) * a_bone_weights.w;
+  qr_sum += qr3 * s3;
+  qd_sum += u_bone_qd[b3] * s3;
+
+  float inv_len = 1.0 / max(length(qr_sum), 1e-8);
+  vec4 qr = qr_sum * inv_len;
+  vec4 qd = qd_sum * inv_len;
+
+  vec3 t_v = 2.0 * (qr.x * qd.yzw - qd.x * qr.yzw + cross(qr.yzw, qd.yzw));
+  vec3 pos_live = quat_rot(qr, a_pos_rest) + t_v;
+  vec3 d_local = quat_rot_inv(qr, u_cam_dir_sharp.xyz);
+
+  float hw = 0.0;
+  if (b0 == 3u) hw += a_bone_weights.x;
+  if (b1 == 3u) hw += a_bone_weights.y;
+  if (b2 == 3u) hw += a_bone_weights.z;
+  if (b3 == 3u) hw += a_bone_weights.w;
+
+  gl_Position = u_view_proj * vec4(pos_live, 1.0);
+  v_pos_rest = a_pos_rest;
+  v_norm_rest = a_norm_rest;
+  v_d_local = d_local;
+  v_head_weight = hw;
+}
+`;
+
+  const FS_SRC = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+
+in vec3 v_pos_rest;
+in vec3 v_norm_rest;
+in vec3 v_d_local;
+in float v_head_weight;
+
+uniform vec4 u_cam_dir_sharp;
+uniform vec4 u_asset_params;       // x=num_views, y=z_min, z=z_max, w=occ_bias
+uniform vec4 u_view_dir_ortho[32];
+uniform vec4 u_view_right_loc[32];
+uniform vec4 u_view_up_loc[32];
+uniform vec4 u_view_uv_rect[32];
+uniform vec4 u_view_depth_params[32];
+
+uniform vec4 u_face_center_ortho;  // xyz=center, w=ortho_scale
+uniform vec4 u_face_grid_split;    // x=cols, y=rows, z=split_v, w=has_face
+uniform vec4 u_face_eye_cells;     // x=eye_a, y=eye_b, z=eye_t, w=face_strength
+uniform vec4 u_face_mouth_cells;   // x=mouth_a, y=mouth_b, z=mouth_t, w=debug_mode
+uniform vec4 u_face_angles;        // x=cos(view_lo), y=cos(view_hi), z=norm_lo, w=norm_hi
+
+uniform sampler2DArray u_view_colors;
+uniform sampler2DArray u_view_depths;
+uniform sampler2D u_face_atlas;
+
+out vec4 frag_color;
+
+vec4 sample_face_cell(vec2 local_uv, float cell_f) {
+  float cols = max(u_face_grid_split.x, 1.0);
+  float rows = max(u_face_grid_split.y, 1.0);
+  vec2 dims = vec2(textureSize(u_face_atlas, 0));
+  vec2 cell_px = dims / vec2(cols, rows);
+  vec2 half_px = vec2(0.5) / max(cell_px, vec2(1.0));
+  vec2 uv_inset = clamp(local_uv, half_px, vec2(1.0) - half_px);
+
+  float idx = max(0.0, floor(cell_f + 0.5));
+  float c = mod(idx, cols);
+  float r = floor(idx / cols);
+  vec2 atlas_uv = (vec2(c, r) + uv_inset) / vec2(cols, rows);
+  return textureLod(u_face_atlas, atlas_uv, 0.0);
+}
+
+void main() {
+  vec3 n_rest = normalize(v_norm_rest);
+  vec3 d_local = normalize(v_d_local);
+  int debug_mode = int(floor(u_face_mouth_cells.w + 0.5));
+
+  if (debug_mode == 3) {
+    frag_color = vec4(n_rest * 0.5 + 0.5, 1.0);
+    return;
+  }
+  if (debug_mode == 4) {
+    vec3 col = mix(vec3(0.22, 0.44, 0.72), vec3(0.95, 0.65, 0.20), clamp(v_head_weight, 0.0, 1.0));
+    frag_color = vec4(col, 1.0);
+    return;
+  }
+
+  float sharpness = u_cam_dir_sharp.w;
+  int num_views = min(int(floor(u_asset_params.x + 0.5)), 32);
+  float z_min = u_asset_params.y;
+  float z_span = max(u_asset_params.z - u_asset_params.y, 1e-4);
+  float occ_bias = u_asset_params.w;
+
+  float sc1 = -1.0;
+  float sc2 = -1.0;
+  vec3 col1 = vec3(0.0);
+  vec3 col2 = vec3(0.0);
+
+  for (int c = 0; c < 32; c++) {
+    if (c >= num_views) break;
+    vec3 v_dir = u_view_dir_ortho[c].xyz;
+    float ortho = u_view_dir_ortho[c].w;
+
+    float align = max(0.0, dot(d_local, v_dir));
+    float facing = max(0.0, dot(n_rest, v_dir));
+
+    float u_full = (dot(v_pos_rest, u_view_right_loc[c].xyz) - u_view_right_loc[c].w) / ortho + 0.5;
+    float v_full = 0.5 - (dot(v_pos_rest, u_view_up_loc[c].xyz) - u_view_up_loc[c].w) / ortho;
+    vec2 uv = (vec2(u_full, v_full) - u_view_uv_rect[c].xy) * u_view_uv_rect[c].zw;
+    bool in_bounds = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
+    vec2 uv_clamped = clamp(uv, vec2(0.0), vec2(1.0));
+
+    float z_proj = dot(v_pos_rest, v_dir) - u_view_depth_params[c].x;
+    vec2 d_rg = textureLod(u_view_depths, vec3(uv_clamped, float(c)), 0.0).rg;
+    float z_norm = (d_rg.r * 65280.0 + d_rg.g * 255.0) / 65535.0;
+    bool unoccluded = (z_norm <= 0.0) || (z_proj >= (z_min + z_norm * z_span - occ_bias));
+
+    vec4 texel = textureLod(u_view_colors, vec3(uv_clamped, float(c)), 0.0);
+    bool in_paint = in_bounds && (texel.a > 0.25);
+
+    float vis_mult = (unoccluded && in_paint) ? 1.0 : (in_paint ? 1e-4 : 1e-6);
+    float score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
+
+    if (score > sc1) {
+      sc2 = sc1;
+      col2 = col1;
+      sc1 = score;
+      col1 = texel.rgb;
+    } else if (score > sc2) {
+      sc2 = score;
+      col2 = texel.rgb;
+    }
+  }
+
+  float w_sum = max(sc1 + max(sc2, 0.0), 1e-12);
+  float w1_raw = max(sc1, 0.0) / w_sum;
+  float w1 = mix(w1_raw, 1.0, smoothstep(0.72, 0.94, w1_raw));
+  vec3 rgb = col1 * w1 + col2 * (1.0 - w1);
+
+  float face_strength = (debug_mode == 1) ? 0.0 : (u_face_grid_split.w * u_face_eye_cells.w);
+  float blend_w = 0.0;
+  if (face_strength > 0.001 && u_face_center_ortho.w > 1e-4) {
+    vec3 rel = v_pos_rest - u_face_center_ortho.xyz;
+    vec2 fuv = vec2(
+      rel.x / u_face_center_ortho.w + 0.5,
+      0.5 - rel.y / u_face_center_ortho.w
+    );
+    if (fuv.x > 0.002 && fuv.x < 0.998 && fuv.y > 0.002 && fuv.y < 0.998) {
+      vec3 front_view = normalize(vec3(0.0, 0.18, 0.984));
+      float view_w = smoothstep(u_face_angles.x, u_face_angles.y, dot(d_local, front_view));
+      float surf_w = smoothstep(u_face_angles.z, u_face_angles.w, dot(n_rest, vec3(0.0, 0.0, 1.0)));
+      float head_mask = smoothstep(0.25, 0.75, v_head_weight);
+
+      vec4 eye_col = mix(
+        sample_face_cell(fuv, u_face_eye_cells.x),
+        sample_face_cell(fuv, u_face_eye_cells.y),
+        u_face_eye_cells.z
+      );
+      vec4 mouth_col = mix(
+        sample_face_cell(fuv, u_face_mouth_cells.x),
+        sample_face_cell(fuv, u_face_mouth_cells.y),
+        u_face_mouth_cells.z
+      );
+      float split_v = u_face_grid_split.z;
+      float lower_t = smoothstep(split_v - 0.012, split_v + 0.012, fuv.y);
+      vec4 face_sample = mix(eye_col, mouth_col, lower_t);
+
+      blend_w = clamp(face_strength * view_w * surf_w * head_mask * face_sample.a, 0.0, 1.0);
+      rgb = mix(rgb, face_sample.rgb, blend_w);
+    }
+  }
+
+  if (debug_mode == 2) {
+    rgb = mix(rgb * 0.45, vec3(0.18, 0.95, 0.55), blend_w);
+  }
+
+  frag_color = vec4(rgb, 1.0);
+}
+`;
+
+  // Exact 16-bit grayscale PNG decoder using native DecompressionStream('deflate')
+  // so 16-bit rest-depth self-occlusion in WebGL2 matches native Rust wgpu bit-for-bit.
+  async function decodePng16ToRg8(pngBytes, expectedW, expectedH) {
+    const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+    let pos = 8;
+    let width = 0, height = 0, bitDepth = 0, colorType = 0;
+    const idatParts = [];
+    while (pos + 8 <= pngBytes.byteLength) {
+      const len = view.getUint32(pos, false);
+      const type = String.fromCharCode(
+        pngBytes[pos + 4], pngBytes[pos + 5], pngBytes[pos + 6], pngBytes[pos + 7]
+      );
+      const dataStart = pos + 8;
+      if (type === 'IHDR') {
+        width = view.getUint32(dataStart, false);
+        height = view.getUint32(dataStart + 4, false);
+        bitDepth = pngBytes[dataStart + 8];
+        colorType = pngBytes[dataStart + 9];
+      } else if (type === 'IDAT') {
+        idatParts.push(pngBytes.subarray(dataStart, dataStart + len));
+      } else if (type === 'IEND') {
+        break;
+      }
+      pos = dataStart + len + 4;
+    }
+    if (width !== expectedW || height !== expectedH || bitDepth !== 16 || colorType !== 0 || typeof DecompressionStream === 'undefined') {
+      // Fallback: decode via ImageBitmap (8-bit precision)
+      const bmp = await createImageBitmap(new Blob([pngBytes], { type: 'image/png' }));
+      const cv = document.createElement('canvas');
+      cv.width = expectedW; cv.height = expectedH;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(bmp, 0, 0, expectedW, expectedH);
+      bmp.close();
+      const px = ctx.getImageData(0, 0, expectedW, expectedH).data;
+      const rg = new Uint8Array(expectedW * expectedH * 2);
+      for (let i = 0; i < expectedW * expectedH; i++) {
+        rg[i * 2] = px[i * 4];
+        rg[i * 2 + 1] = 0;
+      }
+      return rg;
+    }
+
+    let totalIdat = 0;
+    for (const p of idatParts) totalIdat += p.byteLength;
+    const zbuf = new Uint8Array(totalIdat);
+    let off = 0;
+    for (const p of idatParts) { zbuf.set(p, off); off += p.byteLength; }
+
+    const ds = new DecompressionStream('deflate');
+    const writer = ds.writable.getWriter();
+    writer.write(zbuf);
+    writer.close();
+    const raw = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+
+    const bpp = 2; // 16-bit grayscale = 2 bytes per pixel (big-endian hi, lo -> exact RG8!)
+    const stride = width * bpp;
+    const out = new Uint8Array(height * stride);
+    for (let y = 0; y < height; y++) {
+      const ftype = raw[y * (stride + 1)];
+      const srcRow = y * (stride + 1) + 1;
+      const dstRow = y * stride;
+      const prevRow = (y - 1) * stride;
+      for (let x = 0; x < stride; x++) {
+        const cur = raw[srcRow + x];
+        const a = x >= bpp ? out[dstRow + x - bpp] : 0;
+        const b = y > 0 ? out[prevRow + x] : 0;
+        const c = (x >= bpp && y > 0) ? out[prevRow + x - bpp] : 0;
+        let val = cur;
+        if (ftype === 1) val = (cur + a) & 0xff;
+        else if (ftype === 2) val = (cur + b) & 0xff;
+        else if (ftype === 3) val = (cur + ((a + b) >> 1)) & 0xff;
+        else if (ftype === 4) {
+          const p = a + b - c;
+          const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+          const pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+          val = (cur + pr) & 0xff;
+        }
+        out[dstRow + x] = val;
+      }
+    }
+    return out;
+  }
+
+  async function decodePngRgba(pngBytes, w, h) {
+    const bmp = await createImageBitmap(new Blob([pngBytes], { type: 'image/png' }), {
+      premultiplyAlpha: 'none',
+      colorSpaceConversion: 'none',
+    });
+    const cv = document.createElement('canvas');
+    cv.width = w || bmp.width;
+    cv.height = h || bmp.height;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+    bmp.close();
+    return new Uint8Array(ctx.getImageData(0, 0, cv.width, cv.height).data.buffer);
+  }
+
+  async function parseRvdtm(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.byteLength < 16) throw new Error('File too short for .rvdtm');
+    const magic = String.fromCharCode(...bytes.subarray(0, 5));
+    if (magic !== 'RVDTM' || bytes[5] !== 0 || bytes[6] !== 1 || bytes[7] !== 0) {
+      throw new Error('Invalid .rvdtm v1 magic header');
+    }
+    const dv = new DataView(arrayBuffer);
+    const headerLen = dv.getUint32(8, true);
+    const blobLen = dv.getUint32(12, true);
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(16, 16 + headerLen)));
+    const blobOffset = 16 + headerLen;
+    const blob = bytes.subarray(blobOffset, blobOffset + blobLen);
+    const slice = (ref) => blob.subarray(ref.offset, ref.offset + ref.length);
+
+    const vertexBytes = slice(header.vertices_chunk);
+    const indexBytes = slice(header.indices_chunk);
+    const indices = new Uint16Array(indexBytes.buffer.slice(indexBytes.byteOffset, indexBytes.byteOffset + indexBytes.byteLength));
+
+    const colorRgbas = await Promise.all(
+      header.view_color_chunks.map((c) => decodePngRgba(slice(c), header.tex_width, header.tex_height))
+    );
+    const depthRg8s = await Promise.all(
+      header.view_depth_chunks.map((c) => decodePng16ToRg8(slice(c), header.depth_width, header.depth_height))
+    );
+
+    let face = null;
+    if (header.face && header.face.chunk) {
+      const f = header.face;
+      const rgba = await decodePngRgba(slice(f.chunk), f.width, f.height);
+      face = {
+        center: f.center,
+        ortho_scale: f.ortho_scale,
+        split_v: f.split_v ?? 0.47,
+        grid: f.grid || [4, 2],
+        cell_names: f.cell_names || ['neutral', 'blink', 'talk_ah', 'talk_oh', 'talk_ee', 'smile', 'angry', 'surprised'],
+        width: f.width,
+        height: f.height,
+        rgba,
+      };
+    }
+
+    const clips = {};
+    for (const cm of (header.clips || [])) {
+      const cb = slice(cm.chunk);
+      const f32 = new Float32Array(cb.buffer.slice(cb.byteOffset, cb.byteOffset + cb.byteLength));
+      const stride = BONE_COUNT * 8 + (cm.has_weapon ? 13 : 0);
+      clips[cm.name] = {
+        name: cm.name,
+        fps: cm.fps || 12,
+        looping: cm.looping !== false,
+        frameCount: cm.frame_count,
+        stride,
+        data: f32,
+      };
+    }
+
+    const vramBytes =
+      vertexBytes.byteLength +
+      indexBytes.byteLength +
+      header.views.length * header.tex_width * header.tex_height * 4 +
+      header.views.length * header.depth_width * header.depth_height * 2 +
+      (face ? face.width * face.height * 4 : 0) +
+      2608;
+
+    return {
+      header,
+      diskBytes: arrayBuffer.byteLength,
+      vramBytes,
+      vertexBytes: new Uint8Array(vertexBytes),
+      indices,
+      colorRgbas,
+      depthRg8s,
+      face,
+      clips,
+    };
+  }
+
+  // Dual quaternion helpers for clip playback & procedural conversational head motion
+  function makeRestBones() {
+    const qr = new Float32Array(16 * 4);
+    const qd = new Float32Array(16 * 4);
+    for (let i = 0; i < 16; i++) qr[i * 4] = 1.0;
+    return { qr, qd };
+  }
+
+  function sampleClip(clip, timeSec) {
+    const out = makeRestBones();
+    if (!clip || clip.frameCount <= 0) return out;
+    const n = clip.frameCount;
+    const rawF = timeSec * Math.max(clip.fps, 1e-3);
+    let i0, i1, frac;
+    if (n === 1) {
+      i0 = i1 = 0; frac = 0;
+    } else if (clip.looping) {
+      const w = ((rawF % n) + n) % n;
+      i0 = Math.floor(w) % n;
+      i1 = (i0 + 1) % n;
+      frac = w - Math.floor(w);
+    } else {
+      const c = Math.max(0, Math.min(n - 1, rawF));
+      i0 = Math.min(Math.floor(c), n - 1);
+      i1 = Math.min(i0 + 1, n - 1);
+      frac = c - Math.floor(c);
+    }
+    const d = clip.data;
+    const o0 = i0 * clip.stride;
+    const o1 = i1 * clip.stride;
+    for (let b = 0; b < BONE_COUNT; b++) {
+      const a = o0 + b * 8;
+      const k = o1 + b * 8;
+      const dot = d[a] * d[k] + d[a + 1] * d[k + 1] + d[a + 2] * d[k + 2] + d[a + 3] * d[k + 3];
+      const sgn = dot < 0 ? -1 : 1;
+      let r0 = d[a] * (1 - frac) + d[k] * sgn * frac;
+      let r1 = d[a + 1] * (1 - frac) + d[k + 1] * sgn * frac;
+      let r2 = d[a + 2] * (1 - frac) + d[k + 2] * sgn * frac;
+      let r3 = d[a + 3] * (1 - frac) + d[k + 3] * sgn * frac;
+      let d0 = d[a + 4] * (1 - frac) + d[k + 4] * sgn * frac;
+      let d1 = d[a + 5] * (1 - frac) + d[k + 5] * sgn * frac;
+      let d2 = d[a + 6] * (1 - frac) + d[k + 6] * sgn * frac;
+      let d3 = d[a + 7] * (1 - frac) + d[k + 7] * sgn * frac;
+      const inv = 1.0 / Math.max(Math.hypot(r0, r1, r2, r3), 1e-8);
+      const bi = b * 4;
+      out.qr[bi] = r0 * inv; out.qr[bi + 1] = r1 * inv; out.qr[bi + 2] = r2 * inv; out.qr[bi + 3] = r3 * inv;
+      out.qd[bi] = d0 * inv; out.qd[bi + 1] = d1 * inv; out.qd[bi + 2] = d2 * inv; out.qd[bi + 3] = d3 * inv;
+    }
+    return out;
+  }
+
+  function quatMul(a, b) {
+    return [
+      a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+      a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+      a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+      a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ];
+  }
+
+  function quatRotateVec(q, v) {
+    const qv = [q[1], q[2], q[3]];
+    const cx1 = qv[1] * v[2] - qv[2] * v[1] + q[0] * v[0];
+    const cy1 = qv[2] * v[0] - qv[0] * v[2] + q[0] * v[1];
+    const cz1 = qv[0] * v[1] - qv[1] * v[0] + q[0] * v[2];
+    return [
+      v[0] + 2 * (qv[1] * cz1 - qv[2] * cy1),
+      v[1] + 2 * (qv[2] * cx1 - qv[0] * cz1),
+      v[2] + 2 * (qv[0] * cy1 - qv[1] * cx1),
+    ];
+  }
+
+  function quatFromEulerYXZ(yawDeg, pitchDeg, rollDeg) {
+    const hy = yawDeg * Math.PI / 360;
+    const hp = pitchDeg * Math.PI / 360;
+    const hr = rollDeg * Math.PI / 360;
+    const qy = [Math.cos(hy), 0, Math.sin(hy), 0];
+    const qp = [Math.cos(hp), Math.sin(hp), 0, 0];
+    const qr = [Math.cos(hr), 0, 0, Math.sin(hr)];
+    return quatMul(quatMul(qy, qp), qr);
+  }
+
+  function composeBonePivot(bones, bi, pivot, addQ, addT) {
+    const o = bi * 4;
+    const q0 = [bones.qr[o], bones.qr[o + 1], bones.qr[o + 2], bones.qr[o + 3]];
+    const d0 = [bones.qd[o], bones.qd[o + 1], bones.qd[o + 2], bones.qd[o + 3]];
+    const qv = [q0[1], q0[2], q0[3]];
+    const dv = [d0[1], d0[2], d0[3]];
+    const t0 = [
+      2 * (q0[0] * dv[0] - d0[0] * qv[0] + (qv[1] * dv[2] - qv[2] * dv[1])),
+      2 * (q0[0] * dv[1] - d0[0] * qv[1] + (qv[2] * dv[0] - qv[0] * dv[2])),
+      2 * (q0[0] * dv[2] - d0[0] * qv[2] + (qv[0] * dv[1] - qv[1] * dv[0])),
+    ];
+    let q1 = quatMul(addQ, q0);
+    const inv = 1 / Math.max(Math.hypot(...q1), 1e-8);
+    q1 = q1.map((x) => x * inv);
+    const rel = [t0[0] - pivot[0], t0[1] - pivot[1], t0[2] - pivot[2]];
+    const rotRel = quatRotateVec(addQ, rel);
+    const t1 = [rotRel[0] + pivot[0] + addT[0], rotRel[1] + pivot[1] + addT[1], rotRel[2] + pivot[2] + addT[2]];
+    const dw = -0.5 * (t1[0] * q1[1] + t1[1] * q1[2] + t1[2] * q1[3]);
+    const dv1 = [
+      0.5 * (t1[0] * q1[0] + (t1[1] * q1[3] - t1[2] * q1[2])),
+      0.5 * (t1[1] * q1[0] + (t1[2] * q1[1] - t1[0] * q1[3])),
+      0.5 * (t1[2] * q1[0] + (t1[0] * q1[2] - t1[1] * q1[1])),
+    ];
+    bones.qr[o] = q1[0]; bones.qr[o + 1] = q1[1]; bones.qr[o + 2] = q1[2]; bones.qr[o + 3] = q1[3];
+    bones.qd[o] = dw; bones.qd[o + 1] = dv1[0]; bones.qd[o + 2] = dv1[1]; bones.qd[o + 3] = dv1[2];
+  }
+
+  function applyDialogueMotion(bones, restJoints, t) {
+    const neck = (restJoints && restJoints.neck) ? restJoints.neck : [0, 1.42, 0];
+    const chest = [0, neck[1] - 0.27, 0];
+    const breathe = Math.sin(t * 2.05);
+    const hy = Math.sin(t * 0.95) * 11.0 + Math.sin(t * 2.1) * 3.0;
+    const hp = Math.sin(t * 1.45) * 4.5 - 1.5;
+    const hr = Math.sin(t * 0.72) * 5.0;
+    const chestQ = quatFromEulerYXZ(hy * 0.20, hp * 0.16 + breathe * 0.8, hr * 0.16);
+    const chestLift = [0, 0.004 * breathe, 0];
+    for (const bi of [2, 4, 5, 6, 7]) {
+      composeBonePivot(bones, bi, chest, chestQ, chestLift);
+    }
+    const headQ = quatFromEulerYXZ(hy, hp, hr);
+    const relNeck = [neck[0] - chest[0], neck[1] - chest[1], neck[2] - chest[2]];
+    const movedNeck = quatRotateVec(chestQ, relNeck);
+    const headDt = [
+      movedNeck[0] + chest[0] + chestLift[0] - neck[0],
+      movedNeck[1] + chest[1] + chestLift[1] - neck[1],
+      movedNeck[2] + chest[2] + chestLift[2] - neck[2],
+    ];
+    composeBonePivot(bones, 3, neck, headQ, headDt);
+  }
+
+  function compileShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error('WGSL/GLSL compile error: ' + log);
+    }
+    return sh;
+  }
+
+  function buildOrthoCamera(azDeg, pitchDeg, target, orthoScale, aspect) {
+    const az = azDeg * Math.PI / 180;
+    const el = pitchDeg * Math.PI / 180;
+    let vx = Math.sin(az) * Math.cos(el);
+    let vy = Math.sin(el);
+    let vz = Math.cos(az) * Math.cos(el);
+    const vl = Math.max(Math.hypot(vx, vy, vz), 1e-8);
+    vx /= vl; vy /= vl; vz /= vl;
+
+    // right = normalize(cross((0,1,0), v_to_cam)) = normalize((vz, 0, -vx))
+    let rx = vz, ry = 0, rz = -vx;
+    const rl = Math.max(Math.hypot(rx, rz), 1e-8);
+    rx /= rl; rz /= rl;
+    // up = cross(v_to_cam, right)
+    const ux = vy * rz - vz * ry;
+    const uy = vz * rx - vx * rz;
+    const uz = vx * ry - vy * rx;
+
+    const sx = 2.0 / (orthoScale * Math.max(aspect, 1e-4));
+    const sy = 2.0 / Math.max(orthoScale, 1e-4);
+    // OpenGL NDC Z in [-1, 1] over [-3m, +3m]
+    const sz = -2.0 / 6.0;
+
+    const rxs = rx * sx, rys = ry * sx, rzs = rz * sx;
+    const uxs = ux * sy, uys = uy * sy, uzs = uz * sy;
+    const vxs = vx * sz, vys = vy * sz, vzs = vz * sz;
+
+    const tx = -(target[0] * rxs + target[1] * rys + target[2] * rzs);
+    const ty = -(target[0] * uxs + target[1] * uys + target[2] * uzs);
+    const tz = -(target[0] * vxs + target[1] * vys + target[2] * vzs);
+
+    // Column-major 4x4 matrix
+    const mat = new Float32Array([
+      rxs, uxs, vxs, 0,
+      rys, uys, vys, 0,
+      rzs, uzs, vzs, 0,
+      tx,  ty,  tz,  1,
+    ]);
+    return { vToCam: [vx, vy, vz], mat };
+  }
+
+  class VdtmViewport {
+    constructor(canvas, opts = {}) {
+      this.canvas = canvas;
+      this.onStats = opts.onStats || null;
+      this.onCameraChange = opts.onCameraChange || null;
+      const gl = canvas.getContext('webgl2', { antialias: true, alpha: true, premultipliedAlpha: false });
+      if (!gl) throw new Error('WebGL2 is required for the VDTM 3D Orbit Viewer');
+      this.gl = gl;
+
+      const vs = compileShader(gl, gl.VERTEX_SHADER, VS_SRC);
+      const fs = compileShader(gl, gl.FRAGMENT_SHADER, FS_SRC);
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error('Shader link failed: ' + gl.getProgramInfoLog(prog));
+      }
+      this.prog = prog;
+      this.u = {
+        viewProj: gl.getUniformLocation(prog, 'u_view_proj'),
+        camDirSharp: gl.getUniformLocation(prog, 'u_cam_dir_sharp'),
+        boneQr: gl.getUniformLocation(prog, 'u_bone_qr'),
+        boneQd: gl.getUniformLocation(prog, 'u_bone_qd'),
+        assetParams: gl.getUniformLocation(prog, 'u_asset_params'),
+        viewDirOrtho: gl.getUniformLocation(prog, 'u_view_dir_ortho'),
+        viewRightLoc: gl.getUniformLocation(prog, 'u_view_right_loc'),
+        viewUpLoc: gl.getUniformLocation(prog, 'u_view_up_loc'),
+        viewUvRect: gl.getUniformLocation(prog, 'u_view_uv_rect'),
+        viewDepthParams: gl.getUniformLocation(prog, 'u_view_depth_params'),
+        faceCenterOrtho: gl.getUniformLocation(prog, 'u_face_center_ortho'),
+        faceGridSplit: gl.getUniformLocation(prog, 'u_face_grid_split'),
+        faceEyeCells: gl.getUniformLocation(prog, 'u_face_eye_cells'),
+        faceMouthCells: gl.getUniformLocation(prog, 'u_face_mouth_cells'),
+        faceAngles: gl.getUniformLocation(prog, 'u_face_angles'),
+        viewColors: gl.getUniformLocation(prog, 'u_view_colors'),
+        viewDepths: gl.getUniformLocation(prog, 'u_view_depths'),
+        faceAtlas: gl.getUniformLocation(prog, 'u_face_atlas'),
+      };
+
+      // State
+      this.body = null;
+      this.head = null;
+      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0 };
+      this.bg = [34 / 255, 38 / 255, 46 / 255, 1.0];
+      this.anim = {
+        clip: 'idle',
+        playing: true,
+        speed: 1.0,
+        time: 0.0,
+        autoOrbit: false,
+        autoOrbitSpeed: 28.0,
+        dialogueMotion: false,
+      };
+      this.face = {
+        enabled: true,
+        strength: 1.0,
+        eye: 0,
+        mouth: 0,
+        autoTalk: false,
+        viewLoDeg: 46.0,
+        viewHiDeg: 18.0,
+        normLo: 0.28,
+        normHi: 0.62,
+        debugMode: 0,
+      };
+
+      this._raf = 0;
+      this._lastMs = performance.now();
+      this._fpsAccum = 0;
+      this._fpsFrames = 0;
+      this.fps = 60;
+      this._bindPointerControls();
+      this._resize();
+      this._ro = new ResizeObserver(() => this._resize());
+      this._ro.observe(canvas.parentElement || canvas);
+      this._loop();
+    }
+
+    _resize() {
+      const parent = this.canvas.parentElement;
+      const rect = (parent || this.canvas).getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(64, Math.round(rect.width * dpr));
+      const h = Math.max(64, Math.round(rect.height * dpr));
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+    }
+
+    _bindPointerControls() {
+      const el = this.canvas;
+      let drag = null;
+      el.addEventListener('contextmenu', (e) => e.preventDefault());
+      el.addEventListener('pointerdown', (e) => {
+        el.setPointerCapture(e.pointerId);
+        const pan = e.button === 1 || e.button === 2 || e.shiftKey;
+        drag = {
+          id: e.pointerId,
+          pan,
+          x: e.clientX,
+          y: e.clientY,
+          az: this.camera.az,
+          pitch: this.camera.pitch,
+          target: [...this.camera.target],
+        };
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        if (drag.pan) {
+          const rect = el.getBoundingClientRect();
+          const mPerPx = this.camera.ortho / Math.max(rect.height, 1);
+          const azRad = this.camera.az * Math.PI / 180;
+          const rx = Math.cos(azRad), rz = -Math.sin(azRad);
+          this.camera.target[0] = drag.target[0] - dx * mPerPx * rx;
+          this.camera.target[2] = drag.target[2] - dx * mPerPx * rz;
+          this.camera.target[1] = drag.target[1] + dy * mPerPx;
+        } else {
+          this.camera.az = ((drag.az - dx * 0.48) % 360 + 360) % 360;
+          this.camera.pitch = Math.max(-25, Math.min(85, drag.pitch + dy * 0.35));
+        }
+        if (this.onCameraChange) this.onCameraChange(this.camera);
+      });
+      const end = (e) => {
+        if (drag && e.pointerId === drag.id) {
+          try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+          drag = null;
+        }
+      };
+      el.addEventListener('pointerup', end);
+      el.addEventListener('pointercancel', end);
+      el.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const factor = Math.exp(e.deltaY * 0.0012);
+        this.camera.ortho = Math.max(0.24, Math.min(3.2, this.camera.ortho * factor));
+        if (this.onCameraChange) this.onCameraChange(this.camera);
+      }, { passive: false });
+      el.addEventListener('dblclick', () => this.applyPreset('full'));
+    }
+
+    _disposeGpu(gpu) {
+      if (!gpu) return;
+      const gl = this.gl;
+      gl.deleteVertexArray(gpu.vao);
+      gl.deleteBuffer(gpu.vbo);
+      gl.deleteBuffer(gpu.ibo);
+      gl.deleteTexture(gpu.colorTex);
+      gl.deleteTexture(gpu.depthTex);
+      gl.deleteTexture(gpu.faceTex);
+    }
+
+    _uploadParsed(parsed) {
+      const gl = this.gl;
+      const h = parsed.header;
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, parsed.vertexBytes, gl.STATIC_DRAW);
+
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 32, 24);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 32, 28);
+
+      const ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, parsed.indices, gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+
+      // View color 2D array texture
+      const layers = h.views.length;
+      const colorTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, colorTex);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, h.tex_width, h.tex_height, layers);
+      for (let i = 0; i < layers; i++) {
+        gl.texSubImage3D(
+          gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, h.tex_width, h.tex_height, 1,
+          gl.RGBA, gl.UNSIGNED_BYTE, parsed.colorRgbas[i]
+        );
+      }
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      // Rest-depth 16-bit (RG8) 2D array texture
+      const depthTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, depthTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RG8, h.depth_width, h.depth_height, layers);
+      for (let i = 0; i < layers; i++) {
+        gl.texSubImage3D(
+          gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, h.depth_width, h.depth_height, 1,
+          gl.RG, gl.UNSIGNED_BYTE, parsed.depthRg8s[i]
+        );
+      }
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      // Optional straight-on face fusion atlas (1x1 transparent dummy when absent)
+      const faceTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, faceTex);
+      const fw = parsed.face ? parsed.face.width : 1;
+      const fh = parsed.face ? parsed.face.height : 1;
+      const fpx = parsed.face ? parsed.face.rgba : new Uint8Array([0, 0, 0, 0]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, fpx);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      // Prepack view uniform arrays
+      const viewDirOrtho = new Float32Array(MAX_VIEWS * 4);
+      const viewRightLoc = new Float32Array(MAX_VIEWS * 4);
+      const viewUpLoc = new Float32Array(MAX_VIEWS * 4);
+      const viewUvRect = new Float32Array(MAX_VIEWS * 4);
+      const viewDepthParams = new Float32Array(MAX_VIEWS * 4);
+      for (let i = 0; i < Math.min(layers, MAX_VIEWS); i++) {
+        const v = h.views[i];
+        const o = i * 4;
+        viewDirOrtho[o] = v.v_to_cam[0]; viewDirOrtho[o + 1] = v.v_to_cam[1]; viewDirOrtho[o + 2] = v.v_to_cam[2]; viewDirOrtho[o + 3] = v.ortho_scale;
+        const locR = v.location[0] * v.right[0] + v.location[1] * v.right[1] + v.location[2] * v.right[2];
+        viewRightLoc[o] = v.right[0]; viewRightLoc[o + 1] = v.right[1]; viewRightLoc[o + 2] = v.right[2]; viewRightLoc[o + 3] = locR;
+        const locU = v.location[0] * v.up[0] + v.location[1] * v.up[1] + v.location[2] * v.up[2];
+        viewUpLoc[o] = v.up[0]; viewUpLoc[o + 1] = v.up[1]; viewUpLoc[o + 2] = v.up[2]; viewUpLoc[o + 3] = locU;
+        const du = Math.max(v.uv_max[0] - v.uv_min[0], 1e-5);
+        const dv = Math.max(v.uv_max[1] - v.uv_min[1], 1e-5);
+        viewUvRect[o] = v.uv_min[0]; viewUvRect[o + 1] = v.uv_min[1]; viewUvRect[o + 2] = 1 / du; viewUvRect[o + 3] = 1 / dv;
+        const tgtD = v.target[0] * v.v_to_cam[0] + v.target[1] * v.v_to_cam[1] + v.target[2] * v.v_to_cam[2];
+        viewDepthParams[o] = tgtD; viewDepthParams[o + 1] = h.z_min; viewDepthParams[o + 2] = h.z_max; viewDepthParams[o + 3] = 0;
+      }
+
+      const f = parsed.face;
+      return {
+        parsed,
+        vao,
+        vbo,
+        ibo,
+        colorTex,
+        depthTex,
+        faceTex,
+        indexCount: parsed.indices.length,
+        bodyOnlyIndices: h.body_only_indices,
+        collarEndIndex: h.collar_end_index,
+        assetParams: new Float32Array([layers, h.z_min, h.z_max, 0.045]),
+        viewDirOrtho,
+        viewRightLoc,
+        viewUpLoc,
+        viewUvRect,
+        viewDepthParams,
+        faceCenterOrtho: f
+          ? new Float32Array([f.center[0], f.center[1], f.center[2], f.ortho_scale])
+          : new Float32Array([0, 0, 0, 0]),
+        faceGridSplit: f
+          ? new Float32Array([f.grid[0], f.grid[1], f.split_v, 1.0])
+          : new Float32Array([1, 1, 0.5, 0.0]),
+      };
+    }
+
+    async loadBodyUrl(url) {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${url}`);
+      const parsed = await parseRvdtm(await resp.arrayBuffer());
+      this._disposeGpu(this.body);
+      this.body = this._uploadParsed(parsed);
+      const h = parsed.header;
+      this.camera.target = [...h.target];
+      this.camera.ortho = h.ortho_scale * 1.15;
+      this.camera.pitch = h.pitch_deg;
+      this.camera.az = 0;
+      const clipNames = Object.keys(parsed.clips);
+      if (!clipNames.includes(this.anim.clip)) {
+        this.anim.clip = clipNames.includes('idle') ? 'idle' : (clipNames[0] || 'rest');
+      }
+      if (this.onCameraChange) this.onCameraChange(this.camera);
+      return parsed;
+    }
+
+    async loadHeadUrl(url) {
+      if (!url) {
+        this._disposeGpu(this.head);
+        this.head = null;
+        return null;
+      }
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} loading head ${url}`);
+      const parsed = await parseRvdtm(await resp.arrayBuffer());
+      this._disposeGpu(this.head);
+      this.head = this._uploadParsed(parsed);
+      return parsed;
+    }
+
+    setBackgroundHex(hex) {
+      if (!hex || hex === 'transparent') {
+        this.bg = [0, 0, 0, 0];
+        return;
+      }
+      const h = hex.replace('#', '');
+      this.bg = [
+        parseInt(h.slice(0, 2), 16) / 255,
+        parseInt(h.slice(2, 4), 16) / 255,
+        parseInt(h.slice(4, 6), 16) / 255,
+        1.0,
+      ];
+    }
+
+    applyPreset(name) {
+      const h = this.body ? this.body.parsed.header : null;
+      const baseT = h ? h.target : [0, 0.86, 0];
+      const baseO = h ? h.ortho_scale : 2.0;
+      const headJ = (h && h.rest_joints && h.rest_joints.head) ? h.rest_joints.head : [0, 1.56, 0];
+      const neckJ = (h && h.rest_joints && h.rest_joints.neck) ? h.rest_joints.neck : [0, 1.42, 0];
+
+      if (name === 'full') {
+        this.camera.az = 0; this.camera.pitch = h ? h.pitch_deg : 25;
+        this.camera.target = [...baseT]; this.camera.ortho = baseO * 1.15;
+      } else if (name === 'bust') {
+        this.camera.az = 0; this.camera.pitch = 13;
+        this.camera.target = [headJ[0], neckJ[1] + 0.06, headJ[2]]; this.camera.ortho = 0.56;
+      } else if (name === 'face') {
+        this.camera.az = 0; this.camera.pitch = 11;
+        this.camera.target = [headJ[0], headJ[1] - 0.03, headJ[2]]; this.camera.ortho = 0.34;
+      } else if (name === 'tactical') {
+        this.camera.az = 35; this.camera.pitch = 45;
+        this.camera.target = [...baseT]; this.camera.ortho = baseO * 1.18;
+      } else if (name === 'side') {
+        this.camera.az = 90; this.camera.pitch = 15;
+        this.camera.target = [...baseT]; this.camera.ortho = baseO * 1.12;
+      } else if (name === 'back') {
+        this.camera.az = 180; this.camera.pitch = 18;
+        this.camera.target = [...baseT]; this.camera.ortho = baseO * 1.12;
+      }
+      if (this.onCameraChange) this.onCameraChange(this.camera);
+    }
+
+    _drawAssetSlice(gpu, startIdx, count) {
+      if (count <= 0) return;
+      const gl = this.gl;
+      gl.uniform4fv(this.u.assetParams, gpu.assetParams);
+      gl.uniform4fv(this.u.viewDirOrtho, gpu.viewDirOrtho);
+      gl.uniform4fv(this.u.viewRightLoc, gpu.viewRightLoc);
+      gl.uniform4fv(this.u.viewUpLoc, gpu.viewUpLoc);
+      gl.uniform4fv(this.u.viewUvRect, gpu.viewUvRect);
+      gl.uniform4fv(this.u.viewDepthParams, gpu.viewDepthParams);
+      gl.uniform4fv(this.u.faceCenterOrtho, gpu.faceCenterOrtho);
+      gl.uniform4fv(this.u.faceGridSplit, gpu.faceGridSplit);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, gpu.colorTex);
+      gl.uniform1i(this.u.viewColors, 0);
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, gpu.depthTex);
+      gl.uniform1i(this.u.viewDepths, 1);
+
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, gpu.faceTex);
+      gl.uniform1i(this.u.faceAtlas, 2);
+
+      gl.bindVertexArray(gpu.vao);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, startIdx * 2);
+      gl.bindVertexArray(null);
+    }
+
+    _stepAutoTalk(t) {
+      const cyc = t % 8.0;
+      let baseEye = 0, restMouth = 0, talking = false;
+      if (cyc < 2.0) { baseEye = 0; restMouth = 0; talking = cyc > 0.25 && cyc < 1.75; }
+      else if (cyc < 4.2) { baseEye = 5; restMouth = 5; talking = cyc > 2.2 && cyc < 3.6; }
+      else if (cyc < 5.7) { baseEye = 7; restMouth = 7; talking = cyc > 4.65 && cyc < 5.45; }
+      else if (cyc < 7.2) { baseEye = 6; restMouth = 6; talking = cyc > 5.85 && cyc < 6.85; }
+      else { baseEye = 5; restMouth = 5; talking = false; }
+
+      const blink = ((t + 0.6) % 2.4) < 0.13 && baseEye !== 7;
+      const eye = blink ? 1 : baseEye;
+      const seq = [2, 4, 3, 2, 0, 4, 2, 3, 4, 2, 3, 0];
+      const mouth = talking ? seq[Math.floor(t * 7.8) % seq.length] : restMouth;
+      return { eye, mouth };
+    }
+
+    _render(dt) {
+      const gl = this.gl;
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.clearColor(this.bg[0], this.bg[1], this.bg[2], this.bg[3]);
+      gl.clearDepth(1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      if (!this.body) return;
+
+      if (this.anim.playing) {
+        this.anim.time += dt * this.anim.speed;
+      }
+      if (this.anim.autoOrbit) {
+        this.camera.az = (this.camera.az + dt * this.anim.autoOrbitSpeed) % 360;
+      }
+
+      const clip = this.anim.clip && this.anim.clip !== 'rest' ? this.body.parsed.clips[this.anim.clip] : null;
+      const bones = clip ? sampleClip(clip, this.anim.time) : makeRestBones();
+      if (this.anim.dialogueMotion) {
+        applyDialogueMotion(bones, this.body.parsed.header.rest_joints, this.anim.time);
+      }
+
+      let eyeCell = this.face.eye;
+      let mouthCell = this.face.mouth;
+      if (this.face.autoTalk) {
+        const auto = this._stepAutoTalk(this.anim.time);
+        eyeCell = auto.eye;
+        mouthCell = auto.mouth;
+      }
+
+      const aspect = this.canvas.width / Math.max(this.canvas.height, 1);
+      const cam = buildOrthoCamera(this.camera.az, this.camera.pitch, this.camera.target, this.camera.ortho, aspect);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.frontFace(gl.CCW);
+      gl.useProgram(this.prog);
+
+      gl.uniformMatrix4fv(this.u.viewProj, false, cam.mat);
+      gl.uniform4f(this.u.camDirSharp, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2], this.camera.sharpness);
+      gl.uniform4fv(this.u.boneQr, bones.qr);
+      gl.uniform4fv(this.u.boneQd, bones.qd);
+      gl.uniform4f(this.u.faceEyeCells, eyeCell, eyeCell, 0.0, this.face.enabled ? this.face.strength : 0.0);
+      gl.uniform4f(this.u.faceMouthCells, mouthCell, mouthCell, 0.0, this.face.debugMode);
+      gl.uniform4f(
+        this.u.faceAngles,
+        Math.cos(this.face.viewLoDeg * Math.PI / 180),
+        Math.cos(this.face.viewHiDeg * Math.PI / 180),
+        this.face.normLo,
+        this.face.normHi
+      );
+
+      if (this.head) {
+        this._drawAssetSlice(this.body, 0, this.body.collarEndIndex);
+        this._drawAssetSlice(this.head, this.head.bodyOnlyIndices, this.head.indexCount - this.head.bodyOnlyIndices);
+      } else {
+        this._drawAssetSlice(this.body, 0, this.body.indexCount);
+      }
+    }
+
+    _loop() {
+      const now = performance.now();
+      const dt = Math.min((now - this._lastMs) / 1000, 0.1);
+      this._lastMs = now;
+      this._render(dt);
+
+      this._fpsAccum += dt;
+      this._fpsFrames += 1;
+      if (this._fpsAccum >= 0.4) {
+        this.fps = Math.round(this._fpsFrames / this._fpsAccum);
+        this._fpsAccum = 0;
+        this._fpsFrames = 0;
+        if (this.onStats) this.onStats({ fps: this.fps, camera: this.camera, anim: this.anim });
+      }
+      this._raf = requestAnimationFrame(() => this._loop());
+    }
+
+    destroy() {
+      cancelAnimationFrame(this._raf);
+      this._ro.disconnect();
+      this._disposeGpu(this.body);
+      this._disposeGpu(this.head);
+    }
+  }
+
+  global.VdtmViewport = VdtmViewport;
+})(window);

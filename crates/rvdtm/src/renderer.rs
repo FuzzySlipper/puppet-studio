@@ -115,6 +115,62 @@ pub enum RenderError {
     Invalid(String),
 }
 
+/// Live per-frame controls for optional straight-on animated face/viseme fusion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceControl {
+    /// Blend strength (`0.0` disables face fusion, `1.0` enables full strength when the asset embeds a face atlas).
+    pub strength: f32,
+    pub eye_cell_a: f32,
+    pub eye_cell_b: f32,
+    pub eye_blend_t: f32,
+    pub mouth_cell_a: f32,
+    pub mouth_cell_b: f32,
+    pub mouth_blend_t: f32,
+    pub view_fade_lo_deg: f32,
+    pub view_fade_hi_deg: f32,
+    pub norm_fade_lo: f32,
+    pub norm_fade_hi: f32,
+}
+
+impl Default for FaceControl {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            eye_cell_a: 0.0,
+            eye_cell_b: 0.0,
+            eye_blend_t: 0.0,
+            mouth_cell_a: 0.0,
+            mouth_cell_b: 0.0,
+            mouth_blend_t: 0.0,
+            view_fade_lo_deg: 46.0,
+            view_fade_hi_deg: 18.0,
+            norm_fade_lo: 0.28,
+            norm_fade_hi: 0.62,
+        }
+    }
+}
+
+impl FaceControl {
+    #[must_use]
+    pub fn off() -> Self {
+        Self {
+            strength: 0.0,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn cells(eye: u32, mouth: u32) -> Self {
+        Self {
+            eye_cell_a: eye as f32,
+            eye_cell_b: eye as f32,
+            mouth_cell_a: mouth as f32,
+            mouth_cell_b: mouth as f32,
+            ..Self::default()
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct FrameUniformsGpu {
@@ -122,6 +178,9 @@ struct FrameUniformsGpu {
     cam_dir_sharp: [f32; 4],
     bone_qr: [[f32; 4]; 16],
     bone_qd: [[f32; 4]; 16],
+    face_eye_cells: [f32; 4],
+    face_mouth_cells: [f32; 4],
+    face_angles: [f32; 4],
 }
 
 #[repr(C)]
@@ -138,6 +197,8 @@ struct ViewCameraGpu {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct AssetUniformsGpu {
     meta: [f32; 4],
+    face_center_ortho: [f32; 4],
+    face_grid_split: [f32; 4],
     views: [ViewCameraGpu; MAX_VIEWS],
 }
 
@@ -305,6 +366,16 @@ impl RvdtmRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -467,11 +538,30 @@ impl RvdtmRenderer {
             cache: None,
         });
 
+        let def_face = FaceControl::default();
         let frame_init = FrameUniformsGpu {
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             cam_dir_sharp: [0.0, 0.0, 1.0, 10.0],
             bone_qr: [[1.0, 0.0, 0.0, 0.0]; 16],
             bone_qd: [[0.0; 4]; 16],
+            face_eye_cells: [
+                def_face.eye_cell_a,
+                def_face.eye_cell_b,
+                def_face.eye_blend_t,
+                def_face.strength,
+            ],
+            face_mouth_cells: [
+                def_face.mouth_cell_a,
+                def_face.mouth_cell_b,
+                def_face.mouth_blend_t,
+                0.0,
+            ],
+            face_angles: [
+                def_face.view_fade_lo_deg.to_radians().cos(),
+                def_face.view_fade_hi_deg.to_radians().cos(),
+                def_face.norm_fade_lo,
+                def_face.norm_fade_hi,
+            ],
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rvdtm-frame-ubo"),
@@ -676,8 +766,56 @@ impl RvdtmRenderer {
                 depth_params: [tgt.dot(vdir), asset.z_min, asset.z_max, 0.0],
             };
         }
+        // Optional straight-on face fusion atlas (1x1 transparent dummy when absent)
+        let (face_w, face_h, face_bytes, face_center_ortho, face_grid_split) = match &asset.face {
+            Some(f) => (
+                f.width.max(1),
+                f.height.max(1),
+                f.rgba.as_slice(),
+                [f.center[0], f.center[1], f.center[2], f.ortho_scale],
+                [f.grid[0] as f32, f.grid[1] as f32, f.split_v, 1.0],
+            ),
+            None => (1u32, 1u32, &[0u8; 4][..], [0.0; 4], [1.0, 1.0, 0.5, 0.0]),
+        };
+        let face_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rvdtm-face-atlas"),
+            size: wgpu::Extent3d {
+                width: face_w,
+                height: face_h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &face_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            face_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(face_w * 4),
+                rows_per_image: Some(face_h),
+            },
+            wgpu::Extent3d {
+                width: face_w,
+                height: face_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let face_view = face_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
         let asset_ubo = AssetUniformsGpu {
             meta: [layers as f32, asset.z_min, asset.z_max, 0.045],
+            face_center_ortho,
+            face_grid_split,
             views: views_gpu,
         };
         let asset_buf = self
@@ -710,6 +848,10 @@ impl RvdtmRenderer {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&face_view),
                 },
             ],
         });
@@ -808,8 +950,19 @@ impl RvdtmRenderer {
         }
     }
 
-    /// Update per-frame camera + 14-bone dual-quaternion pose uniform buffer.
+    /// Update per-frame camera + 14-bone dual-quaternion pose uniform buffer (with default face fusion).
     pub fn write_frame_uniforms(&self, camera: &CameraParams, pose: &RvdtmPose, aspect: f32) {
+        self.write_frame_uniforms_with_face(camera, pose, FaceControl::default(), aspect);
+    }
+
+    /// Update per-frame camera, 14-bone dual-quaternion pose, and live facial expression/viseme controls.
+    pub fn write_frame_uniforms_with_face(
+        &self,
+        camera: &CameraParams,
+        pose: &RvdtmPose,
+        face: FaceControl,
+        aspect: f32,
+    ) {
         let (_, _, v_to_cam, view_proj) = camera.basis_and_proj(aspect);
         let mut bone_qr = [[1.0, 0.0, 0.0, 0.0]; 16];
         let mut bone_qd = [[0.0; 4]; 16];
@@ -822,6 +975,24 @@ impl RvdtmRenderer {
             cam_dir_sharp: [v_to_cam.x, v_to_cam.y, v_to_cam.z, camera.sharpness],
             bone_qr,
             bone_qd,
+            face_eye_cells: [
+                face.eye_cell_a,
+                face.eye_cell_b,
+                face.eye_blend_t,
+                face.strength,
+            ],
+            face_mouth_cells: [
+                face.mouth_cell_a,
+                face.mouth_cell_b,
+                face.mouth_blend_t,
+                0.0,
+            ],
+            face_angles: [
+                face.view_fade_lo_deg.to_radians().cos(),
+                face.view_fade_hi_deg.to_radians().cos(),
+                face.norm_fade_lo,
+                face.norm_fade_hi,
+            ],
         };
         self.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&ubo));
@@ -1039,8 +1210,31 @@ impl RvdtmRenderer {
         camera: &CameraParams,
         pose: &RvdtmPose,
     ) -> Result<Vec<u8>, RenderError> {
+        self.render_to_rgba_with_face(
+            target,
+            body,
+            head,
+            weapon,
+            camera,
+            pose,
+            FaceControl::default(),
+        )
+    }
+
+    /// Render one frame with explicit live facial expression/viseme controls and read back RGBA8 pixels.
+    #[allow(clippy::too_many_arguments, reason = "Direct GPU render pass inputs")]
+    pub fn render_to_rgba_with_face(
+        &self,
+        target: &OffscreenTarget,
+        body: &RvdtmGpuAsset,
+        head: Option<&RvdtmGpuAsset>,
+        weapon: Option<&RvdtmWeaponGpu>,
+        camera: &CameraParams,
+        pose: &RvdtmPose,
+        face: FaceControl,
+    ) -> Result<Vec<u8>, RenderError> {
         let aspect = (target.width as f32) / (target.height as f32);
-        self.write_frame_uniforms(camera, pose, aspect);
+        self.write_frame_uniforms_with_face(camera, pose, face, aspect);
         let active_weapon = match (weapon, pose.weapon) {
             (Some(wp), Some(sock)) if sock.len > 1e-4 => {
                 self.write_weapon_uniforms(wp, camera, &sock, aspect);
@@ -1247,6 +1441,7 @@ mod tests {
                 looping: true,
                 frames: vec![RvdtmPose::rest(), pose_b],
             }],
+            face: None,
         }
     }
 

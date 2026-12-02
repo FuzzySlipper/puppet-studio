@@ -281,8 +281,22 @@ def main(argv: list[str] | None = None) -> int:
     o_ve.add_argument("--clips", default="idle,walk,attack,recoil", help="Comma-separated built-in 3D clips to embed")
     o_ve.add_argument("--mocap", action="append", default=[], help="Retargeted GLB/glTF mocap clip as NAME=PATH[:CLIP[:l|r]] (repeatable)")
     o_ve.add_argument("--weapon-hand", choices=["l", "r"], default="l", help="Hand holding weapon socket in built-in clips")
-    o_ve.add_argument("--max-tex-dim", type=int, default=256, help="Max tight-cropped view texture dimension (default 256)")
-    o_ve.add_argument("--max-vram-mb", type=float, default=4.65, help="Hard GPU VRAM budget in MB (default 4.65 < 5 MB)")
+    o_ve.add_argument("--max-tex-dim", type=int, default=256, help="Max tight-cropped view texture dimension (default 256; use 512 for hero close-ups)")
+    o_ve.add_argument("--max-vram-mb", type=float, default=None, help="Hard GPU VRAM budget in MB (default 4.65 for <=256px, 18.0 for >256px)")
+    o_ve.add_argument("--no-face", action="store_true", help="Do not embed orbit/vdtm/face_atlas.png even if present")
+
+    o_vf = osub.add_parser("vdtm-face", help="Generate (or re-harmonize) a pixel-locked 4x2 straight-on animated face/viseme fusion atlas")
+    o_vf.add_argument("char_dir", type=Path)
+    o_vf.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Qwen-Image-2.1 (or PUPPET_STUDIO_COMFY)")
+    o_vf.add_argument("--proxy", type=Path, default=None, help="Explicit `.glb` proxy mesh")
+    o_vf.add_argument("--cell-res", type=int, default=256, help="Per-cell face atlas resolution (256 -> 1024x512, 512 -> 2048x1024)")
+    o_vf.add_argument("--detail-match", type=float, default=0.55, help="Brush sharpness & contrast matching to VDTM head (0=crisp portrait, 1=full VDTM softness)")
+    o_vf.add_argument("--skin-match", type=float, default=0.80, help="Skin tone RGB matching to VDTM head (0..1)")
+    o_vf.add_argument("--feather", type=float, default=14.0, help="Interior face oval feather sigma in 512px units (default 14.0)")
+    o_vf.add_argument("--seed", type=int, default=7100, help="Base seed for Qwen-Image-2.1")
+    o_vf.add_argument("--steps", type=int, default=24, help="Sampling steps for Qwen-Image-2.1")
+    o_vf.add_argument("--rebuild-atlas", action="store_true", help="Re-register & re-harmonize atlas from existing face_cells/ without calling ComfyUI")
+    o_vf.add_argument("--no-auto-register", action="store_true", help="Keep raw orthographic head bounds instead of NCC eye/mouth registration")
 
     o_veng = osub.add_parser("vdtm-engine", help="Convert a `.rvdtm` asset into Engine-native live GPU VDTM bundle files (.vdtm descriptor + .vdtm.glb + color/depth atlases)")
     o_veng.add_argument("source", type=Path, help="Path to `.rvdtm` binary or character folder containing `build/vdtm.rvdtm`")
@@ -290,6 +304,12 @@ def main(argv: list[str] | None = None) -> int:
     o_veng.add_argument("--name", default=None, help="Output base asset name (defaults to `.rvdtm` stem or character folder name)")
     o_veng.add_argument("--sharpness", type=float, default=10.0, help="Directional view-selection sharpness exponent (default 10.0)")
     o_veng.add_argument("--wardrobe", action="append", default=[], help="Modular wardrobe mapping as KIND:CHOICE=FILE (e.g. outfit:plate=bone_guard_plate.vdtm)")
+
+    o_vview = osub.add_parser("vdtm-view", help="Launch interactive browser WebGL2 runtime orbit & zoom viewer for `.rvdtm` asset(s)")
+    o_vview.add_argument("target", type=Path, help="Path to a `.rvdtm` file, character directory, or workspace containing `.rvdtm` assets")
+    o_vview.add_argument("--host", default="127.0.0.1")
+    o_vview.add_argument("--port", type=int, default=8976)
+    o_vview.add_argument("--no-open", action="store_true", help="Do not launch a local browser automatically")
 
     p_serve = sub.add_parser("serve", help="Launch the embeddable Monkey+Agent Triage Wall & Studio Web UI")
     p_serve.add_argument("workspace", type=Path, help="Directory containing one or more character folders")
@@ -710,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
                     return out_mc
 
                 clips_list = [c.strip() for c in args.clips.split(",") if c.strip()]
+                vram_budget = args.max_vram_mb if args.max_vram_mb is not None else (4.65 if args.max_tex_dim <= 256 else 18.0)
                 rep = orbit_vdtm.export_rvdtm(
                     args.char_dir,
                     out_path=args.out,
@@ -718,8 +739,30 @@ def main(argv: list[str] | None = None) -> int:
                     mocaps=_parse_vdtm_mocaps(args.mocap) or None,
                     weapon_hand=args.weapon_hand,
                     max_tex_dim=args.max_tex_dim,
-                    max_vram_mb=args.max_vram_mb,
+                    max_vram_mb=vram_budget,
+                    include_face=not args.no_face,
                 )
+            elif args.orbit_cmd == "vdtm-face":
+                from . import orbit_vdtm
+
+                rep = orbit_vdtm.generate_vdtm_face(
+                    args.char_dir,
+                    comfy_host=args.comfy,
+                    proxy_glb=args.proxy,
+                    cell_res=args.cell_res,
+                    detail_match=args.detail_match,
+                    skin_match=args.skin_match,
+                    feather_sigma=args.feather,
+                    seed=args.seed,
+                    steps=args.steps,
+                    rebuild_atlas=args.rebuild_atlas,
+                    auto_register=not args.no_auto_register,
+                )
+            elif args.orbit_cmd == "vdtm-view":
+                from .server import serve_vdtm_viewer
+
+                serve_vdtm_viewer(args.target, host=args.host, port=args.port, open_browser=not args.no_open)
+                return 0
             elif args.orbit_cmd == "vdtm-engine":
                 from . import orbit_vdtm
 

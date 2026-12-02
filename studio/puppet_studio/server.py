@@ -40,8 +40,49 @@ def _safe_child(base: Path, rel: str) -> Path | None:
         return None
 
 
+def _discover_vdtm_files(root: Path) -> tuple[Path, list[dict[str, Any]]]:
+    """Find `.rvdtm` assets for a single file, character directory, or workspace."""
+    resolved = root.resolve()
+    if resolved.is_file() and resolved.suffix.lower() == ".rvdtm":
+        base = resolved.parent
+        files = [resolved]
+    elif resolved.is_dir():
+        base = resolved
+        files = sorted(
+            p for p in resolved.rglob("*.rvdtm")
+            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(resolved).parts)
+        )
+    else:
+        return resolved, []
+
+    items: list[dict[str, Any]] = []
+    for p in files:
+        rel = p.relative_to(base).as_posix()
+        parts = p.relative_to(base).parts
+        # Readable label: e.g. `adventurer_f` for `adventurer_f/build/vdtm.rvdtm`, else `char/stem`
+        if len(parts) >= 3 and parts[-2] == "build" and p.stem == "vdtm":
+            label = parts[-3]
+        elif len(parts) >= 2 and parts[-2] == "build":
+            label = f"{parts[-3]}/{p.stem}" if len(parts) >= 3 else p.stem
+        else:
+            label = rel[:-len(".rvdtm")] if rel.endswith(".rvdtm") else rel
+        items.append(
+            {
+                "name": p.stem,
+                "label": label,
+                "rel": rel,
+                "path": str(p),
+                "url": f"/api/vdtm/file/{rel}",
+                "size_bytes": p.stat().st_size,
+                "size_mb": round(p.stat().st_size / (1024 * 1024), 3),
+            }
+        )
+    return base, items
+
+
 def make_handler(workspace_dir: Path):
-    ws = workspace_dir.resolve()
+    ws_input = workspace_dir.resolve()
+    ws = ws_input.parent if ws_input.is_file() else ws_input
 
     class StudioHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -107,6 +148,22 @@ def make_handler(workspace_dir: Path):
 
             if path == "/api/drafts":
                 self._send_json({"workspace": str(ws), "characters": list_drafts(ws)})
+                return
+
+            if path == "/api/vdtm/list":
+                _, items = _discover_vdtm_files(ws_input)
+                pub = [{k: v for k, v in it.items() if k != "path"} for it in items]
+                self._send_json({"root": str(ws_input), "items": pub})
+                return
+
+            if path.startswith("/api/vdtm/file/"):
+                rel = path[len("/api/vdtm/file/") :]
+                _, items = _discover_vdtm_files(ws_input)
+                match = next((it for it in items if it["rel"] == rel), None)
+                if match is None:
+                    self._send_json({"error": "invalid rvdtm file"}, 404)
+                    return
+                self._send_file(Path(match["path"]))
                 return
 
             # Serve character media: /media/<char_id>/<rel_path>
@@ -269,6 +326,38 @@ def serve_studio(workspace_dir: Path, host: str = "127.0.0.1", port: int = 8975)
     srv = create_server(workspace_dir, host=host, port=port)
     actual_port = srv.server_address[1]
     print(f"puppet-studio UI listening on http://{host}:{actual_port} (workspace: {workspace_dir.resolve()})", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+def serve_vdtm_viewer(
+    target: Path,
+    host: str = "127.0.0.1",
+    port: int = 8976,
+    open_browser: bool = True,
+) -> None:
+    """Serve the interactive WebGL2 VDTM 3D Runtime Orbit Viewer for one `.rvdtm` file or directory."""
+    import webbrowser
+
+    srv = create_server(target, host=host, port=port)
+    actual_port = srv.server_address[1]
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    url = f"http://{display_host}:{actual_port}/vdtm.html?standalone=1"
+    _, items = _discover_vdtm_files(target)
+    print(
+        f"puppet-studio VDTM 3D Orbit Viewer listening on {url} "
+        f"(bound {host}:{actual_port}, {len(items)} .rvdtm asset(s) under {target.resolve()})",
+        flush=True,
+    )
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

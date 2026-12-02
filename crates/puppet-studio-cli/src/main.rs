@@ -194,6 +194,15 @@ enum Cmd {
         /// View-selection cosine sharpness exponent (default 10.0).
         #[arg(long, default_value_t = 10.0)]
         sharpness: f32,
+        /// Optional straight-on face fusion eye/brow cell index (default 0).
+        #[arg(long, default_value_t = 0)]
+        face_eye: u32,
+        /// Optional straight-on face fusion mouth viseme cell index (default 0).
+        #[arg(long, default_value_t = 0)]
+        face_mouth: u32,
+        /// Disable embedded straight-on face fusion for pure VDTM comparison.
+        #[arg(long)]
+        no_face: bool,
     },
     /// GPU-accelerated offline sprite-sheet baker reading directly from a `.rvdtm` binary asset.
     VdtmBake {
@@ -1582,6 +1591,9 @@ fn main() -> Result<()> {
             size,
             ortho_pad,
             sharpness,
+            face_eye,
+            face_mouth,
+            no_face,
         } => vdtm_cmd::cmd_vdtm_render(
             &model,
             &out,
@@ -1598,6 +1610,9 @@ fn main() -> Result<()> {
             size,
             ortho_pad,
             sharpness,
+            face_eye,
+            face_mouth,
+            no_face,
         ),
         Cmd::VdtmBake {
             model,

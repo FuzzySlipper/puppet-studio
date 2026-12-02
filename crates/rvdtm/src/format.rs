@@ -300,6 +300,33 @@ impl RvdtmClip {
     }
 }
 
+/// Optional straight-on animated face/expression atlas metadata embedded in `.rvdtm`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RvdtmFaceMeta {
+    pub center: [f32; 3],
+    pub ortho_scale: f32,
+    pub split_v: f32,
+    pub grid: [u32; 2],
+    #[serde(default)]
+    pub cell_names: Vec<String>,
+    pub width: u32,
+    pub height: u32,
+    pub chunk: ChunkRef,
+}
+
+/// Decoded straight-on animated face atlas (RGBA8) projected onto the head bone in rest space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RvdtmFace {
+    pub center: [f32; 3],
+    pub ortho_scale: f32,
+    pub split_v: f32,
+    pub grid: [u32; 2],
+    pub cell_names: Vec<String>,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// JSON header embedded at the front of every `.rvdtm` v1 file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RvdtmHeader {
@@ -330,6 +357,8 @@ pub struct RvdtmHeader {
     pub indices_chunk: ChunkRef,
     pub view_color_chunks: Vec<ChunkRef>,
     pub view_depth_chunks: Vec<ChunkRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<RvdtmFaceMeta>,
 }
 
 /// Detailed GPU VRAM footprint breakdown for one `.rvdtm` character asset.
@@ -339,6 +368,8 @@ pub struct VramBreakdown {
     pub index_bytes: usize,
     pub color_array_bytes: usize,
     pub depth_array_bytes: usize,
+    #[serde(default)]
+    pub face_atlas_bytes: usize,
     pub uniform_bytes: usize,
     pub total_bytes: usize,
 }
@@ -369,6 +400,7 @@ pub struct RvdtmAsset {
     pub view_depths_u16: Vec<Vec<u16>>,
     pub sockets: Vec<RvdtmSocket>,
     pub clips: Vec<RvdtmClip>,
+    pub face: Option<RvdtmFace>,
 }
 
 impl RvdtmAsset {
@@ -399,15 +431,24 @@ impl RvdtmAsset {
         let color_array_bytes = layers * (self.tex_width as usize) * (self.tex_height as usize) * 4;
         let depth_array_bytes =
             layers * (self.depth_width as usize) * (self.depth_height as usize) * 2;
-        // AssetUniforms: 16 bytes meta + 32 * 80 bytes views = 2576 bytes
-        let uniform_bytes = 2576;
-        let total_bytes =
-            vertex_bytes + index_bytes + color_array_bytes + depth_array_bytes + uniform_bytes;
+        let face_atlas_bytes = match &self.face {
+            Some(f) => (f.width as usize) * (f.height as usize) * 4,
+            None => 0,
+        };
+        // AssetUniforms: 16 bytes meta + 32 bytes face calib + 32 * 80 bytes views = 2608 bytes
+        let uniform_bytes = 2608;
+        let total_bytes = vertex_bytes
+            + index_bytes
+            + color_array_bytes
+            + depth_array_bytes
+            + face_atlas_bytes
+            + uniform_bytes;
         VramBreakdown {
             vertex_bytes,
             index_bytes,
             color_array_bytes,
             depth_array_bytes,
+            face_atlas_bytes,
             uniform_bytes,
             total_bytes,
         }
@@ -598,6 +639,34 @@ impl RvdtmAsset {
             });
         }
 
+        // Decode optional straight-on face fusion atlas
+        let face = match header.face {
+            Some(fm) => {
+                let f_bytes = slice_chunk(blob, fm.chunk, "face_atlas")?;
+                let img = image::load_from_memory_with_format(f_bytes, ImageFormat::Png)?.to_rgba8();
+                if img.width() != fm.width || img.height() != fm.height {
+                    return Err(RvdtmError::Invalid(format!(
+                        "face atlas dimensions {}x{} != {}x{}",
+                        img.width(),
+                        img.height(),
+                        fm.width,
+                        fm.height
+                    )));
+                }
+                Some(RvdtmFace {
+                    center: fm.center,
+                    ortho_scale: fm.ortho_scale,
+                    split_v: fm.split_v,
+                    grid: fm.grid,
+                    cell_names: fm.cell_names,
+                    width: fm.width,
+                    height: fm.height,
+                    rgba: img.into_raw(),
+                })
+            }
+            None => None,
+        };
+
         Ok(Self {
             name: header.name,
             target: header.target,
@@ -620,6 +689,7 @@ impl RvdtmAsset {
             view_depths_u16,
             sockets: header.sockets,
             clips,
+            face,
         })
     }
 
@@ -709,6 +779,30 @@ impl RvdtmAsset {
             });
         }
 
+        let face_meta = match &self.face {
+            Some(f) => {
+                let mut png = Vec::new();
+                PngEncoder::new(Cursor::new(&mut png)).write_image(
+                    &f.rgba,
+                    f.width,
+                    f.height,
+                    ColorType::Rgba8.into(),
+                )?;
+                let chunk = append_aligned(&mut blob, &png)?;
+                Some(RvdtmFaceMeta {
+                    center: f.center,
+                    ortho_scale: f.ortho_scale,
+                    split_v: f.split_v,
+                    grid: f.grid,
+                    cell_names: f.cell_names.clone(),
+                    width: f.width,
+                    height: f.height,
+                    chunk,
+                })
+            }
+            None => None,
+        };
+
         let header = RvdtmHeader {
             version: 1,
             name: self.name.clone(),
@@ -736,6 +830,7 @@ impl RvdtmAsset {
             indices_chunk,
             view_color_chunks,
             view_depth_chunks,
+            face: face_meta,
         };
         let header_json = serde_json::to_vec(&header)?;
         let header_len = u32::try_from(header_json.len())
@@ -869,6 +964,7 @@ mod tests {
                 rest_dir: [0.0, 1.0, 0.0],
             }],
             clips: vec![clip],
+            face: None,
         }
     }
 
@@ -882,11 +978,36 @@ mod tests {
         assert_eq!(dst.indices, src.indices);
         assert_eq!(dst.view_colors_rgba, src.view_colors_rgba);
         assert_eq!(dst.view_depths_u16, src.view_depths_u16);
+        assert!(dst.face.is_none());
         assert_eq!(dst.clips.len(), 1);
         let mid = dst.sample_clip("idle", 0.5 / 12.0);
         // Halfway between 0 deg and 45 deg yaw -> ~22.5 deg (cos(11.25 deg) ≈ 0.9808)
         assert!((mid.bones[3].qr[0] - 0.9808).abs() < 0.01);
         assert!(dst.vram_breakdown().total_bytes < 10_000);
+        Ok(())
+    }
+
+    #[test]
+    fn roundtrip_embedded_face_atlas() -> Result<(), RvdtmError> {
+        let mut src = sample_asset();
+        let mut rgba = vec![0u8; 16 * 8 * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            *px = [210, 150, 110, 200];
+        }
+        src.face = Some(RvdtmFace {
+            center: [0.0, 1.55, -0.02],
+            ortho_scale: 0.44,
+            split_v: 0.47,
+            grid: [4, 2],
+            cell_names: vec!["neutral".to_owned(), "blink".to_owned()],
+            width: 16,
+            height: 8,
+            rgba,
+        });
+        let bytes = src.to_bytes()?;
+        let dst = RvdtmAsset::from_bytes(&bytes)?;
+        assert_eq!(dst.face, src.face);
+        assert_eq!(dst.vram_breakdown().face_atlas_bytes, 16 * 8 * 4);
         Ok(())
     }
 }

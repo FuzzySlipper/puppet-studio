@@ -36,15 +36,21 @@
 
   function showView(view) {
     const onDrafts = view === "drafts";
+    const onVdtm = view === "vdtm";
     $("drafts-view").classList.toggle("hidden", !onDrafts);
-    $("wall-view").classList.toggle("hidden", onDrafts);
+    if ($("vdtm-view")) $("vdtm-view").classList.toggle("hidden", !onVdtm);
+    $("wall-view").classList.toggle("hidden", onDrafts || onVdtm);
     $("inspector-view").classList.add("hidden");
     $("btn-back-wall").classList.add("hidden");
     document.querySelectorAll("#view-group button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     if (onDrafts) {
       if (!location.hash.startsWith("#drafts")) history.replaceState(null, "", "#drafts");
       load();
-    } else if (location.hash.startsWith("#drafts")) {
+    } else if (onVdtm) {
+      if (!location.hash.startsWith("#vdtm")) history.replaceState(null, "", "#vdtm");
+      const frame = $("vdtm-frame");
+      if (frame && !frame.src) frame.src = "/vdtm.html?embed=1";
+    } else if (location.hash.startsWith("#drafts") || location.hash.startsWith("#vdtm")) {
       history.replaceState(null, "", location.pathname);
     }
   }
@@ -323,6 +329,13 @@
     b.addEventListener("click", () => document.documentElement.style.setProperty("--draft-h", `${Number(b.dataset.scale) + 76}px`));
   });
   document.querySelectorAll("#view-group button").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
-  $("btn-reload").addEventListener("click", () => { if (!$("drafts-view").classList.contains("hidden")) load(); });
+  $("btn-reload").addEventListener("click", () => {
+    if (!$("drafts-view").classList.contains("hidden")) load();
+    if ($("vdtm-view") && !$("vdtm-view").classList.contains("hidden")) {
+      const f = $("vdtm-frame");
+      if (f) f.src = "/vdtm.html?embed=1&t=" + Date.now();
+    }
+  });
   if (location.hash.startsWith("#drafts")) showView("drafts");
+  else if (location.hash.startsWith("#vdtm")) showView("vdtm");
 })();

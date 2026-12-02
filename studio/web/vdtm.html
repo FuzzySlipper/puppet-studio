@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Puppet Studio — VDTM 3D Runtime Orbit Viewer</title>
+  <style>
+    :root {
+      --bg: #12151b;
+      --panel: #181c24;
+      --panel-hi: #212733;
+      --border: #2a3140;
+      --text: #e7ecf4;
+      --muted: #8f9bb0;
+      --accent: #5cb8ff;
+      --good: #5ee29b;
+      --warn: #f4c96b;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 13px; overflow: hidden;
+    }
+    .app { display: grid; grid-template-columns: 1fr 330px; grid-template-rows: 46px 1fr; height: 100vh; }
+    .app.embedded { grid-template-rows: 1fr; }
+    .app.embedded .topbar { display: none; }
+    .topbar {
+      grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); box-shadow: 0 0 8px var(--good); }
+    .pill {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--panel-hi);
+      border: 1px solid var(--border); color: var(--muted); font-family: ui-monospace, monospace;
+    }
+    .viewport-col { position: relative; background: #1e222a; overflow: hidden; }
+    #vdtm-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+    #vdtm-canvas:active { cursor: grabbing; }
+    .hud-top {
+      position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none;
+    }
+    .hud-chip {
+      background: rgba(16, 20, 28, 0.82); border: 1px solid rgba(255,255,255,0.08);
+      padding: 4px 9px; border-radius: 6px; font-family: ui-monospace, monospace; font-size: 11px; color: #d6dfee;
+    }
+    .hud-bottom {
+      position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; justify-content: space-between;
+      align-items: center; pointer-events: none; color: var(--muted); font-size: 11px;
+    }
+    .hud-bottom > span {
+      background: rgba(16, 20, 28, 0.78); padding: 4px 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.06);
+    }
+    .sidebar {
+      background: var(--panel); border-left: 1px solid var(--border); overflow-y: auto; padding: 12px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .card {
+      background: var(--panel-hi); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .card h3 {
+      margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    label.inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    select, input[type="range"] {
+      width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 8px; font-size: 12px;
+    }
+    input[type="range"] { padding: 0; accent-color: var(--accent); }
+    .btn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+    .btn-grid.cols-4 { grid-template-columns: repeat(4, 1fr); }
+    .btn-row { display: flex; gap: 6px; }
+    button.btn {
+      background: #272f3e; color: var(--text); border: 1px solid #354055; border-radius: 6px;
+      padding: 5px 8px; font-size: 11.5px; cursor: pointer; transition: background 0.12s;
+    }
+    button.btn:hover { background: #323c4f; }
+    button.btn.active { background: #1e4b6e; border-color: var(--accent); color: #fff; }
+    button.btn.good.active { background: #184e35; border-color: var(--good); color: #d8ffea; }
+    .swatches { display: flex; gap: 6px; align-items: center; }
+    .swatch {
+      width: 22px; height: 22px; border-radius: 5px; border: 1px solid #48546a; cursor: pointer;
+    }
+    .swatch.active { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .stats-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px;
+      font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted);
+    }
+    .stats-grid strong { color: var(--text); font-weight: 600; }
+    .empty-msg {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      flex-direction: column; gap: 8px; color: var(--muted); pointer-events: none; text-align: center; padding: 24px;
+    }
+    .hidden { display: none !important; }
+    a.back-link { color: var(--accent); text-decoration: none; font-size: 12px; }
+    a.back-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        <span>VDTM 3D Runtime Orbit Viewer</span>
+        <span id="top-asset-pill" class="pill">loading…</span>
+      </div>
+      <div class="btn-row" style="align-items:center">
+        <a id="studio-link" class="back-link" href="/">← Puppet Studio</a>
+      </div>
+    </header>
+
+    <section class="viewport-col">
+      <canvas id="vdtm-canvas"></canvas>
+      <div class="hud-top">
+        <span id="hud-cam" class="hud-chip">Yaw 0° · Pitch 25° · Zoom 2.0m</span>
+        <span id="hud-fps" class="hud-chip">60 FPS</span>
+        <span id="hud-face" class="hud-chip hidden">Face Fusion: ON</span>
+      </div>
+      <div id="empty-msg" class="empty-msg hidden">
+        <strong>No `.rvdtm` asset loaded</strong>
+        <span>Run <code>puppet-studio orbit vdtm-export &lt;char&gt;</code> or pass a file to <code>vdtm-view</code>.</span>
+      </div>
+      <div class="hud-bottom">
+        <span>Drag: Orbit 360° · Scroll: Zoom · Right/Shift-Drag: Pan · Dbl-Click: Reset</span>
+        <span>Keys: [Space] Play · [F] Face Fusion · [O] Auto-Orbit · [T] Auto-Talk · [1-5] Views</span>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="card">
+        <h3>Asset &amp; Modular Swap</h3>
+        <label class="field">
+          <span>Body / Character (.rvdtm)</span>
+          <select id="sel-body"></select>
+        </label>
+        <label class="field">
+          <span>Modular Head Swap (optional)</span>
+          <select id="sel-head"><option value="">— Base Head —</option></select>
+        </label>
+      </div>
+
+      <div class="card">
+        <h3>Camera &amp; Orbit</h3>
+        <div class="btn-grid">
+          <button class="btn" data-preset="full">1 Full Body</button>
+          <button class="btn" data-preset="bust">2 Bust</button>
+          <button class="btn" data-preset="face">3 Face</button>
+          <button class="btn" data-preset="tactical">4 Tactical</button>
+          <button class="btn" data-preset="side">5 Side</button>
+          <button class="btn" data-preset="back">Back</button>
+        </div>
+        <div class="btn-row">
+          <button id="btn-auto-orbit" class="btn" style="flex:1">Auto-Orbit 360° [O]</button>
+          <button id="btn-dialogue-motion" class="btn" style="flex:1">Head Motion</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Animation Clip</h3>
+        <div class="btn-row">
+          <select id="sel-clip" style="flex:1"></select>
+          <button id="btn-play" class="btn active">Pause</button>
+        </div>
+        <label class="inline">
+          <span>Speed</span>
+          <span id="val-speed" class="pill">1.0×</span>
+        </label>
+        <input id="rng-speed" type="range" min="0.1" max="2.0" step="0.05" value="1.0" />
+        <label class="inline">
+          <span>Scrub</span>
+          <span id="val-time" class="pill">0.00s</span>
+        </label>
+        <input id="rng-time" type="range" min="0" max="1" step="0.005" value="0" />
+      </div>
+
+      <div id="card-face" class="card">
+        <h3>Face Fusion <span id="face-badge" class="pill">none</span></h3>
+        <div class="btn-row">
+          <button id="btn-face-toggle" class="btn good active" style="flex:1">Face Fusion: ON [F]</button>
+          <button id="btn-auto-talk" class="btn" style="flex:1">Auto-Talk [T]</button>
+        </div>
+        <label class="inline">
+          <span>Blend Strength</span>
+          <span id="val-face-str" class="pill">100%</span>
+        </label>
+        <input id="rng-face-str" type="range" min="0" max="1" step="0.02" value="1.0" />
+        <label class="field">
+          <span>Upper Face (Eyes / Brows)</span>
+          <div id="grid-eyes" class="btn-grid cols-4"></div>
+        </label>
+        <label class="field">
+          <span>Lower Face (Mouth / Viseme)</span>
+          <div id="grid-mouth" class="btn-grid cols-4"></div>
+        </label>
+      </div>
+
+      <div class="card">
+        <h3>Shader &amp; Stage</h3>
+        <label class="inline">
+          <span>View Sharpness</span>
+          <span id="val-sharp" class="pill">10.0</span>
+        </label>
+        <input id="rng-sharp" type="range" min="3" max="22" step="0.5" value="10" />
+        <label class="field">
+          <span>Inspect Mode</span>
+          <select id="sel-debug">
+            <option value="0">Shaded (VDTM + Face Fusion)</option>
+            <option value="1">Pure Bone-Local VDTM (No Face)</option>
+            <option value="2">Face Fusion Blend Mask</option>
+            <option value="3">Rest-Space Normals</option>
+            <option value="4">Head Bone Weight</option>
+          </select>
+        </label>
+        <div class="swatches" id="bg-swatches">
+          <span style="color:var(--muted);font-size:11px;margin-right:4px">BG</span>
+          <button class="swatch active" data-bg="#22262e" style="background:#22262e" title="Slate"></button>
+          <button class="swatch" data-bg="#111419" style="background:#111419" title="Dark"></button>
+          <button class="swatch" data-bg="#000000" style="background:#000000" title="Black"></button>
+          <button class="swatch" data-bg="#e8ecf2" style="background:#e8ecf2" title="Light"></button>
+          <button class="swatch" data-bg="#ff00ff" style="background:#ff00ff" title="Magenta"></button>
+          <button class="swatch" data-bg="#00dc00" style="background:#00dc00" title="Green"></button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Asset Metrics</h3>
+        <div id="stats-grid" class="stats-grid">
+          <span>Vertices</span><strong id="st-verts">—</strong>
+          <span>Triangles</span><strong id="st-tris">—</strong>
+          <span>Views</span><strong id="st-views">—</strong>
+          <span>View Tile</span><strong id="st-tex">—</strong>
+          <span>Disk Size</span><strong id="st-disk">—</strong>
+          <span>GPU VRAM</span><strong id="st-vram">—</strong>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/vdtm-viewer.js"></script>
+  <script>
+    (async function () {
+      const qs = new URLSearchParams(location.search);
+      if (qs.get('embed') === '1') document.getElementById('app').classList.add('embedded');
+      if (qs.get('standalone') === '1') document.getElementById('studio-link').classList.add('hidden');
+
+      const canvas = document.getElementById('vdtm-canvas');
+      const hudCam = document.getElementById('hud-cam');
+      const hudFps = document.getElementById('hud-fps');
+      const hudFace = document.getElementById('hud-face');
+      const rngTime = document.getElementById('rng-time');
+      const valTime = document.getElementById('val-time');
+
+      let currentClipDur = 1.0;
+      const vp = new window.VdtmViewport(canvas, {
+        onCameraChange: (c) => {
+          hudCam.textContent = `Yaw ${Math.round(c.az)}° · Pitch ${Math.round(c.pitch)}° · Zoom ${c.ortho.toFixed(2)}m`;
+        },
+        onStats: ({ fps, camera, anim }) => {
+          hudFps.textContent = `${fps} FPS`;
+          hudCam.textContent = `Yaw ${Math.round(camera.az)}° · Pitch ${Math.round(camera.pitch)}° · Zoom ${camera.ortho.toFixed(2)}m`;
+          const t = currentClipDur > 0 ? (anim.time % currentClipDur) : 0;
+          rngTime.value = String(t);
+          valTime.textContent = `${t.toFixed(2)}s`;
+        },
+      });
+
+      const selBody = document.getElementById('sel-body');
+      const selHead = document.getElementById('sel-head');
+      const selClip = document.getElementById('sel-clip');
+      const gridEyes = document.getElementById('grid-eyes');
+      const gridMouth = document.getElementById('grid-mouth');
+      const faceBadge = document.getElementById('face-badge');
+      const btnFaceToggle = document.getElementById('btn-face-toggle');
+      const btnAutoTalk = document.getElementById('btn-auto-talk');
+      const btnAutoOrbit = document.getElementById('btn-auto-orbit');
+      const btnDialogue = document.getElementById('btn-dialogue-motion');
+      const btnPlay = document.getElementById('btn-play');
+      const topPill = document.getElementById('top-asset-pill');
+
+      let items = [];
+      try {
+        const res = await fetch('/api/vdtm/list');
+        const data = await res.json();
+        items = data.items || [];
+      } catch (e) {
+        console.error(e);
+      }
+
+      if (!items.length) {
+        document.getElementById('empty-msg').classList.remove('hidden');
+        topPill.textContent = 'no assets';
+        return;
+      }
+
+      for (const it of items) {
+        const opt = document.createElement('option');
+        opt.value = it.url;
+        opt.textContent = `${it.label} (${it.size_mb.toFixed(2)} MB)`;
+        selBody.appendChild(opt);
+        const hopt = opt.cloneNode(true);
+        selHead.appendChild(hopt);
+      }
+
+      function rebuildFaceButtons(face) {
+        gridEyes.innerHTML = '';
+        gridMouth.innerHTML = '';
+        const has = !!face;
+        faceBadge.textContent = has ? `${face.width}×${face.height}` : 'none';
+        hudFace.classList.toggle('hidden', !has);
+        updateFaceHud();
+        const names = has ? face.cell_names : ['neutral', 'blink', 'talk_ah', 'talk_oh', 'talk_ee', 'smile', 'angry', 'surprised'];
+        names.forEach((name, idx) => {
+          const short = name.replace('talk_', '');
+          const be = document.createElement('button');
+          be.className = 'btn' + (idx === vp.face.eye ? ' active' : '');
+          be.textContent = short;
+          be.disabled = !has;
+          be.onclick = () => {
+            vp.face.autoTalk = false;
+            btnAutoTalk.classList.remove('active');
+            vp.face.eye = idx;
+            [...gridEyes.children].forEach((b, i) => b.classList.toggle('active', i === idx));
+          };
+          gridEyes.appendChild(be);
+
+          const bm = document.createElement('button');
+          bm.className = 'btn' + (idx === vp.face.mouth ? ' active' : '');
+          bm.textContent = short;
+          bm.disabled = !has;
+          bm.onclick = () => {
+            vp.face.autoTalk = false;
+            btnAutoTalk.classList.remove('active');
+            vp.face.mouth = idx;
+            [...gridMouth.children].forEach((b, i) => b.classList.toggle('active', i === idx));
+          };
+          gridMouth.appendChild(bm);
+        });
+      }
+
+      function updateFaceHud() {
+        const on = vp.face.enabled && vp.face.strength > 0.01;
+        btnFaceToggle.textContent = `Face Fusion: ${on ? 'ON' : 'OFF'} [F]`;
+        btnFaceToggle.classList.toggle('active', on);
+        hudFace.textContent = `Face Fusion: ${on ? Math.round(vp.face.strength * 100) + '%' : 'OFF'}`;
+      }
+
+      async function loadSelectedBody(url, presetOverride) {
+        topPill.textContent = 'loading…';
+        const parsed = await vp.loadBodyUrl(url);
+        const h = parsed.header;
+        topPill.textContent = h.name;
+        document.getElementById('st-verts').textContent = h.vertex_count.toLocaleString();
+        document.getElementById('st-tris').textContent = Math.round(h.index_count / 3).toLocaleString();
+        document.getElementById('st-views').textContent = `${h.views.length} @ ${h.pitch_deg}°`;
+        document.getElementById('st-tex').textContent = `${h.tex_width}×${h.tex_height}`;
+        document.getElementById('st-disk').textContent = `${(parsed.diskBytes / (1024 * 1024)).toFixed(2)} MB`;
+        document.getElementById('st-vram').textContent = `${(parsed.vramBytes / (1024 * 1024)).toFixed(2)} MB`;
+
+        selClip.innerHTML = '';
+        const clipNames = ['rest', ...Object.keys(parsed.clips)];
+        for (const c of clipNames) {
+          const o = document.createElement('option');
+          o.value = c; o.textContent = c;
+          selClip.appendChild(o);
+        }
+        selClip.value = vp.anim.clip;
+        syncClipDuration();
+        rebuildFaceButtons(parsed.face);
+        if (presetOverride) vp.applyPreset(presetOverride);
+      }
+
+      function syncClipDuration() {
+        const c = vp.body && vp.anim.clip !== 'rest' ? vp.body.parsed.clips[vp.anim.clip] : null;
+        currentClipDur = c ? Math.max(c.frameCount / Math.max(c.fps, 1), 0.1) : 1.0;
+        rngTime.max = String(currentClipDur);
+      }
+
+      selBody.onchange = () => loadSelectedBody(selBody.value);
+      selHead.onchange = async () => {
+        const p = await vp.loadHeadUrl(selHead.value || null);
+        rebuildFaceButtons((p && p.face) || (vp.body && vp.body.parsed.face));
+      };
+      selClip.onchange = () => { vp.anim.clip = selClip.value; vp.anim.time = 0; syncClipDuration(); };
+
+      btnPlay.onclick = () => {
+        vp.anim.playing = !vp.anim.playing;
+        btnPlay.textContent = vp.anim.playing ? 'Pause' : 'Play';
+        btnPlay.classList.toggle('active', vp.anim.playing);
+      };
+      document.getElementById('rng-speed').oninput = (e) => {
+        vp.anim.speed = parseFloat(e.target.value);
+        document.getElementById('val-speed').textContent = `${vp.anim.speed.toFixed(2)}×`;
+      };
+      rngTime.oninput = (e) => {
+        vp.anim.playing = false;
+        btnPlay.textContent = 'Play'; btnPlay.classList.remove('active');
+        vp.anim.time = parseFloat(e.target.value);
+        valTime.textContent = `${vp.anim.time.toFixed(2)}s`;
+      };
+
+      document.querySelectorAll('[data-preset]').forEach((b) => {
+        b.onclick = () => vp.applyPreset(b.dataset.preset);
+      });
+      btnAutoOrbit.onclick = () => {
+        vp.anim.autoOrbit = !vp.anim.autoOrbit;
+        btnAutoOrbit.classList.toggle('active', vp.anim.autoOrbit);
+      };
+      btnDialogue.onclick = () => {
+        vp.anim.dialogueMotion = !vp.anim.dialogueMotion;
+        btnDialogue.classList.toggle('active', vp.anim.dialogueMotion);
+      };
+      btnFaceToggle.onclick = () => {
+        vp.face.enabled = !vp.face.enabled;
+        updateFaceHud();
+      };
+      btnAutoTalk.onclick = () => {
+        vp.face.autoTalk = !vp.face.autoTalk;
+        btnAutoTalk.classList.toggle('active', vp.face.autoTalk);
+        if (vp.face.autoTalk && !vp.anim.dialogueMotion) {
+          vp.anim.dialogueMotion = true;
+          btnDialogue.classList.add('active');
+        }
+      };
+      document.getElementById('rng-face-str').oninput = (e) => {
+        vp.face.strength = parseFloat(e.target.value);
+        document.getElementById('val-face-str').textContent = `${Math.round(vp.face.strength * 100)}%`;
+        updateFaceHud();
+      };
+      document.getElementById('rng-sharp').oninput = (e) => {
+        vp.camera.sharpness = parseFloat(e.target.value);
+        document.getElementById('val-sharp').textContent = vp.camera.sharpness.toFixed(1);
+      };
+      document.getElementById('sel-debug').onchange = (e) => {
+        vp.face.debugMode = parseInt(e.target.value, 10) || 0;
+      };
+      document.querySelectorAll('#bg-swatches .swatch').forEach((s) => {
+        s.onclick = () => {
+          document.querySelectorAll('#bg-swatches .swatch').forEach((o) => o.classList.remove('active'));
+          s.classList.add('active');
+          vp.setBackgroundHex(s.dataset.bg);
+        };
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+        if (e.code === 'Space') { e.preventDefault(); btnPlay.click(); }
+        else if (e.key === 'f' || e.key === 'F') btnFaceToggle.click();
+        else if (e.key === 'o' || e.key === 'O') btnAutoOrbit.click();
+        else if (e.key === 't' || e.key === 'T') btnAutoTalk.click();
+        else if (e.key === '1') vp.applyPreset('full');
+        else if (e.key === '2') vp.applyPreset('bust');
+        else if (e.key === '3') vp.applyPreset('face');
+        else if (e.key === '4') vp.applyPreset('tactical');
+        else if (e.key === '5') vp.applyPreset('side');
+      });
+
+      const reqFile = qs.get('file');
+      const initial = (reqFile && items.find((i) => i.rel === reqFile || i.name === reqFile || i.url === reqFile)) || items[0];
+      selBody.value = initial.url;
+      await loadSelectedBody(initial.url, qs.get('preset') || (qs.get('face') === '1' ? 'bust' : null));
+      if (qs.get('talk') === '1') btnAutoTalk.click();
+      if (qs.get('orbit') === '1') btnAutoOrbit.click();
+    })();
+  </script>
+</body>
+</html>
