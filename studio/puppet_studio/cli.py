@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     p_orbit = sub.add_parser("orbit", help="3D-skeleton-guided H3 orbit -> 8 unmirrored facings & per-part view banks (see `orbit -h`)")
     osub = p_orbit.add_subparsers(dest="orbit_cmd", required=True)
     o_guide = osub.add_parser("guide", help="Render native 3D capsule orbit guide (shaded + depth MP4, cameras.json; no Blender)")
-    o_guide.add_argument("--rig", default=None, choices=("humanoid", "winged_biped", "quadruped"), help="Rig to guide for. quadruped draws its own four-legged mannequin and needs no template; the others use --template")
+    o_guide.add_argument("--rig", default=None, choices=("humanoid", "winged_biped", "quadruped"), help="Rig to guide for. quadruped and winged_biped draw their own mannequin when no --template is given; humanoid uses --template")
     o_guide.add_argument("char_dir", type=Path)
     o_guide.add_argument("--template", default=None, help="Template id with a 3D skeleton (defaults to character/generation record)")
     o_guide.add_argument("--source", type=Path, default=None, help="Front painting PNG (defaults to source.png or picked draft)")
@@ -582,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.orbit_cmd == "guide":
                 preset_pitches = {"overhead": 25.0, "dialogue": 14.0, "tactical": 35.0, "eye": 0.0}
                 use_pitch = args.pitch if args.pitch is not None else preset_pitches.get(args.preset or "overhead", 25.0)
-                if args.rig == "quadruped":
+                if args.rig in ("quadruped", "winged_biped") and not args.template:
                     from . import orbit_vdtm_rig
 
                     rep = orbit_vdtm_rig.build_rig_guide(
@@ -625,7 +625,8 @@ def main(argv: list[str] | None = None) -> int:
             elif args.orbit_cmd == "bank":
                 gdir = (args.guide_from / "orbit" / "guide") if (args.guide_from and (args.guide_from / "orbit" / "guide").exists()) else args.guide_from
                 own_guide = args.char_dir / "orbit" / "guide" / "cameras.json"
-                if gdir is None and own_guide.exists() and json.loads(own_guide.read_text()).get("rig", "humanoid") == "quadruped":
+                # Only a guide a rig drew for itself records its rig; those have no 2D puppet parts to cut.
+                if gdir is None and own_guide.exists() and json.loads(own_guide.read_text()).get("rig"):
                     from . import orbit_vdtm_rig
 
                     print(json.dumps(orbit_vdtm_rig.build_cutout_bank(args.char_dir, step=args.step), indent=2))

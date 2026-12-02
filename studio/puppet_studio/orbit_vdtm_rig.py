@@ -678,18 +678,28 @@ def winged_biped_guide() -> tuple[dict[str, np.ndarray], list[dict[str, Any]]]:
     shoulder_y = 0.5 * float(j["r_shoulder"][1] + j["l_shoulder"][1])
     for side, sgn in (("r", -1.0), ("l", 1.0)):
         root = np.array([sgn * 0.10, shoulder_y + 0.02, float(j["neck"][2]) - 0.16])
+        # A bat wing, not a fan: an arm up to the wrist, three fingers spreading from it, and a
+        # membrane of overlapping lobes whose lower edge scallops between the finger tips. The
+        # video model copies this outline closely, so a plain disc comes back as a disc.
+        wrist = root + np.array([sgn * 0.38, 0.42, -0.10])
         tips = (
-            root + np.array([sgn * 0.62, 0.56, -0.14]),
-            root + np.array([sgn * 0.86, 0.16, -0.14]),
-            root + np.array([sgn * 0.62, -0.26, -0.10]),
+            root + np.array([sgn * 0.95, 0.30, -0.14]),
+            root + np.array([sgn * 0.88, -0.10, -0.12]),
+            root + np.array([sgn * 0.55, -0.34, -0.10]),
         )
+        prims.append({"kind": "capsule", "part": "torso", "a": root, "b": wrist, "r0": 0.04, "r1": 0.028})
         for tip in tips:
-            prims.append({"kind": "capsule", "part": "torso", "a": root, "b": tip, "r0": 0.035, "r1": 0.014})
-        prims.append({
-            "kind": "ellipsoid", "part": "torso",
-            "center": root + np.array([sgn * 0.48, 0.15, -0.13]),
-            "radii": np.array([0.40, 0.40, 0.025]),
-        })
+            prims.append({"kind": "capsule", "part": "torso", "a": wrist, "b": tip, "r0": 0.026, "r1": 0.01})
+        for centre, radii in (
+            ((0.62, 0.24, -0.12), (0.34, 0.20)),
+            ((0.60, -0.02, -0.12), (0.30, 0.20)),
+            ((0.36, -0.10, -0.10), (0.22, 0.24)),
+        ):
+            prims.append({
+                "kind": "ellipsoid", "part": "torso",
+                "center": root + np.array([sgn * centre[0], centre[1], centre[2]]),
+                "radii": np.array([radii[0], radii[1], 0.02]),
+            })
         j[f"wing_root_{side}"] = root
         j[f"wing_tip_{side}"] = tips[1]
     return j, prims
