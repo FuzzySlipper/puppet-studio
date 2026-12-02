@@ -28,8 +28,11 @@ use thiserror::Error;
 /// Binary magic header (`RVDTM`, version 1.0).
 pub const MAGIC: [u8; 8] = *b"RVDTM\x00\x01\x00";
 
-/// Number of canonical VDTM skeleton bones (3-segment spine, rigid head, 2 arms, 2 legs, 2 planted ankles).
+/// Number of canonical humanoid body bones (3-segment spine, rigid head, 2 arms, 2 legs, 2 planted ankles).
 pub const BONE_COUNT: usize = 14;
+
+/// Maximum number of bones supported by the WGSL shader uniform array (body + cloth/hair chains).
+pub const MAX_BONES: usize = 32;
 
 /// Maximum number of calibrated orbit views supported by the WGSL shader uniform array.
 pub const MAX_VIEWS: usize = 32;
@@ -179,10 +182,10 @@ impl SocketPose {
     }
 }
 
-/// Evaluated 14-bone runtime pose plus optional 3D weapon socket state.
+/// Evaluated variable-bone runtime pose plus optional 3D weapon socket state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RvdtmPose {
-    pub bones: [DualQuat; BONE_COUNT],
+    pub bones: Vec<DualQuat>,
     pub weapon: Option<SocketPose>,
 }
 
@@ -194,18 +197,29 @@ impl Default for RvdtmPose {
 
 impl RvdtmPose {
     #[must_use]
-    pub const fn rest() -> Self {
+    pub fn rest() -> Self {
+        Self::rest_n(BONE_COUNT)
+    }
+
+    #[must_use]
+    pub fn rest_n(bone_count: usize) -> Self {
         Self {
-            bones: [DualQuat::identity(); BONE_COUNT],
+            bones: vec![DualQuat::identity(); bone_count.clamp(1, MAX_BONES)],
             weapon: None,
         }
     }
 
-    /// Align every child bone's dual-quaternion hemisphere to its parent along [`BONE_PARENTS`]
+    /// Align every child bone's dual-quaternion hemisphere to its parent along `parents`
     /// so vertices never hit a 180-degree sign discontinuity during overhead arm swings.
-    pub fn align_hierarchy(&mut self) {
-        for (bi, &par) in BONE_PARENTS.iter().enumerate() {
-            if par >= 0 {
+    pub fn align_hierarchy(&mut self, parents: &[i8]) {
+        let n = self.bones.len();
+        for bi in 0..n {
+            let par = parents
+                .get(bi)
+                .copied()
+                .or_else(|| BONE_PARENTS.get(bi).copied())
+                .unwrap_or(-1);
+            if par >= 0 && (par as usize) < n {
                 let p = self.bones[par as usize].qr;
                 let c = self.bones[bi].qr;
                 let dot = p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] * c[3];
@@ -220,13 +234,17 @@ impl RvdtmPose {
     }
 }
 
-/// Smoothly cross-fade two 14-bone poses (plus optional weapon socket) at weight `t in [0, 1]`.
+/// Smoothly cross-fade two poses (plus optional weapon socket) at weight `t in [0, 1]`,
+/// aligning bone dual-quaternion hemispheres along `parents`.
 #[must_use]
-pub fn blend_poses(a: &RvdtmPose, b: &RvdtmPose, t: f32) -> RvdtmPose {
+pub fn blend_poses_with_parents(a: &RvdtmPose, b: &RvdtmPose, t: f32, parents: &[i8]) -> RvdtmPose {
     let t = t.clamp(0.0, 1.0);
-    let mut bones = [DualQuat::identity(); BONE_COUNT];
-    for (dst, (&ba, &bb)) in bones.iter_mut().zip(a.bones.iter().zip(b.bones.iter())) {
-        *dst = DualQuat::lerp(ba, bb, t);
+    let n = a.bones.len().max(b.bones.len()).clamp(1, MAX_BONES);
+    let mut bones = Vec::with_capacity(n);
+    for i in 0..n {
+        let ba = a.bones.get(i).copied().unwrap_or_else(DualQuat::identity);
+        let bb = b.bones.get(i).copied().unwrap_or_else(DualQuat::identity);
+        bones.push(DualQuat::lerp(ba, bb, t));
     }
     let weapon = match (a.weapon, b.weapon) {
         (Some(wa), Some(wb)) => Some(SocketPose::lerp(wa, wb, t)),
@@ -235,8 +253,14 @@ pub fn blend_poses(a: &RvdtmPose, b: &RvdtmPose, t: f32) -> RvdtmPose {
         (None, None) => None,
     };
     let mut out = RvdtmPose { bones, weapon };
-    out.align_hierarchy();
+    out.align_hierarchy(parents);
     out
+}
+
+/// Smoothly cross-fade two poses using canonical 14-bone parent hierarchy.
+#[must_use]
+pub fn blend_poses(a: &RvdtmPose, b: &RvdtmPose, t: f32) -> RvdtmPose {
+    blend_poses_with_parents(a, b, t, &BONE_PARENTS)
 }
 
 /// Byte slice reference inside the `.rvdtm` binary blob.
@@ -296,9 +320,15 @@ impl RvdtmClip {
     /// Sample this clip at elapsed `time_sec` using smooth hemisphere-aligned DLB interpolation.
     #[must_use]
     pub fn sample(&self, time_sec: f32) -> RvdtmPose {
+        self.sample_with_parents(time_sec, &BONE_PARENTS)
+    }
+
+    /// Sample this clip at elapsed `time_sec`, aligning bone dual-quaternion hemispheres along `parents`.
+    #[must_use]
+    pub fn sample_with_parents(&self, time_sec: f32, parents: &[i8]) -> RvdtmPose {
         let n = self.frames.len();
         if n == 0 {
-            return RvdtmPose::rest();
+            return RvdtmPose::rest_n(parents.len().max(BONE_COUNT));
         }
         if n == 1 {
             return self.frames[0].clone();
@@ -311,14 +341,14 @@ impl RvdtmClip {
             let i0 = (wrapped.floor() as usize) % n;
             let i1 = (i0 + 1) % n;
             let frac = wrapped - wrapped.floor();
-            blend_poses(&self.frames[i0], &self.frames[i1], frac)
+            blend_poses_with_parents(&self.frames[i0], &self.frames[i1], frac, parents)
         } else {
             let max_f = (n - 1) as f32;
             let clamped = raw_f.clamp(0.0, max_f);
             let i0 = (clamped.floor() as usize).min(n - 1);
             let i1 = (i0 + 1).min(n - 1);
             let frac = clamped - clamped.floor();
-            blend_poses(&self.frames[i0], &self.frames[i1], frac)
+            blend_poses_with_parents(&self.frames[i0], &self.frames[i1], frac, parents)
         }
     }
 }
@@ -361,6 +391,10 @@ pub struct RvdtmHeader {
     pub z_min: f32,
     pub z_max: f32,
     pub bone_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bone_parents: Vec<i8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bone_rest_pivots: Vec<[f32; 3]>,
     pub rest_joints: BTreeMap<String, [f32; 3]>,
     pub vertex_count: u32,
     pub index_count: u32,
@@ -409,6 +443,8 @@ pub struct RvdtmAsset {
     pub z_min: f32,
     pub z_max: f32,
     pub bone_names: Vec<String>,
+    pub bone_parents: Vec<i8>,
+    pub bone_rest_pivots: Vec<[f32; 3]>,
     pub rest_joints: BTreeMap<String, [f32; 3]>,
     pub vertices: Vec<RvdtmVertex>,
     pub indices: Vec<u16>,
@@ -488,11 +524,24 @@ impl RvdtmAsset {
         self.clips.iter().find(|c| c.name == name)
     }
 
+    /// Effective parent hierarchy for this asset's skeleton (falls back to canonical 14-bone hierarchy).
+    #[must_use]
+    pub fn effective_bone_parents(&self) -> Vec<i8> {
+        let n = self.bone_names.len().clamp(1, MAX_BONES);
+        if self.bone_parents.len() == n {
+            return self.bone_parents.clone();
+        }
+        (0..n)
+            .map(|i| BONE_PARENTS.get(i).copied().unwrap_or(-1))
+            .collect()
+    }
+
     /// Sample a named clip at `time_sec`, falling back to rest pose if clip is absent.
     #[must_use]
     pub fn sample_clip(&self, name: &str, time_sec: f32) -> RvdtmPose {
+        let parents = self.effective_bone_parents();
         self.clip(name)
-            .map_or_else(RvdtmPose::rest, |c| c.sample(time_sec))
+            .map_or_else(|| RvdtmPose::rest_n(parents.len()), |c| c.sample_with_parents(time_sec, &parents))
     }
 
     /// Parse a binary `.rvdtm` v1 buffer.
@@ -635,11 +684,35 @@ impl RvdtmAsset {
             view_depths_u16.push(img.into_raw());
         }
 
+        // Resolve variable bone count (defaulting to canonical 14 when absent in legacy headers)
+        let bone_count = if header.bone_names.is_empty() {
+            BONE_COUNT
+        } else {
+            header.bone_names.len()
+        };
+        if bone_count == 0 || bone_count > MAX_BONES {
+            return Err(RvdtmError::Invalid(format!(
+                "bone count {bone_count} outside 1..={MAX_BONES}"
+            )));
+        }
+        let bone_parents: Vec<i8> = if header.bone_parents.is_empty() {
+            (0..bone_count)
+                .map(|i| BONE_PARENTS.get(i).copied().unwrap_or(-1))
+                .collect()
+        } else if header.bone_parents.len() == bone_count {
+            header.bone_parents.clone()
+        } else {
+            return Err(RvdtmError::Invalid(format!(
+                "bone_parents length {} != bone_names length {bone_count}",
+                header.bone_parents.len()
+            )));
+        };
+
         // Decode embedded skeletal clips
         let mut clips = Vec::with_capacity(header.clips.len());
         for cm in &header.clips {
             let c_bytes = slice_chunk(blob, cm.chunk, "clip_frames")?;
-            let floats_per_frame = BONE_COUNT * 8 + if cm.has_weapon { 13 } else { 0 };
+            let floats_per_frame = bone_count * 8 + if cm.has_weapon { 13 } else { 0 };
             let expected = (cm.frame_count as usize) * floats_per_frame * 4;
             if c_bytes.len() != expected {
                 return Err(RvdtmError::Invalid(format!(
@@ -654,7 +727,7 @@ impl RvdtmAsset {
                 for &f4 in frame_slice.as_chunks::<4>().0 {
                     fvals.push(f32::from_le_bytes(f4));
                 }
-                let mut bones = [DualQuat::identity(); BONE_COUNT];
+                let mut bones = vec![DualQuat::identity(); bone_count];
                 for (bi, bone) in bones.iter_mut().enumerate() {
                     let o = bi * 8;
                     *bone = DualQuat {
@@ -663,7 +736,7 @@ impl RvdtmAsset {
                     };
                 }
                 let weapon = if cm.has_weapon {
-                    let o = BONE_COUNT * 8;
+                    let o = bone_count * 8;
                     Some(SocketPose {
                         grip: [fvals[o], fvals[o + 1], fvals[o + 2]],
                         dir: [fvals[o + 3], fvals[o + 4], fvals[o + 5]],
@@ -675,7 +748,7 @@ impl RvdtmAsset {
                     None
                 };
                 let mut pose = RvdtmPose { bones, weapon };
-                pose.align_hierarchy();
+                pose.align_hierarchy(&bone_parents);
                 frames.push(pose);
             }
             clips.push(RvdtmClip {
@@ -722,6 +795,8 @@ impl RvdtmAsset {
             z_min: header.z_min,
             z_max: header.z_max,
             bone_names: header.bone_names,
+            bone_parents,
+            bone_rest_pivots: header.bone_rest_pivots,
             rest_joints: header.rest_joints,
             vertices,
             indices,
@@ -797,12 +872,19 @@ impl RvdtmAsset {
             view_depth_chunks.push(append_aligned(&mut blob, &png)?);
         }
 
+        let bone_count = self.bone_names.len().max(1);
+        if bone_count > MAX_BONES {
+            return Err(RvdtmError::Invalid(format!(
+                "bone count {bone_count} exceeds MAX_BONES ({MAX_BONES})"
+            )));
+        }
         let mut clip_metas = Vec::with_capacity(self.clips.len());
         for clip in &self.clips {
             let has_weapon = clip.frames.iter().any(|f| f.weapon.is_some());
             let mut raw = Vec::new();
             for frame in &clip.frames {
-                for b in &frame.bones {
+                for bi in 0..bone_count {
+                    let b = frame.bones.get(bi).copied().unwrap_or_else(DualQuat::identity);
                     for v in b.qr {
                         raw.extend_from_slice(&v.to_le_bytes());
                     }
@@ -875,6 +957,8 @@ impl RvdtmAsset {
             z_min: self.z_min,
             z_max: self.z_max,
             bone_names: self.bone_names.clone(),
+            bone_parents: self.bone_parents.clone(),
+            bone_rest_pivots: self.bone_rest_pivots.clone(),
             rest_joints: self.rest_joints.clone(),
             vertex_count: u32::try_from(self.vertices.len())
                 .map_err(|_| RvdtmError::Invalid("vertex count overflow".to_owned()))?,
@@ -1009,6 +1093,8 @@ mod tests {
             z_min: -1.5,
             z_max: 1.5,
             bone_names: DEFAULT_BONE_NAMES.iter().map(|s| (*s).to_owned()).collect(),
+            bone_parents: BONE_PARENTS.to_vec(),
+            bone_rest_pivots: Vec::new(),
             rest_joints: BTreeMap::from([("neck".to_owned(), [0.0, 1.42, 0.0])]),
             vertices,
             indices: vec![0, 1, 2],
@@ -1074,6 +1160,49 @@ mod tests {
         let dst = RvdtmAsset::from_bytes(&bytes)?;
         assert_eq!(dst.face, src.face);
         assert_eq!(dst.vram_breakdown().face_atlas_bytes, 16 * 8 * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn roundtrip_variable_bone_count_with_cloth_chains() -> Result<(), RvdtmError> {
+        let mut src = sample_asset();
+        // Append 4 skirt panels (parent 0) + 3 cape chain links (parent 2 -> 18 -> 19) = 21 bones
+        for name in [
+            "skirt_f", "skirt_b", "skirt_r", "skirt_l",
+            "cape_upper", "cape_mid", "cape_lower",
+        ] {
+            src.bone_names.push(name.to_owned());
+        }
+        src.bone_parents.extend_from_slice(&[0, 0, 0, 0, 2, 18, 19]);
+        src.bone_rest_pivots = vec![[0.0, 0.9, 0.0]; src.bone_names.len()];
+        src.vertices[0].bone_ids = [18, 19, 2, 0];
+        src.vertices[0].bone_weights = [128, 127, 0, 0];
+
+        let p0 = RvdtmPose::rest_n(21);
+        let mut p1 = RvdtmPose::rest_n(21);
+        p1.bones[18] = DualQuat {
+            qr: [0.965_925_8, 0.258_819_04, 0.0, 0.0],
+            qd: [0.0; 4],
+        };
+        p1.bones[20] = DualQuat {
+            qr: [0.923_879_5, 0.382_683_43, 0.0, 0.0],
+            qd: [0.0; 4],
+        };
+        src.clips = vec![RvdtmClip {
+            name: "walk".to_owned(),
+            fps: 12.0,
+            looping: true,
+            frames: vec![p0, p1],
+        }];
+
+        let bytes = src.to_bytes()?;
+        let dst = RvdtmAsset::from_bytes(&bytes)?;
+        assert_eq!(dst.bone_names.len(), 21);
+        assert_eq!(dst.bone_parents, src.bone_parents);
+        assert_eq!(dst.bone_rest_pivots.len(), 21);
+        let mid = dst.sample_clip("walk", 0.5 / 12.0);
+        assert_eq!(mid.bones.len(), 21);
+        assert!((mid.bones[20].qr[0] - 0.9808).abs() < 0.01);
         Ok(())
     }
 }

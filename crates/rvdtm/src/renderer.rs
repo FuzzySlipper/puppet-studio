@@ -17,7 +17,7 @@ use thiserror::Error;
 use wgpu::util::DeviceExt;
 
 use crate::format::{
-    BONE_COUNT, MAX_VIEWS, RvdtmAsset, RvdtmPose, RvdtmVertex, SocketPose, VramBreakdown,
+    MAX_BONES, MAX_VIEWS, RvdtmAsset, RvdtmPose, RvdtmVertex, SocketPose, VramBreakdown,
 };
 
 const VDTM_WGSL: &str = include_str!("vdtm.wgsl");
@@ -176,8 +176,8 @@ impl FaceControl {
 struct FrameUniformsGpu {
     view_proj: [[f32; 4]; 4],
     cam_dir_sharp: [f32; 4],
-    bone_qr: [[f32; 4]; 16],
-    bone_qd: [[f32; 4]; 16],
+    bone_qr: [[f32; 4]; MAX_BONES],
+    bone_qd: [[f32; 4]; MAX_BONES],
     face_eye_cells: [f32; 4],
     face_mouth_cells: [f32; 4],
     face_angles: [f32; 4],
@@ -556,8 +556,8 @@ impl RvdtmRenderer {
         let frame_init = FrameUniformsGpu {
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             cam_dir_sharp: [0.0, 0.0, 1.0, 10.0],
-            bone_qr: [[1.0, 0.0, 0.0, 0.0]; 16],
-            bone_qd: [[0.0; 4]; 16],
+            bone_qr: [[1.0, 0.0, 0.0, 0.0]; MAX_BONES],
+            bone_qd: [[0.0; 4]; MAX_BONES],
             face_eye_cells: [
                 def_face.eye_cell_a,
                 def_face.eye_cell_b,
@@ -993,9 +993,10 @@ impl RvdtmRenderer {
         aspect: f32,
     ) {
         let (_, _, v_to_cam, view_proj) = camera.basis_and_proj(aspect);
-        let mut bone_qr = [[1.0, 0.0, 0.0, 0.0]; 16];
-        let mut bone_qd = [[0.0; 4]; 16];
-        for i in 0..BONE_COUNT {
+        let mut bone_qr = [[1.0, 0.0, 0.0, 0.0]; MAX_BONES];
+        let mut bone_qd = [[0.0; 4]; MAX_BONES];
+        let n_bones = pose.bones.len().min(MAX_BONES);
+        for i in 0..n_bones {
             bone_qr[i] = pose.bones[i].qr;
             bone_qd[i] = pose.bones[i].qd;
         }
@@ -1454,6 +1455,8 @@ mod tests {
             z_min: -1.5,
             z_max: 1.5,
             bone_names: DEFAULT_BONE_NAMES.iter().map(|s| (*s).to_owned()).collect(),
+            bone_parents: crate::format::BONE_PARENTS.to_vec(),
+            bone_rest_pivots: Vec::new(),
             rest_joints: BTreeMap::new(),
             vertices,
             indices: vec![0, 1, 2, 0, 2, 3],

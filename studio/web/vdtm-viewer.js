@@ -9,8 +9,9 @@
 (function (global) {
   'use strict';
 
-  const BONE_COUNT = 14;
-  const BONE_PARENTS = [-1, 0, 1, 2, 2, 4, 2, 6, 0, 8, 9, 0, 11, 12];
+  const DEFAULT_BONE_COUNT = 14;
+  const MAX_BONES = 32;
+  const DEFAULT_BONE_PARENTS = [-1, 0, 1, 2, 2, 4, 2, 6, 0, 8, 9, 0, 11, 12];
   const MAX_VIEWS = 32;
 
   const VS_SRC = `#version 300 es
@@ -25,8 +26,8 @@ layout(location = 4) in vec4 a_fallback_rgba;
 
 uniform mat4 u_view_proj;
 uniform vec4 u_cam_dir_sharp;
-uniform vec4 u_bone_qr[16];
-uniform vec4 u_bone_qd[16];
+uniform vec4 u_bone_qr[32];
+uniform vec4 u_bone_qd[32];
 
 out vec3 v_pos_rest;
 out vec3 v_norm_rest;
@@ -45,10 +46,10 @@ vec3 quat_rot_inv(vec4 q, vec3 v) {
 }
 
 void main() {
-  uint b0 = min(a_bone_ids.x, 15u);
-  uint b1 = min(a_bone_ids.y, 15u);
-  uint b2 = min(a_bone_ids.z, 15u);
-  uint b3 = min(a_bone_ids.w, 15u);
+  uint b0 = min(a_bone_ids.x, 31u);
+  uint b1 = min(a_bone_ids.y, 31u);
+  uint b2 = min(a_bone_ids.z, 31u);
+  uint b3 = min(a_bone_ids.w, 31u);
 
   vec4 qr_sum = u_bone_qr[b0] * a_bone_weights.x
               + u_bone_qr[b1] * a_bone_weights.y
@@ -414,16 +415,26 @@ void main() {
       };
     }
 
+    const boneCount = Math.min(
+      MAX_BONES,
+      (header.bone_names && header.bone_names.length > 0) ? header.bone_names.length : DEFAULT_BONE_COUNT
+    );
+    const boneParents = (header.bone_parents && header.bone_parents.length === boneCount)
+      ? header.bone_parents
+      : Array.from({ length: boneCount }, (_, i) => (i < DEFAULT_BONE_PARENTS.length ? DEFAULT_BONE_PARENTS[i] : -1));
+
     const clips = {};
     for (const cm of (header.clips || [])) {
       const cb = slice(cm.chunk);
       const f32 = new Float32Array(cb.buffer.slice(cb.byteOffset, cb.byteOffset + cb.byteLength));
-      const stride = BONE_COUNT * 8 + (cm.has_weapon ? 13 : 0);
+      const stride = boneCount * 8 + (cm.has_weapon ? 13 : 0);
       clips[cm.name] = {
         name: cm.name,
         fps: cm.fps || 12,
         looping: cm.looping !== false,
         frameCount: cm.frame_count,
+        boneCount,
+        boneParents,
         stride,
         data: f32,
       };
@@ -454,15 +465,17 @@ void main() {
 
   // Dual quaternion helpers for clip playback & procedural conversational head motion
   function makeRestBones() {
-    const qr = new Float32Array(16 * 4);
-    const qd = new Float32Array(16 * 4);
-    for (let i = 0; i < 16; i++) qr[i * 4] = 1.0;
+    const qr = new Float32Array(MAX_BONES * 4);
+    const qd = new Float32Array(MAX_BONES * 4);
+    for (let i = 0; i < MAX_BONES; i++) qr[i * 4] = 1.0;
     return { qr, qd };
   }
 
   function sampleClip(clip, timeSec) {
     const out = makeRestBones();
     if (!clip || clip.frameCount <= 0) return out;
+    const boneCount = clip.boneCount || DEFAULT_BONE_COUNT;
+    const boneParents = clip.boneParents || DEFAULT_BONE_PARENTS;
     const n = clip.frameCount;
     const rawF = timeSec * Math.max(clip.fps, 1e-3);
     let i0, i1, frac;
@@ -482,7 +495,7 @@ void main() {
     const d = clip.data;
     const o0 = i0 * clip.stride;
     const o1 = i1 * clip.stride;
-    for (let b = 0; b < BONE_COUNT; b++) {
+    for (let b = 0; b < boneCount; b++) {
       const a = o0 + b * 8;
       const k = o1 + b * 8;
       const dot = d[a] * d[k] + d[a + 1] * d[k + 1] + d[a + 2] * d[k + 2] + d[a + 3] * d[k + 3];
@@ -500,9 +513,9 @@ void main() {
       out.qr[bi] = r0 * inv; out.qr[bi + 1] = r1 * inv; out.qr[bi + 2] = r2 * inv; out.qr[bi + 3] = r3 * inv;
       out.qd[bi] = d0 * inv; out.qd[bi + 1] = d1 * inv; out.qd[bi + 2] = d2 * inv; out.qd[bi + 3] = d3 * inv;
     }
-    for (let b = 0; b < BONE_COUNT; b++) {
-      const par = BONE_PARENTS[b];
-      if (par >= 0) {
+    for (let b = 0; b < boneCount; b++) {
+      const par = boneParents[b];
+      if (par >= 0 && par < boneCount) {
         const po = par * 4, bo = b * 4;
         const dp = out.qr[po] * out.qr[bo] + out.qr[po + 1] * out.qr[bo + 1]
                  + out.qr[po + 2] * out.qr[bo + 2] + out.qr[po + 3] * out.qr[bo + 3];

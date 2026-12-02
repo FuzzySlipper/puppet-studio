@@ -11,9 +11,9 @@ struct FrameUniforms {
     view_proj: mat4x4<f32>,
     // xyz = unit vector from target toward camera in character world space; w = sharpness (default 10.0)
     cam_dir_sharp: vec4<f32>,
-    // 14 bone dual-quaternions (padded to 16): qr = (w, x, y, z), qd = (dw, dx, dy, dz)
-    bone_qr: array<vec4<f32>, 16>,
-    bone_qd: array<vec4<f32>, 16>,
+    // Variable bone dual-quaternions (up to 32: 14 body + cloth/hair chains): qr = (w, x, y, z), qd = (dw, dx, dy, dz)
+    bone_qr: array<vec4<f32>, 32>,
+    bone_qd: array<vec4<f32>, 32>,
     // x = eye_cell_a, y = eye_cell_b, z = eye_blend_t, w = face_enable [0..1]
     face_eye_cells: vec4<f32>,
     // x = mouth_cell_a, y = mouth_cell_b, z = mouth_blend_t, w = unused
@@ -83,10 +83,10 @@ fn quat_rot_inv(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
-    let b0 = min(v.bone_ids.x, 15u);
-    let b1 = min(v.bone_ids.y, 15u);
-    let b2 = min(v.bone_ids.z, 15u);
-    let b3 = min(v.bone_ids.w, 15u);
+    let b0 = min(v.bone_ids.x, 31u);
+    let b1 = min(v.bone_ids.y, 31u);
+    let b2 = min(v.bone_ids.z, 31u);
+    let b3 = min(v.bone_ids.w, 31u);
 
     // Bones are pre-aligned along the skeleton hierarchy, so direct weighted DLB is C-infinity smooth everywhere.
     let qr_sum = frame.bone_qr[b0] * v.bone_weights.x

@@ -11,9 +11,9 @@ pub mod format;
 pub mod renderer;
 
 pub use format::{
-    BONE_COUNT, DEFAULT_BONE_NAMES, DualQuat, MAX_VIEWS, RvdtmAsset, RvdtmClip, RvdtmError,
-    RvdtmFace, RvdtmFaceMeta, RvdtmHeader, RvdtmPose, RvdtmSocket, RvdtmVertex, RvdtmView,
-    SocketPose, VramBreakdown, blend_poses,
+    BONE_COUNT, BONE_PARENTS, DEFAULT_BONE_NAMES, DualQuat, MAX_BONES, MAX_VIEWS, RvdtmAsset,
+    RvdtmClip, RvdtmError, RvdtmFace, RvdtmFaceMeta, RvdtmHeader, RvdtmPose, RvdtmSocket,
+    RvdtmVertex, RvdtmView, SocketPose, VramBreakdown, blend_poses, blend_poses_with_parents,
 };
 pub use renderer::{
     CameraParams, FaceControl, RenderRegion, RvdtmGpuAsset, RvdtmRenderer, RvdtmWeaponGpu,
