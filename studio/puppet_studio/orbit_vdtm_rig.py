@@ -334,6 +334,7 @@ QUADRUPED_CLIPS: dict[str, dict[str, Any]] = {
     "idle": {"frames": 16, "fps": 12, "loop": True},
     "attack": {"frames": 18, "fps": 16, "loop": False},
     "recoil": {"frames": 14, "fps": 14, "loop": False},
+    "death": {"frames": 20, "fps": 12, "loop": False},
 }
 # (bone prefix, joint prefix, side, body bone, phase in the walk cycle); a lateral-sequence walk.
 _QUAD_LEGS = (
@@ -448,6 +449,16 @@ class QuadrupedRig:
             neck_pitch = 12.0 * windup - 16.0 * strike
             head_pitch = -8.0 * windup + 14.0 * strike
             tail_pitch = -22.0 * strike
+        elif clip == "death":
+            # Legs buckle under planted paws and the body settles on its belly, head last.
+            drop, slump = _smooth(u / 0.55), _smooth((u - 0.25) / 0.6)
+            off[1] = -0.40 * drop
+            off[2] = 0.05 * math.sin(math.pi * min(1.0, u / 0.55))
+            body_pitch = 9.0 * math.sin(math.pi * min(1.0, u / 0.7))
+            neck_pitch = 38.0 * slump
+            head_pitch = 14.0 * slump
+            neck_yaw = 10.0 * slump
+            tail_pitch = 25.0 * drop
         else:
             hit = _bump(u, 0.0, 0.2, 0.9)
             off[2] = -0.14 * hit

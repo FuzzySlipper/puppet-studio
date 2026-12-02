@@ -69,11 +69,25 @@ def _region_names(proxy: Any) -> tuple[str, ...]:
 
 
 def _tri_regions(proxy: OrbitVDTMProxy) -> np.ndarray:
-    bones = tuple(proxy.rig.bones)
-    bone_region = np.zeros(len(bones), dtype=np.int32)
+    base_bones = tuple(proxy.rig.bones)
+    bones = tuple(getattr(proxy, "bone_names", base_bones))
+    parents = tuple(getattr(proxy, "bone_parents", proxy.rig.parents))
+    bone_region = np.full(len(bones), -1, dtype=np.int32)
     for ri, members in enumerate(proxy.rig.regions.values()):
         for b in members:
-            bone_region[bones.index(b)] = ri
+            if b in base_bones:
+                bone_region[base_bones.index(b)] = ri
+    # Map any appended cloth/hair bones to their parent bone's region
+    for bi in range(len(bones)):
+        cur = bi
+        steps = 0
+        while bone_region[cur] < 0 and steps < len(bones):
+            par = parents[cur] if cur < len(parents) else -1
+            if par < 0 or par >= len(bones):
+                break
+            cur = par
+            steps += 1
+        bone_region[bi] = bone_region[cur] if bone_region[cur] >= 0 else 0
     dom_bone = proxy.bone_ids[proxy.F, 0]
     dom_w = proxy.bone_w[proxy.F, 0]
     pick = np.argmax(dom_w, axis=1)
@@ -542,6 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pitches", default="0,60", help="Camera pitches for rotation and clip checks (default 0,60)")
     ap.add_argument("--clips", default="walk,attack", help="Built-in clips to check (default walk,attack)")
     ap.add_argument("--sweep-step", type=float, default=1.0, help="Rotation sweep step in degrees (default 1)")
+    ap.add_argument("--res", type=int, default=256, help="Painting and rest-depth resolution to evaluate at (default 256)")
     ap.add_argument("--out", type=Path, default=None, help="Write the full JSON report here")
     ap.add_argument("--json", action="store_true", help="Print the full JSON instead of the summary table")
     ap.add_argument("--frames-dir", type=Path, default=None, help="Save before/after/difference strips of the worst rotation step")
@@ -554,6 +569,7 @@ def main(argv: list[str] | None = None) -> int:
             pitches=tuple(float(p) for p in args.pitches.split(",") if p),
             clips=tuple(c2 for c2 in args.clips.split(",") if c2),
             sweep_step_deg=args.sweep_step,
+            res=args.res,
             frames_dir=args.frames_dir,
         )
         for c in args.chars
