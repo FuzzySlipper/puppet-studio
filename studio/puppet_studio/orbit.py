@@ -851,7 +851,17 @@ def build_bank(
     joints = {k: np.array(v, dtype=np.float64) for k, v in cam_doc["joints_m"].items()}
     anchors = part_anchors_3d(joints)
     rest_frames = {p: bone_local_frame(*anchors[p]) for p in ORBIT_PARTS}
-    prims = build_primitives(joints, cam_doc.get("widths", {}), float(cam_doc["scale_from_template"]), hands=cam_doc.get("hands", "fists"))
+    mannequin_path = g_dir / "mannequin.json"
+    if mannequin_path.is_file():
+        from .mannequin import mannequin_to_primitives
+        _, prims = mannequin_to_primitives(json.loads(mannequin_path.read_text()))
+    else:
+        prims = build_primitives(
+            joints,
+            cam_doc.get("widths", {}),
+            float(cam_doc.get("scale_from_template", 1.0)),
+            hands=cam_doc.get("hands", "fists"),
+        )
 
     frame_files = sorted(f_dir.glob("*.png"))
     if not frame_files:

@@ -1,0 +1,21 @@
+{
+  "id": "rusty-dagger-concept",
+  "description": "Rusty Dagger concept art LoRA mix (Brom 0.35 + Larry Elmore 0.45 + Retro Dark Fantasy 0.45 on Krea 2 Turbo): crisp dark-umber ink linework, punchy 1990s PC RPG matte gouache planes, and well-lit readable faces.",
+  "unet": "krea2_turbo_fp8_scaled.safetensors",
+  "clip": "qwen3vl_4b_fp8_scaled.safetensors",
+  "clip_type": "krea2",
+  "vae": "qwen_image_vae.safetensors",
+  "loras": [
+    ["fantasy-illustration/brom-gothic-fantasy.safetensors", 0.35],
+    ["fantasy-illustration/elmore-tabletop-cover.safetensors", 0.45],
+    ["Retro_Dark_Fantasy_Illustration_krea2_3352765_epoch_8.safetensors", 0.45]
+  ],
+  "steps": 8,
+  "cfg": 1.0,
+  "sampler": "euler",
+  "scheduler": "simple",
+  "denoise": 0.8,
+  "weapon_denoise": 0.78,
+  "prefix": "Painting style of Larry Elmore, Brom style, gothic fantasy illustration, dark_fantasy_illustration.",
+  "suffix": "Drawn and painted as a vivid, punchy 1990s PC fantasy role-playing game character sheet: confident dark-umber pen-and-ink contour lines, fine crosshatching only inside cloth folds and overhangs, opaque matte gouache colour planes (4 to 6 distinct value groups per material), well-lit expressive readable face in warm shaded skin tones with no pitch-black shadow obscuring the eyes, avoiding glossy photorealistic airbrushing."
+}

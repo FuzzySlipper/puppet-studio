@@ -9,6 +9,22 @@ import (
 	"strings"
 )
 
+func readJSONMapOrFirst(path string) (map[string]any, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
+		return obj, true
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal(raw, &arr); err == nil && len(arr) > 0 && arr[0] != nil {
+		return arr[0], true
+	}
+	return nil, false
+}
+
 func readJSONMap(path string) (map[string]any, bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -283,7 +299,6 @@ func Adopt(charDir string) (*Manifest, error) {
 	}{
 		{"source", "Source Painting", "source.png", ArtifactImage},
 		{"mannequin", "Template Mannequin", "mannequin.png", ArtifactImage},
-		{"ref_front", "Front Reference", "orbit/guide/ref_front.png", ArtifactImage},
 	} {
 		if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
 			refSt.Outputs = append(refSt.Outputs, art)
@@ -307,6 +322,16 @@ func Adopt(charDir string) (*Manifest, error) {
 		}
 		if len(cands) > 0 {
 			refSt.Metrics["candidates"] = len(cands)
+		}
+	}
+	// Legacy fallback: only treat orbit/guide/ref_front.png as the reference stage output
+	// if no source.png / candidates exist (otherwise orbit-guide owns ref_front.png and
+	// updating it would make stage 3 'mannequin' appear stale behind stage 2 'reference').
+	if refSt.Status == StatusPending {
+		if art, ok := makeArtifact(absDir, "ref_front", "Front Reference", "orbit/guide/ref_front.png", ArtifactImage); ok {
+			refSt.Outputs = append(refSt.Outputs, art)
+			refSt.Status = StatusDone
+			refSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/guide/ref_front.png"))
 		}
 	}
 
@@ -391,6 +416,8 @@ func Adopt(charDir string) (*Manifest, error) {
 		key, label, path string
 		kind             ArtifactKind
 	}{
+		{"guide_check", "Guide Framing Sheet", "orbit/guide/guide_check.png", ArtifactContactSheet},
+		{"ref_front", "Front Reference", "orbit/guide/ref_front.png", ArtifactImage},
 		{"shaded_mp4", "Shaded Guide Video", "orbit/guide/shaded.mp4", ArtifactVideo},
 		{"depth_mp4", "Depth Guide Video", "orbit/guide/depth.mp4", ArtifactVideo},
 		{"cameras_json", "Guide Cameras", "orbit/guide/cameras.json", ArtifactJSON},
@@ -578,11 +605,15 @@ func Adopt(charDir string) (*Manifest, error) {
 		}
 		repRel := firstExisting(absDir, "orbit/vdtm/report.json", "vdtm_report.json", "build/vdtm_report.json")
 		if repRel != "" {
-			if rep, ok := readJSONMap(ResolveArtifactPath(absDir, repRel)); ok {
+			if rep, ok := readJSONMapOrFirst(ResolveArtifactPath(absDir, repRel)); ok {
 				if art, ok := makeArtifact(absDir, "vdtm_report", "VDTM Quality Report", repRel, ArtifactReport); ok {
 					packSt.Outputs = append(packSt.Outputs, art)
+					rigSt.Outputs = append(rigSt.Outputs, art)
 				}
-				extractVDTMReportMetrics(rep, packSt.Metrics, proxySt.Metrics)
+				extractVDTMReportMetrics(rep, rigSt.Metrics, packSt.Metrics, proxySt.Metrics)
+				if iou, ok := floatVal(proxySt.Metrics, "mean_iou"); ok && iou >= 0.72 {
+					proxySt.Gate = "pass"
+				}
 			}
 		}
 
@@ -594,6 +625,22 @@ func Adopt(charDir string) (*Manifest, error) {
 					expSt.Outputs = append(expSt.Outputs, art)
 					expSt.Status = StatusDone
 					expSt.FinishedAt = fileMtimeISO(g)
+				}
+				base := strings.TrimSuffix(g, ".glb")
+				for _, extra := range []struct {
+					key, label, path string
+					kind             ArtifactKind
+				}{
+					{"vdtm_desc", filepath.Base(base), base, ArtifactJSON},
+					{"vdtm_color", filepath.Base(base + "_color.png"), base + "_color.png", ArtifactContactSheet},
+					{"vdtm_depth", filepath.Base(base + "_depth.png"), base + "_depth.png", ArtifactContactSheet},
+					{"vdtm_fallback", filepath.Base(base + "_fallback.png"), base + "_fallback.png", ArtifactImage},
+				} {
+					if erel, err := filepath.Rel(absDir, extra.path); err == nil {
+						if art, ok := makeArtifact(absDir, extra.key, extra.label, erel, extra.kind); ok {
+							expSt.Outputs = append(expSt.Outputs, art)
+						}
+					}
 				}
 			}
 		}
@@ -629,29 +676,68 @@ func Adopt(charDir string) (*Manifest, error) {
 	return m, nil
 }
 
-func extractVDTMReportMetrics(rep map[string]any, packMetrics, proxyMetrics map[string]any) {
+func extractVDTMReportMetrics(rep map[string]any, rigMetrics, packMetrics, proxyMetrics map[string]any) {
 	if fit, ok := rep["fit"].(map[string]any); ok {
-		if iou, ok := floatVal(fit, "mean_iou"); ok {
+		if iou, ok := floatVal(fit, "align_iou"); ok {
+			proxyMetrics["mean_iou"] = iou
+		} else if iou, ok := floatVal(fit, "mean_iou"); ok {
 			proxyMetrics["mean_iou"] = iou
 		}
+		if va, ok := fit["views_agree"].(map[string]any); ok {
+			if m, ok := floatVal(va, "mean"); ok {
+				proxyMetrics["views_agree"] = m
+			}
+		}
 		if perf, ok := fit["perforation"].(map[string]any); ok {
-			if mh, ok := floatVal(perf, "mean_holes"); ok {
+			if mh, ok := floatVal(perf, "holes_mean"); ok {
+				proxyMetrics["perforation_holes"] = mh
+			} else if mh, ok := floatVal(perf, "mean_holes"); ok {
 				proxyMetrics["perforation_holes"] = mh
 			}
 		}
 	}
-	if stretch, ok := rep["stretch"].(map[string]any); ok {
+	if cov, ok := rep["coverage"].(map[string]any); ok {
+		if u, ok := floatVal(cov, "unseen_area"); ok {
+			packMetrics["unseen_area_pct"] = float64(int(u*10000+0.5)) / 100.0
+		}
+	}
+	if ov, ok := rep["own_view"].(map[string]any); ok {
+		if mae, ok := floatVal(ov, "mae"); ok {
+			packMetrics["own_view_mae"] = mae
+		}
+	}
+	recordStretch := func(clip string, cd map[string]any) {
+		zones, ok := cd["zones"].(map[string]any)
+		if !ok {
+			return
+		}
+		all, ok := zones["all"].(map[string]any)
+		if !ok {
+			return
+		}
+		if sm, ok := floatVal(all, "stretched_max"); ok {
+			v := float64(int(sm*10000+0.5)) / 100.0
+			packMetrics[clip+"_stretch_pct"] = v
+			rigMetrics[clip+"_stretch_pct"] = v
+		}
+		if fm, ok := floatVal(all, "flipped_max"); ok {
+			v := float64(int(fm*10000+0.5)) / 100.0
+			packMetrics[clip+"_inside_out_pct"] = v
+			rigMetrics[clip+"_inside_out_pct"] = v
+		}
+	}
+	switch st := rep["stretch"].(type) {
+	case map[string]any:
 		for _, clip := range []string{"walk", "attack"} {
-			if cd, ok := stretch[clip].(map[string]any); ok {
-				if zones, ok := cd["zones"].(map[string]any); ok {
-					if all, ok := zones["all"].(map[string]any); ok {
-						if sm, ok := floatVal(all, "stretched_max"); ok {
-							packMetrics[clip+"_stretch_pct"] = float64(int(sm*10000+0.5)) / 100.0
-						}
-						if fm, ok := floatVal(all, "flipped_max"); ok {
-							packMetrics[clip+"_inside_out_pct"] = float64(int(fm*10000+0.5)) / 100.0
-						}
-					}
+			if cd, ok := st[clip].(map[string]any); ok {
+				recordStretch(clip, cd)
+			}
+		}
+	case []any:
+		for _, entry := range st {
+			if cd, ok := entry.(map[string]any); ok {
+				if clip := strVal(cd, "clip"); clip != "" {
+					recordStretch(clip, cd)
 				}
 			}
 		}

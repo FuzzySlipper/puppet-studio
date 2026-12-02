@@ -130,6 +130,8 @@ func TestAdoptMannequinStageAndOrbitGuideStaleness(t *testing.T) {
 	mustWrite("orbit/guide/mannequin_gate.json", `{"gate":"pass","clipped_pixels":0,"pitch_deg":25,"extra_primitives":1}`)
 	mustWrite("orbit/guide/mannequin_check.png", "fake-check-png")
 	mustWrite("orbit/guide/guide.json", `{"frames":73,"pitch_deg":25}`)
+	mustWrite("orbit/guide/ref_front.png", "fake-ref-front-written-by-orbit-guide")
+	mustWrite("orbit/guide/guide_check.png", "fake-guide-check")
 
 	m, err := Adopt(dir)
 	if err != nil {
@@ -138,6 +140,9 @@ func TestAdoptMannequinStageAndOrbitGuideStaleness(t *testing.T) {
 	manSt := m.Stages["mannequin"]
 	if manSt == nil || manSt.Status != StatusDone || manSt.Gate != "pass" {
 		t.Fatalf("expected mannequin done/pass, got %+v", manSt)
+	}
+	if manSt.Stale {
+		t.Fatalf("expected mannequin NOT stale when orbit-guide writes ref_front.png, got stale_why=%q", manSt.StaleWhy)
 	}
 	if err := Save(dir, m); err != nil {
 		t.Fatal(err)

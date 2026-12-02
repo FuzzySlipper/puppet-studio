@@ -1,0 +1,67 @@
+{
+  "id": "modular-base-front",
+  "view": "modular base A-pose front turnaround",
+  "description": "Symmetrical front-facing neutral A-pose base figure designed for modular VDTM outfits, armor, helmets, and weapons. Arms hang cleanly away from torso and hips with open daylight gaps; legs stand straight and shoulder-width apart.",
+  "size": [768, 1024],
+  "facing": "viewer",
+  "prompt": "full-length figure shown as the front view of a costume fitting or character turnaround sheet, standing upright in a symmetrical neutral A-pose facing straight toward the viewer, head level looking straight ahead, feet planted shoulder-width apart with clear empty space between both legs and both boots fully visible, both arms hanging relaxed and straight slightly outward away from the body with a clear wide gap of background between each arm and the torso and hips, {hands}, isolated on a plain flat solid pure bright green background (#00FF00), soft even overhead studio lighting on both sides equally, no floor shadow, no scenery, no text, no border",
+  "colours": {
+    "head": "#c69474",
+    "skin": "#c69474",
+    "torso": "#b8aa92",
+    "belt": "#4e3322",
+    "tabard": "#b8aa92",
+    "thigh": "#464b54",
+    "shin": "#523624",
+    "upperarm": "#b8aa92",
+    "forearm": "#b8aa92",
+    "pauldron": "#b8aa92"
+  },
+  "widths": {
+    "head": [56, 68],
+    "neck": 20,
+    "chest": 34,
+    "waist": 24,
+    "tabard": 0,
+    "upperarm": 26,
+    "forearm": 22,
+    "fist": 24,
+    "pauldron": 28,
+    "thigh": 36,
+    "shin": 28,
+    "foot": 40
+  },
+  "archetype": "melee",
+  "weapon_hand": "l",
+  "viewport": [-700.0, -90.0, 1460.0, 1640.0],
+  "bake_scale": 0.376471,
+  "hands": {
+    "armed": "both hands in relaxed neutral fists, empty hands holding nothing",
+    "unarmed": "both hands open and relaxed with fingers slightly curved, empty hands holding nothing"
+  },
+  "skeleton": {
+    "view": { "yaw": 0, "pitch": 0 },
+    "canvas": [768, 1024],
+    "ground_y": 940,
+    "head_radius": 62,
+    "torso_depth": 100,
+    "paint": {
+      "head": [0, 792, 0],
+      "neck": [0, 710, 0],
+      "r_shoulder": [-96, 678, 0],
+      "r_elbow": [-144, 548, -8],
+      "r_wrist": [-186, 424, 16],
+      "l_shoulder": [96, 678, 0],
+      "l_elbow": [144, 548, -8],
+      "l_wrist": [186, 424, 16],
+      "r_hip": [-52, 450, 0],
+      "r_knee": [-58, 242, 10],
+      "r_ankle": [-62, 40, -6],
+      "r_toe": [-66, 10, 52],
+      "l_hip": [52, 450, 0],
+      "l_knee": [58, 242, 10],
+      "l_ankle": [62, 40, -6],
+      "l_toe": [66, 10, 52]
+    }
+  }
+}
