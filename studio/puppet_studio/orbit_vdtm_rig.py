@@ -4,9 +4,8 @@ A rig says which bones a character has, how they hang together, where each bone'
 on the rest joints, how skin weights are found, and how its clips pose it. `humanoid` is the
 original 14-bone biped and delegates to the code in `orbit_vdtm.py` and `orbit_bake.py`
 unchanged. `winged_biped` is the same skeleton with capsule radii fitted to the mesh, for bulky
-bodies whose wings and horns are not limbs. `quadruped` is a four-legged body that still fits
-the 14-bone `.rvdtm` layout: two segments per leg, a two-link tail, and the head kept at bone
-index 3, which the face layer keys on.
+bodies whose wings and horns are not limbs. `quadruped` is a four-legged body of 22 bones: four per leg (upper, lower, foot, paw), a
+two-link tail, and the head kept at bone index 3, which the face layer keys on.
 
 Non-humanoid characters have no 2D puppet stage, so this module also draws their orbit guide
 mannequin, paints a reference over it, and cuts the orbit frames into a bank of plain cutouts.
@@ -309,15 +308,22 @@ class WingedBipedRig(HumanoidRig):
         return capsule_skin_weights(V, F, seg_list, extra_distance=extra, rigid_bone=bones.index(self.head_bone))
 
 
+# The first fourteen keep the order of the original two-segment layout; the foot and paw of each
+# leg follow, every bone after its parent.
 QUADRUPED_BONES = (
     "hips", "chest", "neck", "head", "tail",
     "foreleg_upper_r", "foreleg_lower_r", "foreleg_upper_l", "foreleg_lower_l",
     "hindleg_upper_r", "hindleg_lower_r", "hindleg_upper_l", "hindleg_lower_l",
     "tail_tip",
+    "foreleg_foot_r", "foreleg_paw_r", "foreleg_foot_l", "foreleg_paw_l",
+    "hindleg_foot_r", "hindleg_paw_r", "hindleg_foot_l", "hindleg_paw_l",
 )
-QUADRUPED_PARENTS = (-1, 0, 1, 2, 0, 1, 5, 1, 7, 0, 9, 0, 11, 4)
+QUADRUPED_PARENTS = (-1, 0, 1, 2, 0, 1, 5, 1, 7, 0, 9, 0, 11, 4, 6, 14, 8, 16, 10, 18, 12, 20)
 
 # Metres, +Z forward, +Y up, +X the creature's left. A large wolf standing square.
+# A foreleg runs shoulder, elbow, wrist, knuckle, paw; a hind leg hip, knee (the stifle, forward
+# under the flank), hock (the backward joint), knuckle, paw. The knuckle is where the paw hinges;
+# the paw joint is the middle of the pad on the ground.
 QUADRUPED_JOINTS: dict[str, tuple[float, float, float]] = {
     "hips": (0.0, 0.70, -0.42),
     "spine_mid": (0.0, 0.72, -0.02),
@@ -328,11 +334,20 @@ QUADRUPED_JOINTS: dict[str, tuple[float, float, float]] = {
     "tail_base": (0.0, 0.74, -0.56),
     "tail_mid": (0.0, 0.56, -0.80),
     "tail_tip": (0.0, 0.40, -1.00),
-    "f_shoulder_r": (-0.15, 0.66, 0.36), "f_elbow_r": (-0.16, 0.40, 0.24), "f_paw_r": (-0.16, 0.04, 0.36),
-    "f_shoulder_l": (0.15, 0.66, 0.36), "f_elbow_l": (0.16, 0.40, 0.24), "f_paw_l": (0.16, 0.04, 0.36),
-    "h_hip_r": (-0.14, 0.66, -0.44), "h_knee_r": (-0.16, 0.38, -0.62), "h_paw_r": (-0.16, 0.04, -0.46),
-    "h_hip_l": (0.14, 0.66, -0.44), "h_knee_l": (0.16, 0.38, -0.62), "h_paw_l": (0.16, 0.04, -0.46),
 }
+for _side, _sx in (("r", -1.0), ("l", 1.0)):
+    QUADRUPED_JOINTS.update({
+        f"f_shoulder_{_side}": (0.15 * _sx, 0.66, 0.36),
+        f"f_elbow_{_side}": (0.16 * _sx, 0.40, 0.24),
+        f"f_wrist_{_side}": (0.16 * _sx, 0.18, 0.313),
+        f"f_knuckle_{_side}": (0.16 * _sx, 0.08, 0.347),
+        f"f_paw_{_side}": (0.16 * _sx, 0.04, 0.36),
+        f"h_hip_{_side}": (0.14 * _sx, 0.66, -0.44),
+        f"h_knee_{_side}": (0.155 * _sx, 0.44, -0.36),
+        f"h_hock_{_side}": (0.16 * _sx, 0.24, -0.58),
+        f"h_knuckle_{_side}": (0.16 * _sx, 0.09, -0.50),
+        f"h_paw_{_side}": (0.16 * _sx, 0.04, -0.46),
+    })
 QUADRUPED_CLIPS: dict[str, dict[str, Any]] = {
     "walk": {"frames": 16, "fps": 12, "loop": True},
     "idle": {"frames": 16, "fps": 12, "loop": True},
@@ -340,6 +355,14 @@ QUADRUPED_CLIPS: dict[str, dict[str, Any]] = {
     "recoil": {"frames": 14, "fps": 14, "loop": False},
     "death": {"frames": 20, "fps": 12, "loop": False},
 }
+# Degrees the lifted paw's toes drop at mid-swing.
+_PAW_SWING_DROP_DEG = 32.0
+# Radians the foot tips toward the ground per unit the leg shortens (a leg at half its rest reach
+# is 0.5). A hind foot folds far down as the hock drops; a fore pastern barely moves.
+_HIND_FOOT_FLATTEN = 1.2
+_FORE_FOOT_FLATTEN = 0.3
+# The foot's angle from straight down is kept inside this, in radians.
+_FOOT_ANGLE_RANGE = (-0.35, 1.35)
 # (bone prefix, joint prefix, side, body bone, phase in the walk cycle); a lateral-sequence walk.
 _QUAD_LEGS = (
     ("hindleg", "h", "l", "hips", 0.00),
@@ -360,10 +383,10 @@ class QuadrupedRig:
         "head": ("head", "neck"),
         "torso": ("hips", "chest"),
         "tail": ("tail", "tail_tip"),
-        "foreleg_r": ("foreleg_upper_r", "foreleg_lower_r"),
-        "foreleg_l": ("foreleg_upper_l", "foreleg_lower_l"),
-        "hindleg_r": ("hindleg_upper_r", "hindleg_lower_r"),
-        "hindleg_l": ("hindleg_upper_l", "hindleg_lower_l"),
+        **{
+            f"{leg}_{side}": tuple(f"{leg}_{part}_{side}" for part in ("upper", "lower", "foot", "paw"))
+            for leg in ("foreleg", "hindleg") for side in ("r", "l")
+        },
     }
     orbit_stance = (
         "The creature stands perfectly still on all four legs in the exact stance of <Video 1>, "
@@ -373,13 +396,37 @@ class QuadrupedRig:
     def default_joints(self) -> dict[str, np.ndarray]:
         return {k: np.array(v, dtype=np.float64) for k, v in QUADRUPED_JOINTS.items()}
 
-    def _upper_root(self, leg: str, joint: str, side: str) -> tuple[str, str, str]:
-        mid = "elbow" if joint == "f" else "knee"
-        root = "shoulder" if joint == "f" else "hip"
-        return f"{joint}_{root}_{side}", f"{joint}_{mid}_{side}", f"{joint}_paw_{side}"
+    @staticmethod
+    def _leg_joints(joint: str, side: str) -> tuple[str, str, str, str, str]:
+        """Joint names down one leg: root, first bend, second bend, knuckle, paw."""
+        if joint == "f":
+            return f"f_shoulder_{side}", f"f_elbow_{side}", f"f_wrist_{side}", f"f_knuckle_{side}", f"f_paw_{side}"
+        return f"h_hip_{side}", f"h_knee_{side}", f"h_hock_{side}", f"h_knuckle_{side}", f"h_paw_{side}"
+
+    def complete_joints(self, joints: dict[str, Any]) -> dict[str, np.ndarray]:
+        """Joints for the four-bone legs from a bank drawn on the two-segment mannequin.
+
+        That mannequin had one bend per leg: the elbow in front, and behind a joint it called the
+        knee that sat where a hock does, higher than a real one. The paintings follow the mannequin
+        they were made on, so the bends stay where it drew them and the missing joints are placed
+        along its straight segments. A bank that already has them is returned as it is."""
+        j = {k: np.asarray(v, dtype=np.float64) for k, v in joints.items()}
+        for side in ("r", "l"):
+            if f"f_wrist_{side}" not in j:
+                elbow, paw = j[f"f_elbow_{side}"], j[f"f_paw_{side}"]
+                j[f"f_wrist_{side}"] = elbow + 0.61 * (paw - elbow)
+                j[f"f_knuckle_{side}"] = elbow + 0.89 * (paw - elbow)
+            if f"h_hock_{side}" not in j:
+                hip, hock, paw = j[f"h_hip_{side}"], j[f"h_knee_{side}"], j[f"h_paw_{side}"]
+                along = hock - hip
+                j[f"h_hock_{side}"] = hock
+                # The stifle sits ahead of the hip-to-hock line by about half that line's length.
+                j[f"h_knee_{side}"] = hip + 0.64 * along + np.array([0.0, 0.0, 0.53 * float(np.linalg.norm(along))])
+                j[f"h_knuckle_{side}"] = hock + 0.82 * (paw - hock)
+        return j
 
     def segments(self, joints: dict[str, np.ndarray], V: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
-        j = joints
+        j = self.complete_joints(joints)
         back = j["hips"] + 0.25 * (j["hips"] - j["spine_mid"])
         front = j["chest"] + 0.2 * (j["chest"] - j["spine_mid"])
         segs = {
@@ -391,9 +438,12 @@ class QuadrupedRig:
             "tail_tip": (j["tail_mid"], j["tail_tip"], 0.04),
         }
         for leg, joint, side, _, _ in _QUAD_LEGS:
-            root, mid, paw = self._upper_root(leg, joint, side)
-            segs[f"{leg}_upper_{side}"] = (j[root], j[mid], 0.085 if joint == "h" else 0.075)
-            segs[f"{leg}_lower_{side}"] = (j[mid], j[paw], 0.05)
+            root, bend1, bend2, knuckle, paw = (j[name] for name in self._leg_joints(joint, side))
+            segs[f"{leg}_upper_{side}"] = (root, bend1, 0.085 if joint == "h" else 0.075)
+            segs[f"{leg}_lower_{side}"] = (bend1, bend2, 0.055 if joint == "h" else 0.05)
+            segs[f"{leg}_foot_{side}"] = (bend2, knuckle, 0.04)
+            # The pad lies along the ground under and ahead of the paw joint.
+            segs[f"{leg}_paw_{side}"] = (paw + np.array([0.0, 0.0, -0.02]), paw + np.array([0.0, 0.0, 0.08]), 0.045)
         ordered = {b: segs[b] for b in self.bones}
         if V is None:
             return ordered
@@ -402,14 +452,17 @@ class QuadrupedRig:
     def _pivot_joints(self) -> dict[str, str]:
         piv = {"hips": "hips", "chest": "spine_mid", "neck": "neck", "head": "head", "tail": "tail_base", "tail_tip": "tail_mid"}
         for leg, joint, side, _, _ in _QUAD_LEGS:
-            root, mid, _ = self._upper_root(leg, joint, side)
-            piv[f"{leg}_upper_{side}"] = root
-            piv[f"{leg}_lower_{side}"] = mid
+            root, bend1, bend2, knuckle, _ = self._leg_joints(joint, side)
+            piv.update({
+                f"{leg}_upper_{side}": root, f"{leg}_lower_{side}": bend1,
+                f"{leg}_foot_{side}": bend2, f"{leg}_paw_{side}": knuckle,
+            })
         return piv
 
     def rest_pivots(self, joints: dict[str, Any]) -> np.ndarray:
         piv = self._pivot_joints()
-        return np.stack([np.asarray(joints[piv[b]], dtype=np.float64) for b in self.bones], axis=0)
+        j = self.complete_joints(joints)
+        return np.stack([j[piv[b]] for b in self.bones], axis=0)
 
     def skin_weights(self, V: np.ndarray, F: np.ndarray, joints: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
         segs = self.segments(joints, V)
@@ -465,9 +518,10 @@ class QuadrupedRig:
             tail_pitch = 25.0 * drop
         else:
             hit = _bump(u, 0.0, 0.2, 0.9)
-            off[2] = -0.14 * hit
-            off[1] = -0.02 * hit
-            body_pitch = -7.0 * hit
+            # As far back as the forelegs, nearly straight at rest, can follow with planted paws.
+            off[2] = -0.11 * hit
+            off[1] = -0.04 * hit
+            body_pitch = -4.5 * hit
             neck_yaw = 14.0 * hit
             head_pitch = -10.0 * hit
             tail_pitch = 12.0 * hit
@@ -491,33 +545,69 @@ class QuadrupedRig:
             R[bi] = R[par] @ local[name]
             P[bi] = P[par] + R[par] @ (rest[bi] - rest[par])
 
+        j = self.complete_joints(joints)
         for leg, joint, side, body, phase in _QUAD_LEGS:
-            ui, li, bi = idx[f"{leg}_upper_{side}"], idx[f"{leg}_lower_{side}"], idx[body]
-            _, _, paw_name = self._upper_root(leg, joint, side)
-            paw_rest = np.asarray(joints[paw_name], dtype=np.float64)
-            target = paw_rest.copy()
+            ui, li, fi, pi = (idx[f"{leg}_{part}_{side}"] for part in ("upper", "lower", "foot", "paw"))
+            bi = idx[body]
+            root_r, bend1_r, bend2_r, knuckle_r, paw_r = (j[name] for name in self._leg_joints(joint, side))
+            target = paw_r.copy()
+            flick = 0.0
             if stride > 0.0:
                 duty = 0.62
                 ul = (u + phase) % 1.0
                 if ul < duty:
                     target[2] += stride * (0.5 - ul / duty)
                 else:
-                    s = (ul - duty) / (1.0 - duty)
-                    target[2] += stride * (_smooth(s) - 0.5)
-                    target[1] += lift * math.sin(math.pi * s)
+                    sw = (ul - duty) / (1.0 - duty)
+                    target[2] += stride * (_smooth(sw) - 0.5)
+                    target[1] += lift * math.sin(math.pi * sw)
+                    flick = math.sin(math.pi * sw)
             root = P[bi] + R[bi] @ (rest[ui] - rest[bi])
-            R[ui], R[li], knee = self._leg_ik(rest[ui], rest[li], paw_rest, root, target)
-            P[ui], P[li] = root, knee
+            # The paw is placed first: flat on its target while it bears weight, toes dropped while
+            # it swings. The foot above it leans with the leg and flattens as the leg shortens, and
+            # the two long bones then reach from the body to the top of the foot.
+            R_paw = _rot_x(_PAW_SWING_DROP_DEG * flick)
+            knuckle = target - R_paw @ (paw_r - knuckle_r)
+            reach_rest, reach = knuckle_r - root_r, knuckle - root
+            swing = self._angle(reach) - self._angle(reach_rest)
+            shorten = max(0.0, 1.0 - math.hypot(reach[1], reach[2]) / max(math.hypot(reach_rest[1], reach_rest[2]), 1e-6))
+            foot_rest = self._angle(knuckle_r - bend2_r)
+            foot_now = foot_rest + 0.5 * swing + (_HIND_FOOT_FLATTEN if joint == "h" else _FORE_FOOT_FLATTEN) * shorten
+            foot_now = min(max(foot_now, _FOOT_ANGLE_RANGE[0]), _FOOT_ANGLE_RANGE[1])
+            # If the long bones cannot span from the body to the top of the foot at that angle,
+            # take the nearest foot angle at which they can (or the one that misses by least).
+            span = (math.hypot(*(bend1_r - root_r)[1:]), math.hypot(*(bend2_r - bend1_r)[1:]))
+            foot_vec = knuckle_r - bend2_r
+
+            def miss(a: float) -> float:
+                top = knuckle - _rot_x(-math.degrees(a - foot_rest)) @ foot_vec - root
+                d = math.hypot(top[1], top[2])
+                return max(0.0, d - (span[0] + span[1] - 1e-3), abs(span[0] - span[1]) + 1e-3 - d)
+
+            if miss(foot_now) > 0.0:
+                tries = np.linspace(_FOOT_ANGLE_RANGE[0], _FOOT_ANGLE_RANGE[1], 69)
+                foot_now = float(min(tries, key=lambda a: (round(miss(float(a)), 6), abs(float(a) - foot_now))))
+            R_foot = _rot_x(-math.degrees(foot_now - foot_rest))
+            R[ui], R[li], bend1 = self._leg_ik(root_r, bend1_r, bend2_r, root, knuckle - R_foot @ (knuckle_r - bend2_r))
+            # Positions run down the chain from the body, so the leg stays joined when the reach is
+            # out of range and the paw has to leave its target.
+            P[ui], P[li] = root, bend1
+            P[fi] = bend1 + R[li] @ (bend2_r - bend1_r)
+            R[fi] = R_foot
+            P[pi] = P[fi] + R_foot @ (knuckle_r - bend2_r)
+            R[pi] = R_paw
         t = P - np.einsum("bij,bj->bi", R, rest)
         return {"R": R, "t": t}
 
     @staticmethod
+    def _angle(v: np.ndarray) -> float:
+        """A leg vector's angle in the fore-aft plane: 0 is straight down, positive swings forward."""
+        return math.atan2(float(v[2]), -float(v[1]))
+
+    @staticmethod
     def _leg_ik(root_rest: np.ndarray, knee_rest: np.ndarray, paw_rest: np.ndarray, root: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Two-bone IK in the fore-aft plane: world rotations of the upper and lower bone and the posed knee."""
-        def angle(v: np.ndarray) -> float:
-            # 0 is straight down, positive swings the foot forward.
-            return math.atan2(float(v[2]), -float(v[1]))
-
+        angle = QuadrupedRig._angle
         upper, lower = knee_rest - root_rest, paw_rest - knee_rest
         l1 = math.hypot(upper[1], upper[2])
         l2 = math.hypot(lower[1], lower[2])
@@ -573,7 +663,8 @@ def rig_for_bones(bone_names: list[str] | tuple[str, ...]) -> Any:
     """The rig an exported asset was built on, from its bone list (humanoid when it matches none)."""
     names = tuple(bone_names)
     for rig in _RIGS.values():
-        if tuple(rig.bones) == names and rig.id != "winged_biped":
+        # Cloth bones are appended after a rig's own, so its bones are a prefix of the asset's.
+        if names[: len(rig.bones)] == tuple(rig.bones) and rig.id != "winged_biped":
             return rig
     return _RIGS["humanoid"]
 
@@ -607,7 +698,7 @@ def set_proxy_rig(char_dir: Path, rig_id: str) -> dict[str, Any]:
 
 def quadruped_primitives(joints: dict[str, np.ndarray]) -> list[dict[str, Any]]:
     """Capsules and ellipsoids in `orbit_guide.render_frame_analytic`'s format."""
-    j = joints
+    j = QuadrupedRig().complete_joints(joints)
     prims: list[dict[str, Any]] = []
 
     def cap(part: str, a: np.ndarray, b: np.ndarray, r0: float, r1: float) -> None:
@@ -627,13 +718,12 @@ def quadruped_primitives(joints: dict[str, np.ndarray]) -> list[dict[str, Any]]:
     cap("torso", j["tail_base"], j["tail_mid"], 0.05, 0.04)
     cap("torso", j["tail_mid"], j["tail_tip"], 0.04, 0.02)
     for leg, joint, side, _, _ in _QUAD_LEGS:
-        mid = "elbow" if joint == "f" else "knee"
-        root = "shoulder" if joint == "f" else "hip"
-        a, m, p = j[f"{joint}_{root}_{side}"], j[f"{joint}_{mid}_{side}"], j[f"{joint}_paw_{side}"]
+        root, bend1, bend2, knuckle, paw = (j[name] for name in QuadrupedRig._leg_joints(joint, side))
         upper, lower = ("upperarm", "forearm") if joint == "f" else ("thigh", "shin")
-        cap(f"{upper}_{side}", a, m, 0.095 if joint == "h" else 0.075, 0.06)
-        cap(f"{lower}_{side}", m, p, 0.05, 0.04)
-        ell(f"{lower}_{side}", p + np.array([0.0, 0.0, 0.03]), (0.055, 0.04, 0.075))
+        cap(f"{upper}_{side}", root, bend1, 0.095 if joint == "h" else 0.075, 0.065 if joint == "h" else 0.06)
+        cap(f"{lower}_{side}", bend1, bend2, 0.06 if joint == "h" else 0.055, 0.042)
+        cap(f"{lower}_{side}", bend2, knuckle, 0.04, 0.036)
+        ell(f"{lower}_{side}", paw + np.array([0.0, 0.0, 0.03]), (0.055, 0.04, 0.075))
     return prims
 
 

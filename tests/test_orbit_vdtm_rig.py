@@ -192,25 +192,62 @@ class TestRigDescriptions(unittest.TestCase):
         with self.assertRaises(ValueError):
             rigs.get_rig("centaur")
 
-    def test_quadruped_layout_fits_the_fourteen_bone_asset(self) -> None:
+    def test_quadruped_layout_has_four_bones_a_leg_within_the_asset_cap(self) -> None:
         rig = rigs.get_rig("quadruped")
-        self.assertEqual(len(rig.bones), 14)
+        self.assertEqual(len(rig.bones), 22)
+        self.assertLessEqual(len(rig.bones), 32)
         self.assertEqual(rig.bones.index("head"), orbit_vdtm.VDTM_BONES.index("head"))
         self.assertTrue(all(parent < bone for bone, parent in enumerate(rig.parents)))
         self.assertEqual({b for members in rig.regions.values() for b in members}, set(rig.bones))
+        for leg in ("foreleg", "hindleg"):
+            for side in ("r", "l"):
+                chain = [rig.bones.index(f"{leg}_{part}_{side}") for part in ("upper", "lower", "foot", "paw")]
+                self.assertEqual([rig.parents[b] for b in chain[1:]], chain[:-1])
         for clip in ("idle", "walk", "attack", "recoil"):
             self.assertIn(clip, rig.clips)
+        # A cloth rig appends its bones after the rig's own.
+        self.assertEqual(rigs.rig_for_bones(rigs.QUADRUPED_BONES + ("cape_upper",)).id, "quadruped")
+        self.assertEqual(rigs.rig_for_bones(orbit_vdtm.VDTM_BONES + ("cape_upper",)).id, "humanoid")
 
-    def test_quadruped_poses_keep_legs_joined_and_stance_paws_planted(self) -> None:
+    def test_a_two_segment_bank_gets_the_missing_leg_joints(self) -> None:
+        rig = rigs.get_rig("quadruped")
+        # The first mannequin: one bend per leg, the hind one named a knee and placed at the hock.
+        old = {k: v for k, v in rig.default_joints().items() if not any(part in k for part in ("wrist", "knuckle", "hock"))}
+        for side, sx in (("r", -1.0), ("l", 1.0)):
+            old[f"f_elbow_{side}"] = np.array([0.16 * sx, 0.40, 0.24])
+            old[f"h_knee_{side}"] = np.array([0.16 * sx, 0.38, -0.62])
+        completed = rig.complete_joints(old)
+        self.assertEqual(set(completed), set(rig.default_joints()))
+        for side in ("r", "l"):
+            np.testing.assert_array_equal(completed[f"h_hock_{side}"], old[f"h_knee_{side}"])
+            hip, knee, hock, knuckle, paw = (completed[n] for n in rig._leg_joints("h", side))
+            # The stifle is ahead of the hip and between it and the hock in height.
+            self.assertGreater(knee[2], hip[2])
+            self.assertTrue(hock[1] < knee[1] < hip[1])
+            self.assertTrue(paw[1] < knuckle[1] < hock[1])
+            _, elbow, wrist, knuckle, paw = (completed[n] for n in rig._leg_joints("f", side))
+            self.assertTrue(paw[1] < knuckle[1] < wrist[1] < elbow[1])
+        again = rig.complete_joints(completed)
+        for name in completed:
+            np.testing.assert_array_equal(again[name], completed[name])
+        self.assertEqual(rig.rest_pivots(old).shape, (22, 3))
+        # Its poses still keep the legs joined and the paws where they stand.
+        index = {b: i for i, b in enumerate(rig.bones)}
+        pose = rig.sample_pose(old, "attack", 0.45)
+        for leg, joint, side, _, _ in rigs._QUAD_LEGS:
+            paw_bone, paw_joint = index[f"{leg}_paw_{side}"], completed[rig._leg_joints(joint, side)[4]]
+            np.testing.assert_allclose(pose["R"][paw_bone] @ paw_joint + pose["t"][paw_bone], paw_joint, atol=1e-6)
+
+    def test_quadruped_poses_keep_legs_joined_and_paws_planted_flat(self) -> None:
         rig = rigs.get_rig("quadruped")
         joints = rig.default_joints()
         index = {b: i for i, b in enumerate(rig.bones)}
 
         qr, qd = rig.bone_dual_quats(joints, rig.rest_pose(joints))
-        np.testing.assert_allclose(qr, np.tile([1.0, 0.0, 0.0, 0.0], (14, 1)), atol=1e-9)
+        np.testing.assert_allclose(qr, np.tile([1.0, 0.0, 0.0, 0.0], (22, 1)), atol=1e-9)
         np.testing.assert_allclose(qd, 0.0, atol=1e-9)
 
-        lifted = 0.0
+        lifted = toes_dropped = 0.0
         for clip in rig.clips:
             for step in range(24):
                 u = step / 24.0
@@ -218,17 +255,30 @@ class TestRigDescriptions(unittest.TestCase):
                 R, t = pose["R"], pose["t"]
                 np.testing.assert_allclose(np.linalg.det(R), 1.0, atol=1e-6)
                 for leg, joint, side, _, phase in rigs._QUAD_LEGS:
-                    upper, lower = index[f"{leg}_upper_{side}"], index[f"{leg}_lower_{side}"]
-                    _, knee, paw = rig._upper_root(leg, joint, side)
-                    np.testing.assert_allclose(R[upper] @ joints[knee] + t[upper], R[lower] @ joints[knee] + t[lower], atol=1e-9)
-                    paw_now = R[lower] @ joints[paw] + t[lower]
+                    chain = [index[f"{leg}_{part}_{side}"] for part in ("upper", "lower", "foot", "paw")]
+                    names = rig._leg_joints(joint, side)
+                    for k in range(3):
+                        hinge = joints[names[k + 1]]
+                        np.testing.assert_allclose(
+                            R[chain[k]] @ hinge + t[chain[k]], R[chain[k + 1]] @ hinge + t[chain[k + 1]], atol=1e-9,
+                        )
+                    for k, bone in enumerate(chain):
+                        self.assertGreater((R[bone] @ joints[names[k]] + t[bone])[1], 0.0)
+                    paw = chain[3]
+                    paw_now = R[paw] @ joints[names[4]] + t[paw]
                     if clip == "walk" and (u + phase) % 1.0 < 0.62:
-                        self.assertAlmostEqual(paw_now[1], joints[paw][1], places=6)
+                        # Bearing weight: on the ground and flat.
+                        self.assertAlmostEqual(paw_now[1], joints[names[4]][1], places=6)
+                        np.testing.assert_allclose(R[paw], np.eye(3), atol=1e-9)
                     elif clip == "walk":
-                        lifted = max(lifted, paw_now[1] - joints[paw][1])
-                    elif clip == "idle":
-                        np.testing.assert_allclose(paw_now, joints[paw], atol=1e-6)
+                        lifted = max(lifted, paw_now[1] - joints[names[4]][1])
+                        toes_dropped = max(toes_dropped, float(np.degrees(np.arccos(np.clip(R[paw][1, 1], -1.0, 1.0)))))
+                    else:
+                        # Every other clip keeps all four paws where they stand.
+                        np.testing.assert_allclose(paw_now, joints[names[4]], atol=1e-6, err_msg=f"{clip} {u} {leg}_{side}")
+                        np.testing.assert_allclose(R[paw], np.eye(3), atol=1e-9)
         self.assertGreater(lifted, 0.04)
+        self.assertGreater(toes_dropped, 20.0)
         with self.assertRaises(ValueError):
             rig.sample_pose(joints, "turn360", 0.0)
 
@@ -290,14 +340,16 @@ class TestQuadrupedPipeline(unittest.TestCase):
             (vdtm_dir / "proxy.glb").write_bytes(_boxes_glb(_QUADRUPED_BOXES))
             proxy = orbit_vdtm.OrbitVDTMProxy(char_dir / "orbit" / "bank", vdtm_dir / "proxy.glb", tex_res=96, depth_res=96)
             self.assertEqual(proxy.rig.id, "quadruped")
-            self.assertEqual(int(proxy.bone_ids.max()), 13)
+            self.assertEqual(int(proxy.bone_ids.max()), 21)
             self.assertGreater(proxy.align_info["mean_iou"], 0.5)
 
             # Legs must be carried by leg bones and the head by the head bone, or the body drags them.
             bones = rig.bones
             dominant = np.array(bones)[proxy.bone_ids[:, 0]]
             low = proxy.V_rest[:, 1] < 0.25
-            self.assertTrue(np.all(np.char.find(dominant[low], "leg_lower") >= 0))
+            self.assertTrue(np.all(np.char.find(dominant[low], "leg_") >= 0))
+            self.assertFalse(np.any(np.char.find(dominant[low], "leg_upper") >= 0))
+            self.assertTrue(np.all(np.char.find(dominant[proxy.V_rest[:, 1] < 0.04], "_paw_") >= 0))
             self.assertIn("head", set(dominant[proxy.V_rest[:, 2] > 0.6]))
 
             V_live, R_vert = proxy.skin_pose(rig.sample_pose(proxy.rest_joints, "walk", 0.8))
@@ -323,7 +375,7 @@ class TestQuadrupedPipeline(unittest.TestCase):
             engine = orbit_vdtm.export_rvdtm_engine(Path(exported["rvdtm"]), Path(tmp) / "engine", name="hound")
             raw = Path(engine["mesh"]).read_bytes()
             doc = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
-            self.assertEqual([n["name"] for n in doc["nodes"][1:15]], list(rigs.QUADRUPED_BONES))
+            self.assertEqual([n["name"] for n in doc["nodes"][1:23]], list(rigs.QUADRUPED_BONES))
             self.assertEqual({a["name"] for a in doc["animations"]}, {"idle", "walk", "attack", "recoil"})
             self.assertEqual(doc["nodes"][1 + bones.index("chest")]["children"][0], 1 + bones.index("neck"))
 

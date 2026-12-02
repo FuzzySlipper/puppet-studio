@@ -1308,6 +1308,9 @@ class OrbitVDTMProxy:
         from .orbit_vdtm_rig import get_rig, rig_id_for_proxy
 
         self.rig = get_rig(rig_id_for_proxy(self.manifest, proxy_glb))
+        if hasattr(self.rig, "complete_joints"):
+            # A bank drawn on an earlier mannequin of this rig may lack joints the rig now has.
+            self.rest_joints = self.rig.complete_joints(self.rest_joints)
 
         # Load or align proxy mesh
         if cache_align is not None and cache_align.exists():
@@ -2679,7 +2682,7 @@ def export_rvdtm_engine(
     from .orbit_vdtm_rig import rig_for_bones
 
     raw_bone_names = tuple(hdr.get("bone_names") or VDTM_BONES)
-    rig = rig_for_bones(raw_bone_names[:len(VDTM_BONES)] if len(raw_bone_names) > len(VDTM_BONES) else raw_bone_names)
+    rig = rig_for_bones(raw_bone_names)
     if hdr.get("bone_parents") and len(hdr["bone_parents"]) == len(raw_bone_names):
         bone_parents = tuple(int(x) for x in hdr["bone_parents"])
     else:
