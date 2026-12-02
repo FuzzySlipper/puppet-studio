@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Declarative compiler, geometry auditor, transparent GPU sprite-sheet baker, and inspector for puppet-studio (built on Catchlight core)"
+description = "Native GPU VDTM inspector, renderer, sprite-sheet baker, and batch runner for puppet-studio"
 
 [[bin]]
 name = "puppet-studio-core"
@@ -15,15 +15,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-catchlight-core.workspace = true
-catchlight-extension-animations.workspace = true
-catchlight-wgpu.workspace = true
-rvdtm.workspace = true
 clap.workspace = true
-glam.workspace = true
 image.workspace = true
-pollster.workspace = true
+rvdtm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 wgpu.workspace = true

@@ -1,11 +1,17 @@
-#!/usr/bin/env python3
-import sys
-from pathlib import Path
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GO_BIN="$ROOT/bin/puppet"
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "studio"))
-
-from puppet_studio.cli import main
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+# Ensure the Go `puppet` binary is built and dispatch structured commands through it.
+case "${1:-}" in
+  serve|adopt|list|status|stages|run)
+    if [[ ! -x "$GO_BIN" ]]; then
+      (cd "$ROOT" && go build -o "$GO_BIN" ./cmd/puppet)
+    fi
+    exec "$GO_BIN" "$@"
+    ;;
+  *)
+    PYTHONPATH="$ROOT/studio${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m puppet_studio.cli "$@"
+    ;;
+esac

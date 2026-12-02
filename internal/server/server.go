@@ -1,0 +1,580 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/FuzzySlipper/puppet-studio/internal/pipeline"
+	"github.com/FuzzySlipper/puppet-studio/internal/runner"
+)
+
+// Server is the Go HTTP server for Puppet Studio (Asset Lineage, VDTM 3D Orbit, Splats Pipeline).
+type Server struct {
+	WorkspaceDir string
+	WebDir       string
+	RepoRoot     string
+	Runner       *runner.Runner
+	mux          *http.ServeMux
+}
+
+// New creates a configured Puppet Studio HTTP server.
+func New(workspaceDir, repoRoot string) *Server {
+	absWS, _ := filepath.Abs(workspaceDir)
+	absRepo, _ := filepath.Abs(repoRoot)
+	s := &Server{
+		WorkspaceDir: absWS,
+		WebDir:       filepath.Join(absRepo, "studio", "web"),
+		RepoRoot:     absRepo,
+		Runner:       runner.New(absRepo),
+		mux:          http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("/api/health", s.handleHealth)
+	s.mux.HandleFunc("/api/workspace", s.handleWorkspace)
+	s.mux.HandleFunc("/api/drafts", s.handleDrafts)
+	s.mux.HandleFunc("/api/pipeline/stages", s.handlePipelineStages)
+	s.mux.HandleFunc("/api/pipeline/assets", s.handlePipelineAssets)
+	s.mux.HandleFunc("/api/pipeline/", s.handlePipelineChar)
+	s.mux.HandleFunc("/api/vdtm/list", s.handleVdtmList)
+	s.mux.HandleFunc("/api/vdtm/file/", s.handleVdtmFile)
+	s.mux.HandleFunc("/api/splat/characters", s.handleSplatCharacters)
+	s.mux.HandleFunc("/api/splat/", s.handleSplatChar)
+	s.mux.HandleFunc("/vendor/", s.handleVendor)
+	s.mux.HandleFunc("/media/", s.handleMedia)
+	s.mux.HandleFunc("/", s.handleStatic)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg})
+}
+
+func safeChild(base, rel string) (string, bool) {
+	clean := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(rel, "/")))
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	full := filepath.Join(base, clean)
+	absBase, err1 := filepath.Abs(base)
+	absFull, err2 := filepath.Abs(full)
+	if err1 != nil || err2 != nil {
+		return "", false
+	}
+	if absFull != absBase && !strings.HasPrefix(absFull, absBase+string(filepath.Separator)) {
+		return "", false
+	}
+	return absFull, true
+}
+
+func serveFileWithHeaders(w http.ResponseWriter, r *http.Request, path string) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".js", ".mjs":
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	case ".css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case ".html":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	case ".json":
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	case ".rvdtm", ".spz", ".glb", ".npz":
+		w.Header().Set("Content-Type", "application/octet-stream")
+	default:
+		if mt := mime.TypeByExtension(ext); mt != "" {
+			w.Header().Set("Content-Type", mt)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    "ok",
+		"engine":    "puppet-go",
+		"workspace": s.WorkspaceDir,
+	})
+}
+
+func (s *Server) handleWorkspace(w http.ResponseWriter, _ *http.Request) {
+	assets, err := pipeline.DiscoverWorkspace(s.WorkspaceDir)
+	if err != nil {
+		assets = nil
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspace":  s.WorkspaceDir,
+		"characters": []any{},
+		"assets":     assets,
+	})
+}
+
+func (s *Server) handleDrafts(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspace": s.WorkspaceDir,
+		"drafts":    []any{},
+	})
+}
+
+func (s *Server) handlePipelineStages(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stages": runner.Registry(),
+	})
+}
+
+func (s *Server) handlePipelineAssets(w http.ResponseWriter, _ *http.Request) {
+	assets, err := pipeline.DiscoverWorkspace(s.WorkspaceDir)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspace": s.WorkspaceDir,
+		"assets":    assets,
+	})
+}
+
+func (s *Server) resolveCharDir(charID string) (string, bool) {
+	if filepath.Base(s.WorkspaceDir) == charID && pipeline.IsCharacterDir(s.WorkspaceDir) {
+		return s.WorkspaceDir, true
+	}
+	cand, ok := safeChild(s.WorkspaceDir, charID)
+	if !ok {
+		return "", false
+	}
+	if info, err := os.Stat(cand); err == nil && info.IsDir() {
+		return cand, true
+	}
+	return "", false
+}
+
+// MediaArtifact wraps pipeline.Artifact with a ready-to-fetch Studio relative URL.
+type MediaArtifact struct {
+	pipeline.Artifact
+	URL      string `json:"url,omitempty"`
+	VdtmFile string `json:"vdtm_file,omitempty"`
+}
+
+func (s *Server) enrichArtifacts(charDir string, arts []pipeline.Artifact) []MediaArtifact {
+	out := make([]MediaArtifact, 0, len(arts))
+	for _, a := range arts {
+		ma := MediaArtifact{Artifact: a}
+		abs := pipeline.ResolveArtifactPath(charDir, a.Path)
+		if rel, err := filepath.Rel(s.WorkspaceDir, abs); err == nil && !strings.HasPrefix(rel, "..") {
+			slash := filepath.ToSlash(rel)
+			ma.URL = "media/" + encodePathSegments(slash)
+			if a.Kind == pipeline.ArtifactRvdtm {
+				ma.VdtmFile = slash
+			}
+		}
+		out = append(out, ma)
+	}
+	return out
+}
+
+func encodePathSegments(slashPath string) string {
+	parts := strings.Split(slashPath, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (s *Server) handlePipelineChar(w http.ResponseWriter, r *http.Request) {
+	tail := strings.TrimPrefix(r.URL.Path, "/api/pipeline/")
+	parts := strings.Split(strings.Trim(tail, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeErr(w, http.StatusBadRequest, "missing character id")
+		return
+	}
+	charID, _ := url.PathUnescape(parts[0])
+	charDir, ok := s.resolveCharDir(charID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "character not found: "+charID)
+		return
+	}
+	sub := ""
+	if len(parts) > 1 {
+		sub = parts[1]
+	}
+
+	switch {
+	case sub == "" && r.Method == http.MethodGet:
+		m, err := pipeline.Load(charDir)
+		hasManifest := err == nil
+		if err != nil {
+			m, err = pipeline.Adopt(charDir)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		} else {
+			pipeline.RefreshStaleness(charDir, m)
+		}
+		// Build enriched stage views with preview URLs
+		enrichedStages := map[string]any{}
+		for _, def := range pipeline.StagesForTracks(m.Tracks) {
+			st := m.Stages[def.ID]
+			if st == nil {
+				st = &pipeline.StageState{Status: pipeline.StatusPending}
+			}
+			enrichedStages[def.ID] = map[string]any{
+				"def":         def,
+				"status":      st.Status,
+				"stale":       st.Stale,
+				"stale_why":   st.StaleWhy,
+				"host":        st.Host,
+				"started_at":  st.StartedAt,
+				"finished_at": st.FinishedAt,
+				"duration_s":  st.DurationS,
+				"command":     st.Command,
+				"args":        st.Args,
+				"input_hash":  st.InputHash,
+				"inputs":      s.enrichArtifacts(charDir, st.Inputs),
+				"outputs":     s.enrichArtifacts(charDir, st.Outputs),
+				"metrics":     st.Metrics,
+				"gate":        st.Gate,
+				"log_path":    st.LogPath,
+				"error":       st.Error,
+				"notes":       st.Notes,
+				"history":     st.History,
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":           m.ID,
+			"name":         m.Name,
+			"kind":         m.Kind,
+			"tracks":       m.Tracks,
+			"has_manifest": hasManifest,
+			"created_at":   m.CreatedAt,
+			"updated_at":   m.UpdatedAt,
+			"concept":      m.Concept,
+			"recipe":       m.Recipe,
+			"stage_order":  pipeline.StagesForTracks(m.Tracks),
+			"stages":       enrichedStages,
+			"active_job":   s.Runner.ActiveJob(charID),
+		})
+
+	case sub == "adopt" && r.Method == http.MethodPost:
+		m, err := pipeline.Adopt(charDir)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := pipeline.Save(charDir, m); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ok",
+			"id":       m.ID,
+			"manifest": filepath.Join(charDir, pipeline.ManifestFile),
+		})
+
+	case sub == "run" && r.Method == http.MethodPost:
+		var body struct {
+			Stage      string   `json:"stage"`
+			Downstream bool     `json:"downstream"`
+			Args       []string `json:"args"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+		if body.Stage == "" {
+			writeErr(w, http.StatusBadRequest, "missing 'stage'")
+			return
+		}
+		job, err := s.Runner.StartAsync(charDir, charID, body.Stage, body.Downstream, body.Args)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, job)
+
+	case sub == "log" && r.Method == http.MethodGet:
+		stage := r.URL.Query().Get("stage")
+		logPath := r.URL.Query().Get("path")
+		var abs string
+		if logPath != "" {
+			p, ok := safeChild(charDir, logPath)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "invalid log path")
+				return
+			}
+			abs = p
+		} else if stage != "" {
+			if m, err := pipeline.Load(charDir); err == nil {
+				if st := m.Stages[stage]; st != nil && st.LogPath != "" {
+					abs = pipeline.ResolveArtifactPath(charDir, st.LogPath)
+				}
+			}
+		}
+		text := ""
+		if abs != "" {
+			if raw, err := os.ReadFile(abs); err == nil {
+				if len(raw) > 256*1024 {
+					raw = raw[len(raw)-256*1024:]
+				}
+				text = string(raw)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"stage": stage,
+			"log":   text,
+		})
+
+	default:
+		writeErr(w, http.StatusNotFound, "unknown pipeline endpoint")
+	}
+}
+
+func (s *Server) handleVdtmList(w http.ResponseWriter, _ *http.Request) {
+	type vdtmItem struct {
+		ID        string  `json:"id"`
+		Label     string  `json:"label"`
+		Rel       string  `json:"rel"`
+		File      string  `json:"file"`
+		URL       string  `json:"url"`
+		Bytes     int64   `json:"bytes"`
+		SizeBytes int64   `json:"size_bytes"`
+		SizeMB    float64 `json:"size_mb"`
+	}
+	var items []vdtmItem
+	_ = filepath.WalkDir(s.WorkspaceDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() && strings.HasPrefix(name, ".") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".rvdtm") {
+			return nil
+		}
+		rel, err := filepath.Rel(s.WorkspaceDir, path)
+		if err != nil {
+			return nil
+		}
+		slash := filepath.ToSlash(rel)
+		info, _ := d.Info()
+		var sz int64
+		if info != nil {
+			sz = info.Size()
+		}
+		label := strings.TrimSuffix(slash, ".rvdtm")
+		items = append(items, vdtmItem{
+			ID:        label,
+			Label:     label,
+			Rel:       slash,
+			File:      slash,
+			URL:       "api/vdtm/file/" + encodePathSegments(slash),
+			Bytes:     sz,
+			SizeBytes: sz,
+			SizeMB:    float64(sz) / (1024.0 * 1024.0),
+		})
+		return nil
+	})
+	sort.Slice(items, func(i, j int) bool { return items[i].File < items[j].File })
+	writeJSON(w, http.StatusOK, map[string]any{
+		"root":      s.WorkspaceDir,
+		"workspace": s.WorkspaceDir,
+		"items":     items,
+		"assets":    items,
+	})
+}
+
+func (s *Server) handleVdtmFile(w http.ResponseWriter, r *http.Request) {
+	rel, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/api/vdtm/file/"))
+	abs, ok := safeChild(s.WorkspaceDir, rel)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	serveFileWithHeaders(w, r, abs)
+}
+
+func (s *Server) handleSplatCharacters(w http.ResponseWriter, _ *http.Request) {
+	assets, _ := pipeline.DiscoverWorkspace(s.WorkspaceDir)
+	var chars []map[string]any
+	for _, a := range assets {
+		if a.Kind != "splat-character" && a.Kind != "hybrid-character" {
+			continue
+		}
+		charDir, ok := s.resolveCharDir(a.ID)
+		if !ok {
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(charDir, "splat_pipeline.json")); err == nil {
+			var doc map[string]any
+			if json.Unmarshal(raw, &doc) == nil {
+				chars = append(chars, doc)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"characters": chars})
+}
+
+func (s *Server) handleSplatChar(w http.ResponseWriter, r *http.Request) {
+	tail := strings.TrimPrefix(r.URL.Path, "/api/splat/")
+	parts := strings.Split(strings.Trim(tail, "/"), "/")
+	if len(parts) < 2 {
+		writeErr(w, http.StatusNotFound, "invalid splat route")
+		return
+	}
+	charID, _ := url.PathUnescape(parts[0])
+	charDir, ok := s.resolveCharDir(charID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "splat character not found")
+		return
+	}
+	sub := parts[1]
+	switch {
+	case sub == "pipeline" && r.Method == http.MethodGet:
+		raw, err := os.ReadFile(filepath.Join(charDir, "splat_pipeline.json"))
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "no splat_pipeline.json")
+			return
+		}
+		var doc map[string]any
+		_ = json.Unmarshal(raw, &doc)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"pipeline":   doc,
+			"tickets":    []any{},
+			"active_job": s.Runner.ActiveJob(charID),
+		})
+	case sub == "run" && r.Method == http.MethodPost:
+		var body struct {
+			Stage string `json:"stage"`
+			Mode  string `json:"mode"`
+			GPU   string `json:"gpu"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+		mapped := map[string]string{"rig": "rig", "prep": "splat-prep", "bake": "splat-bake", "export": "splat-export"}[body.Stage]
+		if mapped == "" {
+			writeErr(w, http.StatusBadRequest, "unknown splat stage: "+body.Stage)
+			return
+		}
+		var args []string
+		if body.Mode != "" {
+			args = append(args, "--mode", body.Mode)
+		}
+		if body.GPU != "" && mapped == "splat-bake" {
+			args = append(args, "--gpu", body.GPU)
+		}
+		job, err := s.Runner.StartAsync(charDir, charID, mapped, false, args)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, job)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"tickets": []any{}, "log": ""})
+	}
+}
+
+func (s *Server) handleVendor(w http.ResponseWriter, r *http.Request) {
+	rel, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/vendor/"))
+	pkgMap := map[string]string{
+		"viggle-splat/": "@viggle/splat-engine/dist/",
+		"playcanvas/":   "playcanvas/build/",
+		"three/":        "three/",
+		"spz-js/":       "spz-js/dist/",
+	}
+	var mapped string
+	for prefix, target := range pkgMap {
+		if strings.HasPrefix(rel, prefix) {
+			mapped = target + strings.TrimPrefix(rel, prefix)
+			break
+		}
+	}
+	if mapped == "" {
+		http.NotFound(w, r)
+		return
+	}
+	roots := []string{}
+	if env := os.Getenv("PUPPET_STUDIO_SPLAT_VENDOR"); env != "" {
+		roots = append(roots, env)
+	}
+	roots = append(roots,
+		filepath.Join(s.WebDir, "splat-viewer", "node_modules"),
+		filepath.Join(s.RepoRoot, "node_modules"),
+		"/home/agent/dev/asset-pipeline/src/AssetWorkbench.Web/web/node_modules",
+	)
+	for _, root := range roots {
+		if abs, ok := safeChild(root, mapped); ok {
+			if info, err := os.Stat(abs); err == nil && !info.IsDir() {
+				serveFileWithHeaders(w, r, abs)
+				return
+			}
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
+	rel, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/media/"))
+	abs, ok := safeChild(s.WorkspaceDir, rel)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	serveFileWithHeaders(w, r, abs)
+}
+
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(r.URL.Path, "/")
+	if rel == "" {
+		rel = "index.html"
+	}
+	abs, ok := safeChild(s.WebDir, rel)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if info, err := os.Stat(abs); err == nil && info.IsDir() {
+		abs = filepath.Join(abs, "index.html")
+	}
+	serveFileWithHeaders(w, r, abs)
+}
+
+// ListenAndServe starts the HTTP server on addr (e.g. "127.0.0.1:7860").
+func (s *Server) ListenAndServe(addr string) error {
+	fmt.Printf("Puppet Studio (Go) serving %s at http://%s/\n", s.WorkspaceDir, addr)
+	return http.ListenAndServe(addr, s)
+}

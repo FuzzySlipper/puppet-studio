@@ -465,3 +465,6 @@ tests/__pycache__/
 examples/views/*/candidates/previews/
 examples/views/*/mannequin.png
 examples/views/*/weapon-silhouette.png
+
+# Compiled Go puppet CLI binary (built from cmd/puppet/)
+/bin/puppet

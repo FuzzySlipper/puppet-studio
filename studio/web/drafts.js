@@ -36,17 +36,22 @@
   // --- Views: the Triage Wall, the inspector (opened from the wall) and Drafts ------------------
 
   function showView(view) {
+    const onLineage = view === "lineage";
     const onDrafts = view === "drafts";
     const onVdtm = view === "vdtm";
     const onSplats = view === "splats";
+    if ($("lineage-view")) $("lineage-view").classList.toggle("hidden", !onLineage);
     $("drafts-view").classList.toggle("hidden", !onDrafts);
     if ($("vdtm-view")) $("vdtm-view").classList.toggle("hidden", !onVdtm);
     if ($("splats-view")) $("splats-view").classList.toggle("hidden", !onSplats);
-    $("wall-view").classList.toggle("hidden", onDrafts || onVdtm || onSplats);
+    $("wall-view").classList.toggle("hidden", onLineage || onDrafts || onVdtm || onSplats);
     $("inspector-view").classList.add("hidden");
     $("btn-back-wall").classList.add("hidden");
     document.querySelectorAll("#view-group button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
-    if (onDrafts) {
+    if (onLineage) {
+      if (location.hash && location.hash !== "#lineage") history.replaceState(null, "", location.pathname);
+      window.PuppetStudioLineage?.load?.();
+    } else if (onDrafts) {
       if (!location.hash.startsWith("#drafts")) history.replaceState(null, "", "#drafts");
       load();
     } else if (onVdtm) {
@@ -56,8 +61,8 @@
     } else if (onSplats) {
       if (!location.hash.startsWith("#splats")) history.replaceState(null, "", "#splats");
       window.PuppetStudioSplats?.load?.();
-    } else if (location.hash.startsWith("#drafts") || location.hash.startsWith("#vdtm") || location.hash.startsWith("#splats")) {
-      history.replaceState(null, "", location.pathname);
+    } else if (view === "wall") {
+      if (!location.hash.startsWith("#wall")) history.replaceState(null, "", "#wall");
     }
   }
 
@@ -336,6 +341,9 @@
   });
   document.querySelectorAll("#view-group button").forEach((b) => { b.onclick = () => showView(b.dataset.view); });
   $("btn-reload").addEventListener("click", () => {
+    if ($("lineage-view") && !$("lineage-view").classList.contains("hidden")) {
+      window.PuppetStudioLineage?.load?.();
+    }
     if (!$("drafts-view").classList.contains("hidden")) load();
     if ($("splats-view") && !$("splats-view").classList.contains("hidden")) {
       window.PuppetStudioSplats?.load?.();
@@ -348,4 +356,6 @@
   if (location.hash.startsWith("#drafts")) showView("drafts");
   else if (location.hash.startsWith("#vdtm")) showView("vdtm");
   else if (location.hash.startsWith("#splats")) showView("splats");
+  else if (location.hash.startsWith("#wall")) showView("wall");
+  else showView("lineage");
 })();

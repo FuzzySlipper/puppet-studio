@@ -1,0 +1,593 @@
+/* Puppet Studio — Unified Asset Pipeline Lineage View (VDTM + Splats) */
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const st = {
+    assets: [],
+    stagesRegistry: [],
+    filter: "all", // all | vdtm | splat
+    selectedId: null,
+    selectedStage: null,
+    detail: null,
+    logText: "",
+    showLog: false,
+    pollTimer: null,
+    jsonCache: new Map(), // url -> text
+  };
+
+  function esc(v) {
+    return String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  function toast(msg, isError = false) {
+    const t = $("toast");
+    if (!t) return;
+    t.textContent = msg;
+    t.style.background = isError ? "#4a1b20" : "#143527";
+    t.style.borderColor = isError ? "#ff6b6b" : "#5be39d";
+    t.classList.remove("hidden");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => t.classList.add("hidden"), 3600);
+  }
+
+  function fmtBytes(n) {
+    const b = Number(n || 0);
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function fmtSecs(s) {
+    if (s == null || s === 0) return "—";
+    const n = Number(s);
+    return n < 60 ? `${n.toFixed(1)}s` : `${(n / 60).toFixed(1)}m`;
+  }
+
+  async function apiJson(relUrl, opts) {
+    const res = await fetch(relUrl, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function stageHeadlineMetric(id, info) {
+    if (!info) return "pending";
+    if (info.error) return info.error.slice(0, 48);
+    if (info.stale) return `STALE: ${info.stale_why || "upstream changed"}`;
+    const m = info.metrics || {};
+    if (id === "concept") return info.args?.style || (info.outputs?.length ? "prompt ready" : "pending");
+    if (id === "reference") return m.candidates ? `${m.candidates} drafts` : (info.outputs?.length ? `${info.outputs.length} imgs` : "pending");
+    if (id === "orbit-guide") return m.frames ? `${m.frames}f · ${m.pitch_deg ?? 25}°` : (info.status || "pending");
+    if (id === "orbit-bank") return m.views ? `${m.views} views · ${m.cutouts || 0} cut` : (m.raw_frames ? `${m.raw_frames} raw f` : (info.status || "pending"));
+    if (id === "proxy-mesh") {
+      const parts = [];
+      if (m.voxel_div) parts.push(`h/${Math.round(m.voxel_div)}`);
+      if (m.mean_iou != null) parts.push(`IoU ${Number(m.mean_iou).toFixed(2)}`);
+      if (m.perforation_holes != null) parts.push(`${Number(m.perforation_holes).toFixed(1)} holes`);
+      return parts.join(" · ") || info.status || "pending";
+    }
+    if (id === "rig") {
+      const parts = [];
+      if (info.args?.rig) parts.push(info.args.rig);
+      if (m.cloth_pieces) parts.push(`${m.cloth_pieces} cloth`);
+      if (m.vertices) parts.push(`${m.vertices}v`);
+      return parts.join(" · ") || info.status || "pending";
+    }
+    if (id === "vdtm-pack") {
+      if (m.walk_stretch_pct != null) return `walk ${m.walk_stretch_pct}% · io ${m.walk_inside_out_pct ?? "?"}%`;
+      return info.outputs?.length ? `${info.outputs.length} files` : (info.status || "pending");
+    }
+    if (id === "splat-bake" && m.heldout_psnr != null) return `${Number(m.heldout_psnr).toFixed(2)} dB`;
+    if (id === "splat-prep" && m.alignment_iou != null) return `IoU ${Number(m.alignment_iou).toFixed(3)}`;
+    if (info.outputs?.length) return `${info.outputs.length} file${info.outputs.length === 1 ? "" : "s"}`;
+    return info.status || "pending";
+  }
+
+  function statusClass(info) {
+    if (!info) return "st-pending";
+    if (info.status === "running") return "st-running";
+    if (info.status === "failed") return "st-failed";
+    if (info.stale) return "st-stale";
+    if (info.status === "warn" || info.gate === "warn") return "st-stale";
+    if (info.status === "done") return "st-done";
+    return "st-pending";
+  }
+
+  function statusText(info) {
+    if (!info) return "pending";
+    if (info.status === "running") return "running";
+    if (info.status === "failed") return "failed";
+    if (info.stale) return "stale";
+    if (info.gate === "warn") return "warn";
+    return info.status || "pending";
+  }
+
+  function renderSidebar() {
+    const list = $("lineage-char-list");
+    if (!list) return;
+    const filtered = st.assets.filter((a) => {
+      if (st.filter === "vdtm") return a.kind === "vdtm-character" || a.kind === "hybrid-character";
+      if (st.filter === "splat") return a.kind === "splat-character" || a.kind === "hybrid-character";
+      return true;
+    });
+    if (!filtered.length) {
+      list.innerHTML = `<div class="muted small" style="padding:14px;">No characters found in this workspace.<br/><br/>Run <code>puppet adopt --all workspace</code> to scan existing VDTM or Splat assets.</div>`;
+      return;
+    }
+    list.innerHTML = filtered.map((a) => {
+      const active = a.id === st.selectedId ? " active" : "";
+      const done = a.stage_counts?.done || 0;
+      const total = Object.values(a.stage_counts || {}).reduce((acc, x) => acc + Number(x || 0), 0) || 1;
+      const pct = Math.round((done / total) * 100);
+      const kindTag = a.kind === "splat-character" ? "SPLAT" : (a.kind === "hybrid-character" ? "HYBRID" : "VDTM");
+      const thumbHtml = a.thumbnail_path
+        ? `<img class="lin-thumb" src="media/${encodeURI(a.thumbnail_path)}" alt="" />`
+        : `<div class="lin-thumb lin-thumb-empty">${esc(a.id.slice(0, 2).toUpperCase())}</div>`;
+      return `
+        <button class="lin-char-item${active}" data-id="${esc(a.id)}">
+          ${thumbHtml}
+          <div class="lin-char-meta">
+            <div class="lin-char-top">
+              <strong>${esc(a.id)}</strong>
+              <span class="lin-kind-pill kind-${kindTag.toLowerCase()}">${kindTag}</span>
+            </div>
+            <div class="lin-char-sub muted small">
+              ${esc(a.rig || "humanoid")}${a.cloth?.length ? ` · ${a.cloth.length} cloth` : ""}
+              ${a.stale_count ? ` · <span class="lin-stale-txt">${a.stale_count} stale</span>` : ""}
+            </div>
+            <div class="lin-prog-bar"><div class="lin-prog-fill" style="width:${pct}%"></div></div>
+          </div>
+        </button>`;
+    }).join("");
+
+    list.querySelectorAll(".lin-char-item").forEach((btn) => {
+      btn.onclick = () => selectAsset(btn.dataset.id);
+    });
+  }
+
+  function openLightbox(url, label) {
+    let lb = $("lin-lightbox");
+    if (!lb) {
+      lb = document.createElement("div");
+      lb.id = "lin-lightbox";
+      lb.className = "lin-lightbox";
+      lb.onclick = () => lb.classList.add("hidden");
+      document.body.appendChild(lb);
+    }
+    lb.innerHTML = `
+      <div class="lin-lightbox-inner" onclick="event.stopPropagation()">
+        <div class="lin-lightbox-head">
+          <strong>${esc(label)}</strong>
+          <button class="btn small" id="lin-lb-close">Close</button>
+        </div>
+        <img src="${esc(url)}" alt="${esc(label)}" />
+      </div>`;
+    lb.classList.remove("hidden");
+    $("lin-lb-close").onclick = () => lb.classList.add("hidden");
+  }
+
+  function renderArtifactCard(art) {
+    const sizeStr = fmtBytes(art.bytes);
+    const hashStr = art.sha256 ? `<span class="mono muted">${esc(art.sha256.slice(0, 10))}</span>` : "";
+    const dlLink = art.url ? `<a class="btn small" href="${esc(art.url)}" target="_blank" rel="noopener">Raw</a>` : "";
+
+    if ((art.kind === "image" || art.kind === "contact_sheet") && art.url) {
+      return `
+        <div class="lin-art-card lin-art-visual ${art.kind === "contact_sheet" ? "lin-art-wide" : ""}">
+          <div class="lin-art-head">
+            <strong>${esc(art.label)}</strong>
+            <span class="muted small">${sizeStr}</span>
+          </div>
+          <div class="lin-art-imgwrap" data-lb-url="${esc(art.url)}" data-lb-label="${esc(art.label)}">
+            <img src="${esc(art.url)}" alt="${esc(art.label)}" loading="lazy" />
+          </div>
+          <div class="lin-art-foot">
+            <code class="small">${esc(art.path)}</code>
+            ${hashStr}
+          </div>
+        </div>`;
+    }
+
+    if (art.kind === "video" && art.url) {
+      return `
+        <div class="lin-art-card lin-art-visual">
+          <div class="lin-art-head">
+            <strong>${esc(art.label)}</strong>
+            <span class="muted small">${sizeStr}</span>
+          </div>
+          <div class="lin-art-imgwrap">
+            <video src="${esc(art.url)}" controls muted loop playsinline></video>
+          </div>
+          <div class="lin-art-foot">
+            <code class="small">${esc(art.path)}</code>
+            ${hashStr}
+          </div>
+        </div>`;
+    }
+
+    if (art.kind === "rvdtm") {
+      return `
+        <div class="lin-art-card lin-art-wide">
+          <div class="lin-art-head">
+            <strong>${esc(art.label)}</strong>
+            <div class="lin-art-actions">
+              <button class="btn small primary" data-open-vdtm="${esc(art.vdtm_file || "")}">Open in 3D VDTM Viewer</button>
+              ${dlLink}
+            </div>
+          </div>
+          <div class="lin-art-foot">
+            <code class="small">${esc(art.path)}</code>
+            <span>${sizeStr} · ${hashStr}</span>
+          </div>
+        </div>`;
+    }
+
+    if ((art.kind === "json" || art.kind === "report" || art.kind === "text") && art.url) {
+      const cached = st.jsonCache.get(art.url);
+      return `
+        <div class="lin-art-card lin-art-wide">
+          <div class="lin-art-head">
+            <strong>${esc(art.label)}</strong>
+            <div class="lin-art-actions">
+              <button class="btn small" data-preview-json="${esc(art.url)}">${cached != null ? "Hide" : "Inspect"}</button>
+              ${dlLink}
+            </div>
+          </div>
+          ${cached != null ? `<pre class="splat-code lin-json-pre">${esc(cached)}</pre>` : ""}
+          <div class="lin-art-foot">
+            <code class="small">${esc(art.path)}</code>
+            <span>${sizeStr} · ${hashStr}</span>
+          </div>
+        </div>`;
+    }
+
+    return `
+      <div class="lin-art-card">
+        <div class="lin-art-head">
+          <strong>${esc(art.label)}</strong>
+          ${dlLink}
+        </div>
+        <div class="lin-art-foot">
+          <code class="small">${esc(art.path)}</code>
+          <span>${sizeStr} · ${hashStr}</span>
+        </div>
+      </div>`;
+  }
+
+  function renderDetail() {
+    const main = $("lineage-main");
+    if (!main) return;
+    const d = st.detail;
+    if (!d) {
+      main.innerHTML = `<div class="muted" style="padding:28px;">Select a character on the left to inspect its prompt, stages, raw outputs, metrics, and reproducible CLI commands.</div>`;
+      return;
+    }
+
+    const order = d.stage_order || [];
+    if (!st.selectedStage || !d.stages?.[st.selectedStage]) {
+      // Pick the first stale/failed stage, or the last completed stage, or first stage.
+      const flagged = order.find((s) => d.stages[s.id]?.stale || d.stages[s.id]?.status === "failed");
+      const lastDone = [...order].reverse().find((s) => d.stages[s.id]?.status === "done");
+      st.selectedStage = (flagged || lastDone || order[0])?.id || null;
+    }
+
+    const c = d.concept || {};
+    const activeJob = d.active_job?.status === "running" ? d.active_job : null;
+    const selDef = order.find((s) => s.id === st.selectedStage);
+    const selInfo = st.selectedStage ? d.stages[st.selectedStage] : null;
+    const regSpec = st.stagesRegistry.find((r) => r.def.id === st.selectedStage);
+    const cliSnippet = selInfo?.command?.length
+      ? selInfo.command.join(" ")
+      : `puppet run workspace/${d.id} ${st.selectedStage || "<stage>"}`;
+
+    // Build clickable pipeline strip with directional arrows
+    const stripHtml = order.map((def, i) => {
+      const info = d.stages[def.id];
+      const cls = statusClass(info);
+      const selected = def.id === st.selectedStage ? " selected" : "";
+      const arrow = i > 0 ? `<div class="lin-arrow">→</div>` : "";
+      const trackBadge = def.track !== "shared" ? `<span class="lin-track-tag tr-${def.track}">${def.track}</span>` : "";
+      return `
+        ${arrow}
+        <button class="lin-stage-node ${cls}${selected}" data-stage="${esc(def.id)}">
+          <div class="lin-stage-top">
+            <span class="lin-stage-title">${esc(def.label)}</span>
+            ${trackBadge}
+          </div>
+          <div class="lin-stage-mid">
+            <span class="splat-badge ${cls}">${esc(statusText(info))}</span>
+            ${info?.gate ? `<span class="splat-badge ${info.gate === "pass" ? "st-done" : "st-stale"}">${esc(info.gate)}</span>` : ""}
+          </div>
+          <div class="lin-stage-metric mono small">${esc(stageHeadlineMetric(def.id, info))}</div>
+        </button>`;
+    }).join("");
+
+    // Concept provenance header
+    const pills = [
+      d.kind,
+      c.rig ? `rig: ${c.rig}` : null,
+      c.template ? `template: ${c.template}` : null,
+      c.style ? `style: ${c.style}` : null,
+      c.model ? `model: ${c.model}` : null,
+      c.seed != null ? `seed: ${c.seed}` : null,
+      c.cloth?.length ? `cloth: ${c.cloth.join(", ")}` : "cloth: none",
+    ].filter(Boolean).map((p) => `<span class="splat-pill">${esc(p)}</span>`).join("");
+
+    const promptHtml = c.prompt
+      ? `<div class="lin-prompt-box"><span class="lin-prompt-lbl">PROMPT</span><p>${esc(c.prompt)}</p></div>`
+      : `<div class="lin-prompt-box muted small"><span class="lin-prompt-lbl">PROMPT</span><p>No prompt recorded in generation.json or orbit/prompt.txt for this asset.</p></div>`;
+
+    // Selected stage metrics & args pills
+    const metricEntries = Object.entries(selInfo?.metrics || {});
+    const argEntries = Object.entries(selInfo?.args || {});
+    const kvHtml = (entries, emptyTxt) => entries.length
+      ? entries.map(([k, v]) => `<div class="lin-kv"><span class="muted small">${esc(k)}</span><code class="small">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</code></div>`).join("")
+      : `<span class="muted small">${emptyTxt}</span>`;
+
+    const outs = selInfo?.outputs || [];
+    const outsHtml = outs.length
+      ? `<div class="lin-art-grid">${outs.map(renderArtifactCard).join("")}</div>`
+      : `<div class="muted small" style="padding:12px 0;">No output artifacts recorded yet for this stage.</div>`;
+
+    const history = selInfo?.history || [];
+    const historyHtml = history.length
+      ? `<div class="lin-history">${[...history].reverse().map((h) => `
+          <div class="lin-hist-row">
+            <span class="splat-badge st-${esc(h.status)}">${esc(h.status)}</span>
+            <code class="small">${esc(h.run_id)}</code>
+            <span class="muted small">${fmtSecs(h.duration_s)} · ${esc(h.host || "local")}</span>
+            <code class="small muted lin-hist-cmd">${esc((h.command || []).join(" "))}</code>
+          </div>`).join("")}</div>`
+      : `<div class="muted small">No CLI runs recorded in pipeline.json yet (stage discovered via adopt).</div>`;
+
+    main.innerHTML = `
+      <div class="lin-header">
+        <div class="lin-header-row">
+          <div>
+            <h2>${esc(d.name || d.id)} <span class="muted mono small">(${esc(d.id)})</span></h2>
+            <div class="lin-pills">${pills}</div>
+          </div>
+          <div class="lin-header-actions">
+            ${activeJob ? `<span class="splat-badge st-running">running ${esc(activeJob.current_stage)}…</span>` : ""}
+            <button class="btn small" id="lin-btn-adopt" title="Rescan disk files and refresh pipeline.json">Rescan / Adopt</button>
+          </div>
+        </div>
+        ${promptHtml}
+      </div>
+
+      <div class="lin-strip-wrap">
+        <div class="lin-strip">${stripHtml}</div>
+      </div>
+
+      ${selDef && selInfo ? `
+        <section class="lin-stage-detail">
+          <div class="lin-stage-detail-head">
+            <div>
+              <h3>${esc(selDef.label)} <span class="splat-badge ${statusClass(selInfo)}">${esc(statusText(selInfo))}</span></h3>
+              <p class="muted small">${esc(regSpec?.description || selDef.summary)}</p>
+              ${selInfo.stale ? `<div class="lin-stale-banner">Stale: ${esc(selInfo.stale_why)}</div>` : ""}
+              ${selInfo.error ? `<div class="lin-err-banner">Error: ${esc(selInfo.error)}</div>` : ""}
+            </div>
+            <div class="lin-stage-actions">
+              ${regSpec?.runnable ? `
+                <button class="btn small primary" id="lin-run-stage" ${activeJob ? "disabled" : ""}>Run Stage</button>
+                <button class="btn small" id="lin-run-downstream" ${activeJob ? "disabled" : ""}>Run Downstream</button>
+              ` : ""}
+              <button class="btn small" id="lin-copy-cli">Copy CLI</button>
+              <button class="btn small" id="lin-toggle-log">${st.showLog ? "Hide Log" : "View Log"}</button>
+            </div>
+          </div>
+
+          <div class="lin-cmd-bar">
+            <span class="muted small">CLI</span>
+            <code class="small">${esc(cliSnippet)}</code>
+            <span class="muted small" style="margin-left:auto;">
+              ${selInfo.host ? `host: ${esc(selInfo.host)} · ` : ""}
+              ${selInfo.duration_s ? `${fmtSecs(selInfo.duration_s)} · ` : ""}
+              ${selInfo.input_hash ? `in#${esc(selInfo.input_hash.slice(0, 8))}` : ""}
+            </span>
+          </div>
+
+          ${st.showLog ? `<pre class="splat-code" id="lin-log-pre">${esc(st.logText || "(no log captured for this stage yet)")}</pre>` : ""}
+
+          <div class="lin-meta-cols">
+            <div class="lin-meta-card">
+              <h4>Arguments / Config</h4>
+              <div class="lin-kv-grid">${kvHtml(argEntries, "Default stage parameters")}</div>
+            </div>
+            <div class="lin-meta-card">
+              <h4>Quality &amp; Stage Metrics</h4>
+              <div class="lin-kv-grid">${kvHtml(metricEntries, "No metrics recorded yet")}</div>
+            </div>
+          </div>
+
+          <div class="lin-section">
+            <h4>Produced Artifacts (${outs.length})</h4>
+            ${outsHtml}
+          </div>
+
+          <div class="lin-section">
+            <h4>Run History</h4>
+            ${historyHtml}
+          </div>
+        </section>
+      ` : ""}
+    `;
+
+    // Wire events
+    main.querySelectorAll(".lin-stage-node").forEach((b) => {
+      b.onclick = () => {
+        st.selectedStage = b.dataset.stage;
+        st.showLog = false;
+        renderDetail();
+      };
+    });
+
+    const btnAdopt = $("lin-btn-adopt");
+    if (btnAdopt) {
+      btnAdopt.onclick = async () => {
+        try {
+          await apiJson(`api/pipeline/${encodeURIComponent(d.id)}/adopt`, { method: "POST" });
+          toast(`Rescanned & saved pipeline.json for ${d.id}`);
+          await loadAssets(false);
+          await loadDetail(d.id);
+        } catch (err) {
+          toast(String(err), true);
+        }
+      };
+    }
+
+    const btnCopy = $("lin-copy-cli");
+    if (btnCopy) {
+      btnCopy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(cliSnippet);
+          toast("Copied CLI command");
+        } catch {
+          toast(cliSnippet);
+        }
+      };
+    }
+
+    const btnLog = $("lin-toggle-log");
+    if (btnLog) {
+      btnLog.onclick = async () => {
+        st.showLog = !st.showLog;
+        if (st.showLog && st.selectedStage) {
+          try {
+            const res = await apiJson(`api/pipeline/${encodeURIComponent(d.id)}/log?stage=${encodeURIComponent(st.selectedStage)}`);
+            st.logText = res.log || "";
+          } catch (err) {
+            st.logText = String(err);
+          }
+        }
+        renderDetail();
+      };
+    }
+
+    const runFn = async (downstream) => {
+      try {
+        await apiJson(`api/pipeline/${encodeURIComponent(d.id)}/run`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ stage: st.selectedStage, downstream }),
+        });
+        toast(`Started ${st.selectedStage}${downstream ? " (+ downstream)" : ""} for ${d.id}`);
+        st.showLog = true;
+        await loadDetail(d.id);
+        startPolling();
+      } catch (err) {
+        toast(String(err), true);
+      }
+    };
+    const btnRun = $("lin-run-stage");
+    if (btnRun) btnRun.onclick = () => runFn(false);
+    const btnDown = $("lin-run-downstream");
+    if (btnDown) btnDown.onclick = () => runFn(true);
+
+    main.querySelectorAll("[data-lb-url]").forEach((el) => {
+      el.onclick = () => openLightbox(el.dataset.lbUrl, el.dataset.lbLabel);
+    });
+
+    main.querySelectorAll("[data-preview-json]").forEach((btn) => {
+      btn.onclick = async () => {
+        const u = btn.dataset.previewJson;
+        if (st.jsonCache.has(u)) {
+          st.jsonCache.delete(u);
+          renderDetail();
+          return;
+        }
+        try {
+          const res = await fetch(u);
+          const raw = await res.text();
+          let formatted = raw;
+          try { formatted = JSON.stringify(JSON.parse(raw), null, 2); } catch {}
+          st.jsonCache.set(u, formatted.slice(0, 12000));
+          renderDetail();
+        } catch (err) {
+          toast(String(err), true);
+        }
+      };
+    });
+
+    main.querySelectorAll("[data-open-vdtm]").forEach((btn) => {
+      btn.onclick = () => {
+        const f = btn.dataset.openVdtm;
+        const vdtmBtn = document.querySelector('#view-group button[data-view="vdtm"]');
+        const frame = $("vdtm-frame");
+        if (frame && f) frame.src = `vdtm.html?embed=1&file=${encodeURIComponent(f)}`;
+        if (vdtmBtn) vdtmBtn.click();
+      };
+    });
+  }
+
+  function startPolling() {
+    clearInterval(st.pollTimer);
+    st.pollTimer = setInterval(async () => {
+      if (!st.selectedId) return;
+      await loadDetail(st.selectedId);
+      if (st.showLog && st.selectedStage) {
+        try {
+          const res = await apiJson(`api/pipeline/${encodeURIComponent(st.selectedId)}/log?stage=${encodeURIComponent(st.selectedStage)}`);
+          st.logText = res.log || "";
+          const pre = $("lin-log-pre");
+          if (pre) pre.textContent = st.logText;
+        } catch {}
+      }
+      if (!st.detail?.active_job || st.detail.active_job.status !== "running") {
+        clearInterval(st.pollTimer);
+        await loadAssets(false);
+      }
+    }, 1800);
+  }
+
+  async function selectAsset(id) {
+    st.selectedId = id;
+    st.selectedStage = null;
+    st.showLog = false;
+    st.logText = "";
+    renderSidebar();
+    await loadDetail(id);
+  }
+
+  async function loadDetail(id) {
+    try {
+      st.detail = await apiJson(`api/pipeline/${encodeURIComponent(id)}`);
+      renderDetail();
+      if (st.detail?.active_job?.status === "running") startPolling();
+    } catch (err) {
+      toast(String(err), true);
+    }
+  }
+
+  async function loadAssets(selectFirst = true) {
+    try {
+      if (!st.stagesRegistry.length) {
+        const reg = await apiJson("api/pipeline/stages").catch(() => ({ stages: [] }));
+        st.stagesRegistry = reg.stages || [];
+      }
+      const data = await apiJson("api/pipeline/assets");
+      st.assets = data.assets || [];
+      const wsEl = $("ws-path");
+      if (wsEl && data.workspace) wsEl.textContent = data.workspace;
+      if (!st.selectedId || !st.assets.some((a) => a.id === st.selectedId)) {
+        st.selectedId = selectFirst ? (st.assets[0]?.id || null) : null;
+      }
+      renderSidebar();
+      if (st.selectedId) await loadDetail(st.selectedId);
+      else renderDetail();
+    } catch (err) {
+      toast(String(err), true);
+    }
+  }
+
+  document.querySelectorAll("#lineage-filter button").forEach((btn) => {
+    btn.onclick = () => {
+      st.filter = btn.dataset.filter;
+      document.querySelectorAll("#lineage-filter button").forEach((b) => b.classList.toggle("active", b === btn));
+      renderSidebar();
+    };
+  });
+
+  window.PuppetStudioLineage = { load: () => loadAssets(true) };
+})();

@@ -1,124 +1,32 @@
 [workspace]
 resolver = "3"
-# catchlight-bevy is a workspace of its own on bevy 0.19's wgpu 29: see its
-# Cargo.toml.
-exclude = ["crates/catchlight-bevy"]
 members = [
-    "crates/catchlight",
-    "crates/catchlight-core",
-    "crates/catchlight-extension-animations",
-    "crates/catchlight-extension-humanoid",
-    "crates/catchlight-extension-expressions",
-    "crates/catchlight-importer",
-    "crates/catchlight-cli",
-    "crates/catchlight-editor-core",
-    "crates/catchlight-editor-protocol",
-    "crates/catchlight-editor-server",
-    "crates/catchlight-editor-cli",
-    "crates/catchlight-editor",
-    "crates/catchlight-editor-wasm",
-    "crates/catchlight-wgpu",
-    "crates/visual-tests",
-    "crates/xtask",
-    "crates/puppet-studio-cli",
     "crates/rvdtm",
+    "crates/puppet-studio-cli",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/hyperlogue/catchlight"
-keywords = ["animation", "2d", "character", "rigging", "gamedev"]
+repository = "https://github.com/FuzzySlipper/puppet-studio"
+keywords = ["vdtm", "splat", "character", "rigging", "gamedev"]
 categories = ["graphics", "game-development"]
 
 [workspace.dependencies]
-# Internal crates. The `version` is not redundant with `path`: publishing to
-# crates.io requires it, and without it these read as `*` requirements, which
-# `cargo deny check bans` rejects. Keep it in step with `workspace.package`.
-catchlight-core = { path = "crates/catchlight-core", version = "0.4.0" }
-catchlight-extension-animations = { path = "crates/catchlight-extension-animations", version = "0.4.0" }
-catchlight-extension-humanoid = { path = "crates/catchlight-extension-humanoid", version = "0.4.0" }
-catchlight-extension-expressions = { path = "crates/catchlight-extension-expressions", version = "0.4.0" }
-catchlight-importer = { path = "crates/catchlight-importer", version = "0.4.0" }
-catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.4.0" }
-catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", version = "0.4.0" }
-catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.4.0" }
-catchlight-editor-cli = { path = "crates/catchlight-editor-cli", version = "0.4.0" }
-catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.4.0" }
-rvdtm = { path = "crates/rvdtm", version = "0.4.0" }
-
-# Data structures
-smallvec = { version = "1.15", features = ["union"] }
+rvdtm = { path = "crates/rvdtm", version = "0.5.0" }
+anyhow = "1.0"
 bytemuck = "1.25.2"
-
-# Math.
+clap = { version = "4", features = ["derive"] }
 glam = { version = "0.33", features = ["serde", "bytemuck"] }
-
-# Without wgpu's default backends: a host that brings its own device (the
-# Engine) chooses them. catchlight-wgpu's default `backends` feature turns
-# them on for this workspace's own windows and headless contexts.
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
-
-# Image processing
-image = { version = "0.25", default-features = false, features = [
-    "png",
-    "jpeg",
-    "tga",
-] }
-
-# Serialization
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
+pollster = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_bytes = "0.11.19"
-ciborium = "0.2.2"
-schemars = "1"
-base64 = "0.22"
-sha2 = "0.11"
-getrandom = "0.3"
-
-# Command lines
-clap = { version = "4", features = ["derive"] }
-ctrlc = "3"
-# Tells the launcher which signal stopped it, which `ctrlc` does not.
-signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
-tempfile = "3"
-rustix = "1"
-
-# TypeScript declarations generated from the Rust wire types. Off by default
-# and behind the `ts` feature on the two crates that carry those types: it is a
-# build-time tool for `cargo xtask generate`, never something a consumer links.
-ts-rs = { version = "12.0", default-features = false, features = [
-    "serde-compat",
-    "no-serde-warnings",
-] }
-
-# The browser boundary. Pinned exactly: the generated glue only loads under the
-# `wasm-bindgen` CLI of the same version, and the CLI comes from the dev shell's
-# nixpkgs pin. Bump both together or the build fails naming both versions.
-wasm-bindgen = "=0.2.121"
-# The browser APIs the viewport needs: a canvas to draw on, and the frame clock
-# to draw against. Only `catchlight-editor-wasm` uses them, and only on wasm32.
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = "0.3"
-
-# Error handling
 thiserror = "2.0"
-anyhow = "1.0"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 
-# Logging
-tracing = "0.1"
-wgpu-profiler = "0.28"
-
-# Windowing
-winit = "0.30"
-pollster = "0.3"
-
-# There is no unsafe anywhere, and the discipline that keeps it that way is
-# derived `bytemuck::Pod` for every GPU-uploaded struct and no hand-written
-# `Send`/`Sync`. Code that wants unsafe needs a different design, not an allow.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_qualifications = "warn"
@@ -134,8 +42,6 @@ panic = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
-# Every allowance says why it is there, and `#[expect]` is preferred so a
-# stale one is reported.
 allow_attributes_without_reason = "warn"
 use_self = "warn"
 redundant_clone = "warn"
@@ -160,14 +66,4 @@ if_not_else = "warn"
 enum_glob_use = "warn"
 must_use_candidate = "warn"
 missing_const_for_fn = "warn"
-# A private module already bounds what it holds, so `pub` says enough
-# there. Not paired with rustc's `unreachable_pub`, which asks the opposite.
 redundant_pub_crate = "warn"
-
-# Size-optimized profile for a future wasm bundle. Kept separate so the
-# default `release` profile stays untouched.
-[profile.wasm-release]
-inherits = "release"
-opt-level = "z"
-lto = "thin"
-codegen-units = 1
