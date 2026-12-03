@@ -34,6 +34,9 @@ type Server struct {
 
 	presetsMu    sync.Mutex
 	presetsCache map[string]any
+
+	splatMu   sync.Mutex
+	splatJobs map[string]*splatJob // character id -> its latest web-started splat run
 }
 
 // New creates a configured Puppet Studio HTTP server.
@@ -429,11 +432,11 @@ func (s *Server) handleGetRigBones(w http.ResponseWriter, r *http.Request, charI
 			blobLen := int(binary.LittleEndian.Uint32(raw[12:16]))
 			if 16+headerLen <= len(raw) {
 				var hdr struct {
-					VertexCount    int             `json:"vertex_count"`
-					BoneNames      []string        `json:"bone_names"`
-					BoneParents    []int           `json:"bone_parents"`
-					BoneRestPivots [][]float64     `json:"bone_rest_pivots"`
-					Sockets        []any           `json:"sockets"`
+					VertexCount    int         `json:"vertex_count"`
+					BoneNames      []string    `json:"bone_names"`
+					BoneParents    []int       `json:"bone_parents"`
+					BoneRestPivots [][]float64 `json:"bone_rest_pivots"`
+					Sockets        []any       `json:"sockets"`
 					VerticesChunk  struct {
 						Offset int `json:"offset"`
 						Length int `json:"length"`
@@ -799,92 +802,6 @@ func (s *Server) handleVdtmFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveFileWithHeaders(w, r, abs)
-}
-
-func (s *Server) handleSplatCatalog(w http.ResponseWriter, r *http.Request) {
-	kind := splat.ToolKind(r.URL.Query().Get("kind"))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tools": splat.FilterByKind(kind),
-	})
-}
-
-func (s *Server) handleSplatCharacters(w http.ResponseWriter, _ *http.Request) {
-	assets, _ := pipeline.DiscoverWorkspace(s.WorkspaceDir)
-	var chars []map[string]any
-	for _, a := range assets {
-		if a.Kind != "splat-character" && a.Kind != "hybrid-character" {
-			continue
-		}
-		charDir, ok := s.resolveCharDir(a.ID)
-		if !ok {
-			continue
-		}
-		if raw, err := os.ReadFile(filepath.Join(charDir, "splat_pipeline.json")); err == nil {
-			var doc map[string]any
-			if json.Unmarshal(raw, &doc) == nil {
-				chars = append(chars, doc)
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"characters": chars})
-}
-
-func (s *Server) handleSplatChar(w http.ResponseWriter, r *http.Request) {
-	tail := strings.TrimPrefix(r.URL.Path, "/api/splat/")
-	parts := strings.Split(strings.Trim(tail, "/"), "/")
-	if len(parts) < 2 {
-		writeErr(w, http.StatusNotFound, "invalid splat route")
-		return
-	}
-	charID, _ := url.PathUnescape(parts[0])
-	charDir, ok := s.resolveCharDir(charID)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "splat character not found")
-		return
-	}
-	sub := parts[1]
-	switch {
-	case sub == "pipeline" && r.Method == http.MethodGet:
-		raw, err := os.ReadFile(filepath.Join(charDir, "splat_pipeline.json"))
-		if err != nil {
-			writeErr(w, http.StatusNotFound, "no splat_pipeline.json")
-			return
-		}
-		var doc map[string]any
-		_ = json.Unmarshal(raw, &doc)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"pipeline":   doc,
-			"tickets":    []any{},
-			"active_job": s.Runner.ActiveJob(charID),
-		})
-	case sub == "run" && r.Method == http.MethodPost:
-		var body struct {
-			Stage string `json:"stage"`
-			Mode  string `json:"mode"`
-			GPU   string `json:"gpu"`
-		}
-		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
-		mapped := map[string]string{"rig": "rig", "prep": "splat-prep", "bake": "splat-bake", "export": "splat-export"}[body.Stage]
-		if mapped == "" {
-			writeErr(w, http.StatusBadRequest, "unknown splat stage: "+body.Stage)
-			return
-		}
-		var args []string
-		if body.Mode != "" {
-			args = append(args, "--mode", body.Mode)
-		}
-		if body.GPU != "" && mapped == "splat-bake" {
-			args = append(args, "--gpu", body.GPU)
-		}
-		job, err := s.Runner.StartAsync(charDir, charID, mapped, false, args)
-		if err != nil {
-			writeErr(w, http.StatusConflict, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusAccepted, job)
-	default:
-		writeJSON(w, http.StatusOK, map[string]any{"tickets": []any{}, "log": ""})
-	}
 }
 
 func (s *Server) handleVendor(w http.ResponseWriter, r *http.Request) {

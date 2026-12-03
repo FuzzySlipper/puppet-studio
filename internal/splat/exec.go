@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/FuzzySlipper/puppet-studio/internal/pipeline"
@@ -21,6 +22,16 @@ type Plan struct {
 	Command              []string          `json:"command"`
 	Env                  map[string]string `json:"env,omitempty"`
 	UsingStudioMannequin bool              `json:"using_studio_mannequin,omitempty"`
+	// LogRel, when set, is the run log's path under CharDir (the web Splats page names it before the run starts, to tail it).
+	LogRel string `json:"log_rel,omitempty"`
+	// OwnGroup runs the command in its own process group, so cancelling the context stops its children too (the web page's
+	// Stop). The CLI leaves it off: there Ctrl-C reaches the whole foreground group.
+	OwnGroup bool `json:"-"`
+}
+
+// NewLogRel names a fresh run log for a tool: runs/splat-TOOL-UTC.log under the character.
+func NewLogRel(toolID string) string {
+	return filepath.ToSlash(filepath.Join("runs", fmt.Sprintf("splat-%s-%s.log", toolID, time.Now().UTC().Format("20060102-150405"))))
 }
 
 // RunOptions configures how `puppet splat run|fix|check` builds or runs a command.
@@ -259,8 +270,10 @@ func planScript(spec ToolSpec, charID, absChar string, repos RepoPaths, py strin
 func Execute(ctx context.Context, p *Plan) (string, float64, error) {
 	runsDir := filepath.Join(p.CharDir, "runs")
 	_ = os.MkdirAll(runsDir, 0o755)
-	runID := fmt.Sprintf("splat-%s-%s", p.Tool.ID, time.Now().UTC().Format("20060102-150405"))
-	logRel := filepath.ToSlash(filepath.Join("runs", runID+".log"))
+	logRel := p.LogRel
+	if logRel == "" {
+		logRel = NewLogRel(p.Tool.ID)
+	}
 	logAbs := filepath.Join(p.CharDir, logRel)
 
 	logFile, err := os.Create(logAbs)
@@ -295,6 +308,11 @@ func Execute(ctx context.Context, p *Plan) (string, float64, error) {
 	// Tee output to both terminal and run log file
 	cmd.Stdout = multiWriter{os.Stdout, logFile}
 	cmd.Stderr = multiWriter{os.Stderr, logFile}
+	if p.OwnGroup {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+		cmd.WaitDelay = 10 * time.Second
+	}
 	runErr := cmd.Run()
 	dur := time.Since(t0).Seconds()
 

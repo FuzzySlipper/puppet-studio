@@ -25,7 +25,7 @@ DEFAULT_RECIPE: dict[str, Any] = {
     "bake_steps_r1": 15000,
     "bake_cap": 400000,
     "normal_init": True,
-    "gpu_host": "gpu-lab",
+    "gpu_host": "den-m5",
     "clips_dir": None,
     "export_target": None,
 }
@@ -128,7 +128,7 @@ def adopt_dagger_character(
     template_joints: Path | None = None,
     clips_dir: Path | None = None,
     bake_mode: str = "fast",
-    gpu_host: str = "gpu-lab",
+    gpu_host: str = "den-m5",
 ) -> dict[str, Any]:
     """Adopt an existing `dagger-characters/<id>` folder without duplicating gigabytes of frames."""
     dagger_dir = Path(dagger_dir).resolve()

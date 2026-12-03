@@ -17,6 +17,12 @@ Puppet Studio keeps a strict 3-layer split so orchestration never sprawls:
      explicit CLI argument passing, run logging (`runs/*.log`), and the
      Studio HTTP/JSON API serving `studio/web/` (Pipeline Lineage, VDTM 3D
      Orbit, Splats Pipeline).
+   - The Splats page (`studio/web/splats.js`, `internal/server/splat_routes.go`)
+     runs the bound splat route exactly as `puppet splat` does, through
+     `internal/splat` (catalog, `InspectStatus`, `PlanRun`/`PlanTool`), on the
+     dagger-characters folders the rusty-dagger CMS opens it on. The Python
+     `puppet_studio splat` fast route (adopt/prep/bake/export) is legacy: shown
+     read-only, its bake never on the GPU lab.
    - Build with `go build -o bin/puppet ./cmd/puppet`. `bin/puppet-studio`
      dispatches structured commands (`serve`, `adopt`, `list`, `status`,
      `stages`, `run`) directly to `bin/puppet`.

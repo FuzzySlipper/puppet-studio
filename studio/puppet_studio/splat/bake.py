@@ -1,7 +1,11 @@
 """Bake stage: clean distributed GPU runner for bound 3DGS (`bake.py`).
 
-Dispatches `trainer_gsplat.py` to `gpu-lab` (RTX 5090), `den-m5` / `den-nimo` (Strix Halo),
-or `local`, wrapped in `asset-resources run` + `flock` so shared GPU hosts stay coordinated.
+Dispatches `trainer_gsplat.py` to `den-m5` / `den-nimo` (Strix Halo) or `local`, wrapped in `asset-resources run` +
+`flock` so shared GPU hosts stay coordinated.
+
+This is the old fast route (`puppet-studio splat adopt/prep/bake/export`: r0 bake and distil), kept for the folders it made;
+characters are made on the bound route now (`puppet splat`, rusty-dagger static-npc). Since 2026-11-28 the GPU lab is
+ComfyUI-only for splat work, so a bake refuses gpu-lab (a recipe that still names it falls back to den-m5).
 """
 from __future__ import annotations
 
@@ -31,7 +35,11 @@ def run_bake_stage(
     doc = load_pipeline(char_dir)
     recipe = doc["recipe"]
     use_mode = mode or recipe.get("bake_mode", "fast")
-    host = gpu_host or recipe.get("gpu_host", "gpu-lab")
+    if gpu_host == "gpu-lab":
+        raise SystemExit("gpu-lab is ComfyUI-only for splat work since 2026-11-28: bake on den-m5, den-nimo or local")
+    host = gpu_host or recipe.get("gpu_host") or "den-m5"
+    if host == "gpu-lab":   # a recipe written before 2026-11-28
+        host = "den-m5"
     n_steps = int(steps or (recipe.get("bake_steps_fast", 10000) if use_mode == "fast" else recipe.get("bake_steps_r1", 15000)))
     cap = int(recipe.get("bake_cap", 400000))
     normal_init = bool(recipe.get("normal_init", True))

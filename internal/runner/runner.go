@@ -184,7 +184,7 @@ func Registry() []StageSpec {
 			desc:     "Dispatch bound 3DGS GPU training to local or remote GPU host and fetch splat.npz + score.json.",
 			args: []ArgDoc{
 				{Flag: "--mode", Type: "string", Default: "fast", Description: "Bake mode (fast | r1)"},
-				{Flag: "--gpu", Type: "string", Default: "gpu-lab", Description: "GPU host (gpu-lab | den-m5 | local)"},
+				{Flag: "--gpu", Type: "string", Default: "den-m5", Description: "GPU host (den-m5 | den-nimo | local; never gpu-lab, ComfyUI-only since 2026-11-28)"},
 			},
 		},
 		"splat-export": {
@@ -286,7 +286,7 @@ func (r *Runner) BuildCommand(charDir, stageID string, m *pipeline.Manifest, ext
 	case "splat-bake":
 		cmd := append(cliMod, "splat", "bake", absChar)
 		cmd = append(cmd, extraArgs...)
-		host := "gpu-lab"
+		host := "den-m5"
 		for i := 0; i+1 < len(extraArgs); i++ {
 			if extraArgs[i] == "--gpu" {
 				host = extraArgs[i+1]

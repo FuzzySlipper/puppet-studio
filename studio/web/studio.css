@@ -1041,3 +1041,35 @@ details.settled[open] > summary { margin-bottom: 10px; }
   font-weight: 600;
 }
 .xs { font-size: 11px; }
+
+/* Splats: the bound route (splats.js, 2026-12-02) */
+.sp-filter { width: 100%; box-sizing: border-box; margin: 0 0 8px; padding: 6px 8px; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+.sp-item { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.sp-item-text { flex: 1; min-width: 0; }
+.sp-thumb { width: 40px; height: 40px; flex: none; object-fit: cover; border-radius: 4px; background: var(--panel2); display: inline-block; }
+.sp-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.sp-row.sp-left { justify-content: flex-start; }
+.sp-row h3 { margin: 0; }
+.sp-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }
+.sp-field input { padding: 6px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.sp-composer { border-left: 3px solid var(--accent); margin-bottom: 14px; }
+.sp-warn { color: var(--warn); }
+.sp-err { color: var(--err); white-space: pre-wrap; }
+.sp-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.sp-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 10px 6px 4px; border-bottom: 1px solid var(--border); }
+.sp-table td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.sp-table tr.sp-next td { background: rgba(78, 205, 196, 0.07); }
+.sp-path { max-width: 260px; word-break: break-all; }
+.sp-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.sp-tool p { margin: 4px 0; }
+.sp-runs { display: grid; grid-template-columns: 260px 1fr; gap: 12px; min-height: 420px; }
+.sp-run-list { display: flex; flex-direction: column; gap: 4px; overflow: auto; max-height: 70vh; }
+.sp-run { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 8px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; text-align: left; }
+.sp-run.active { border-color: var(--accent); }
+.sp-runs .splat-log { max-height: 70vh; overflow: auto; margin: 0; }
+@media (max-width: 900px) { .sp-runs { grid-template-columns: 1fr; } }
+.splat-char-item .splat-char-sub { flex-wrap: wrap; gap: 4px 6px; }
+.splat-char-item .splat-dots { gap: 2px; flex-wrap: wrap; }
+.splat-char-item .splat-dot { width: 6px; height: 6px; }
+.sp-row h3 .mono { margin-left: 8px; font-weight: 400; }

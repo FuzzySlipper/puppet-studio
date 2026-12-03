@@ -218,7 +218,7 @@ func Catalog() []ToolSpec {
 		},
 		{
 			ID: "mannequin-gate", Order: 202, Kind: KindCheck, Label: "Mannequin Framing Gate",
-			AppliesTo: "all", Host: "local", StageMap: "mannequin",
+			AppliesTo: "humanoid", Host: "local", StageMap: "mannequin",
 			Script:  "puppet-studio:puppet_studio.mannequin gate",
 			Summary: "Re-render 4-panel mannequin_check.png and verify 0 clipped pixels, arm clearance, and symmetry.",
 		},

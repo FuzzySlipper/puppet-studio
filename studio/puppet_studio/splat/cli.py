@@ -37,14 +37,14 @@ def register_splat_subparser(subparsers: argparse._SubParsersAction) -> None:
     p_init.add_argument("--template-joints", type=Path, default=None)
     p_init.add_argument("--clips-dir", type=Path, default=None)
     p_init.add_argument("--mode", choices=("fast", "r1"), default="fast")
-    p_init.add_argument("--gpu", default="gpu-lab")
+    p_init.add_argument("--gpu", default="den-m5")
     p_init.add_argument("--profile", default=None, help="Project profile name (e.g. rusty-dagger)")
 
     p_adopt = ss.add_parser("adopt", help="Adopt an existing dagger-characters/<id> directory without duplicating frames")
     p_adopt.add_argument("character", type=Path)
     p_adopt.add_argument("--from-dagger", type=Path, required=True)
     p_adopt.add_argument("--mode", choices=("fast", "r1"), default="fast")
-    p_adopt.add_argument("--gpu", default="gpu-lab")
+    p_adopt.add_argument("--gpu", default="den-m5")
     p_adopt.add_argument("--clips-dir", type=Path, default=None)
     p_adopt.add_argument("--template-joints", type=Path, default=None)
 
@@ -61,7 +61,7 @@ def register_splat_subparser(subparsers: argparse._SubParsersAction) -> None:
     p_prep.add_argument("--mode", choices=("fast", "r1"), default=None)
     p_prep.add_argument("--workers", type=int, default=8)
 
-    p_bake = ss.add_parser("bake", help="Run distributed bound 3DGS bake on gpu-lab / den-m5 / local")
+    p_bake = ss.add_parser("bake", help="Run the old fast-route bound 3DGS bake on den-m5 / den-nimo / local (never gpu-lab: ComfyUI-only)")
     p_bake.add_argument("character", type=Path)
     p_bake.add_argument("--mode", choices=("fast", "r1"), default=None)
     p_bake.add_argument("--gpu", default=None)

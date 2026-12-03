@@ -170,7 +170,7 @@ def test_cli_init_status_and_dry_run_bake(tmp_path: Path, capsys):
     dry = json.loads(capsys.readouterr().out)
     assert dry["dry_run"] is True
     assert dry["steps"] == 10000
-    assert dry["host"] == "gpu-lab"
+    assert dry["host"] == "den-m5"   # never the GPU lab: ComfyUI-only for splat work since 2026-11-28
 
 
 def test_server_splat_endpoints_and_shared_viewer(tmp_path: Path):
