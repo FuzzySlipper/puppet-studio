@@ -579,7 +579,21 @@ void main() {
     let handParts = null;
     if (header.hand_slots && header.hand_slots.parts_chunk) {
       const rawParts = slice(header.hand_slots.parts_chunk);
-      handParts = JSON.parse(new TextDecoder().decode(rawParts));
+      if (header.hand_slots.parts_format === 'bin28-v1' && header.hand_slots.parts_meta) {
+        const pm = header.hand_slots.parts_meta;
+        handParts = { format: 'bin28-v1', rgbScale: pm.rgb_scale || 1.5, parts: {} };
+        for (const [k, info] of Object.entries(pm.parts || {})) {
+          const vSlice = rawParts.subarray(info.vtx.offset, info.vtx.offset + info.vtx.length);
+          const iSlice = rawParts.subarray(info.idx.offset, info.idx.offset + info.idx.length);
+          handParts.parts[k] = {
+            bone: info.bone,
+            vtxBytes: new Uint8Array(vSlice),
+            indices: new Uint16Array(iSlice.buffer.slice(iSlice.byteOffset, iSlice.byteOffset + iSlice.byteLength)),
+          };
+        }
+      } else {
+        handParts = { format: 'json', parts: JSON.parse(new TextDecoder().decode(rawParts)) };
+      }
     }
 
     const vramBytes =
@@ -811,14 +825,16 @@ void main() {
   precision highp float;
   layout(location = 0) in vec3 a_pos;
   layout(location = 1) in vec3 a_norm;
-  layout(location = 2) in float a_shade;
+  layout(location = 2) in vec4 a_rgba;
 
   uniform mat4 u_view_proj;
   uniform vec4 u_qr;
   uniform vec4 u_qd;
+  uniform float u_rgb_scale;
 
   out vec3 v_norm;
-  out float v_shade;
+  out vec3 v_rgb;
+  out float v_mat;
 
   vec3 qrot(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.yzw, v);
@@ -832,17 +848,20 @@ void main() {
     vec3 wp = qrot(u_qr, a_pos) + dq_trans(u_qr, u_qd);
     vec3 wn = normalize(qrot(u_qr, a_norm));
     v_norm = wn;
-    v_shade = a_shade;
+    v_rgb = a_rgba.rgb * u_rgb_scale;
+    v_mat = a_rgba.a * 255.0;
     gl_Position = u_view_proj * vec4(wp, 1.0);
   }`;
 
   const HAND_PART_FS_SRC = `#version 300 es
   precision highp float;
   in vec3 v_norm;
-  in float v_shade;
+  in vec3 v_rgb;
+  in float v_mat;
   uniform vec3 u_cam_dir;
   uniform vec3 u_tint;
   uniform float u_metallic;
+  uniform float u_is_glove;
   out vec4 out_color;
 
   void main() {
@@ -854,20 +873,27 @@ void main() {
     float ndl = dot(n, keyDir) * 0.5 + 0.5;
     float fill = dot(n, fillDir) * 0.5 + 0.5;
     float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
-    // Painterly tonal ramp: warm sunlit highlights, rich umber shadows, soft dark edge contour
-    vec3 shadowCol = u_tint * vec3(0.56, 0.48, 0.46);
-    vec3 litCol = u_tint * vec3(1.12, 1.06, 1.01);
-    vec3 col = mix(shadowCol, litCol, smoothstep(0.18, 0.88, ndl));
-    col += u_tint * (0.12 * fill);
+    // Neutralize rosy nail-bed color when rendering leather gloves or steel gauntlets
+    float isNail = step(0.5, v_mat) * step(v_mat, 2.5);
+    float luma = dot(v_rgb, vec3(0.299, 0.587, 0.114));
+    vec3 detailMul = mix(v_rgb, vec3(mix(luma, 0.96, isNail)), u_is_glove);
+    vec3 base = u_tint * detailMul;
+    vec3 shadowCol = base * vec3(0.56, 0.48, 0.46);
+    vec3 litCol = base * vec3(1.12, 1.06, 1.01);
+    vec3 col = mix(shadowCol, litCol, smoothstep(0.16, 0.88, ndl));
+    col += base * (0.14 * fill);
     if (u_metallic > 0.5) {
       vec3 h = normalize(keyDir + v);
-      float spec = pow(max(dot(n, h), 0.0), 18.0);
-      col = mix(col, vec3(0.92, 0.95, 1.0), 0.45 * spec);
+      float spec = pow(max(dot(n, h), 0.0), 22.0);
+      col = mix(col, vec3(0.92, 0.95, 1.0), 0.52 * spec);
+    } else if (isNail > 0.5 && u_is_glove < 0.5) {
+      vec3 h = normalize(keyDir + v);
+      float nspec = pow(max(dot(n, h), 0.0), 28.0);
+      col += vec3(0.14, 0.12, 0.11) * nspec;
     }
-    col *= v_shade;
     // Subtle soft painted dark-umber edge contour matching the VDTM gouache look
-    float edge = smoothstep(0.06, 0.34, ndv);
-    col *= mix(0.62, 1.0, edge);
+    float edge = smoothstep(0.05, 0.30, ndv);
+    col *= mix(0.66, 1.0, edge);
     out_color = vec4(clamp(col, 0.0, 1.0), 1.0);
   }`;
 
@@ -936,9 +962,11 @@ void main() {
         viewProj: gl.getUniformLocation(hprog, 'u_view_proj'),
         qr: gl.getUniformLocation(hprog, 'u_qr'),
         qd: gl.getUniformLocation(hprog, 'u_qd'),
+        rgbScale: gl.getUniformLocation(hprog, 'u_rgb_scale'),
         camDir: gl.getUniformLocation(hprog, 'u_cam_dir'),
         tint: gl.getUniformLocation(hprog, 'u_tint'),
         metallic: gl.getUniformLocation(hprog, 'u_metallic'),
+        isGlove: gl.getUniformLocation(hprog, 'u_is_glove'),
       };
 
       // State
@@ -1091,9 +1119,10 @@ void main() {
       if (gpu.handPartsGpu) {
         for (const p of Object.values(gpu.handPartsGpu)) {
           gl.deleteVertexArray(p.vao);
-          gl.deleteBuffer(p.vboPos);
-          gl.deleteBuffer(p.vboNorm);
-          gl.deleteBuffer(p.vboShade);
+          if (p.vbo) gl.deleteBuffer(p.vbo);
+          if (p.vboPos) gl.deleteBuffer(p.vboPos);
+          if (p.vboNorm) gl.deleteBuffer(p.vboNorm);
+          if (p.vboShade) gl.deleteBuffer(p.vboShade);
           gl.deleteBuffer(p.ibo);
         }
       }
@@ -1196,41 +1225,32 @@ void main() {
       }
 
       const handPartsGpu = {};
-      if (parsed.handParts) {
-        for (const [k, part] of Object.entries(parsed.handParts)) {
+      if (parsed.handParts && parsed.handParts.format === 'bin28-v1') {
+        const rgbScale = parsed.handParts.rgbScale || 1.5;
+        for (const [k, part] of Object.entries(parsed.handParts.parts || {})) {
           const pVao = gl.createVertexArray();
           gl.bindVertexArray(pVao);
-          const vboPos = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(part.positions), gl.STATIC_DRAW);
+          const pVbo = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, pVbo);
+          gl.bufferData(gl.ARRAY_BUFFER, part.vtxBytes, gl.STATIC_DRAW);
           gl.enableVertexAttribArray(0);
-          gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-
-          const vboNorm = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(part.normals), gl.STATIC_DRAW);
+          gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
           gl.enableVertexAttribArray(1);
-          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-
-          const vboShade = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, vboShade);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(part.shade), gl.STATIC_DRAW);
+          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
           gl.enableVertexAttribArray(2);
-          gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0);
+          gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 28, 24);
 
           const pIbo = gl.createBuffer();
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pIbo);
-          const idxArr = new Uint16Array(part.indices);
-          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxArr, gl.STATIC_DRAW);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, part.indices, gl.STATIC_DRAW);
           gl.bindVertexArray(null);
           handPartsGpu[k] = {
             vao: pVao,
-            vboPos,
-            vboNorm,
-            vboShade,
+            vbo: pVbo,
             ibo: pIbo,
-            count: idxArr.length,
+            count: part.indices.length,
             bone: part.bone,
+            rgbScale,
           };
         }
       }
@@ -1449,9 +1469,11 @@ void main() {
       gl.uniformMatrix4fv(this.hu.viewProj, false, cam.mat);
       gl.uniform4f(this.hu.qr, bones.qr[o], bones.qr[o + 1], bones.qr[o + 2], bones.qr[o + 3]);
       gl.uniform4f(this.hu.qd, bones.qd[o], bones.qd[o + 1], bones.qd[o + 2], bones.qd[o + 3]);
+      gl.uniform1f(this.hu.rgbScale, p.rgbScale || 1.5);
       gl.uniform3f(this.hu.camDir, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2]);
       gl.uniform3f(this.hu.tint, tint[0], tint[1], tint[2]);
       gl.uniform1f(this.hu.metallic, this.hands.tintPreset === 'steel' ? 1.0 : 0.0);
+      gl.uniform1f(this.hu.isGlove, (this.hands.tintPreset === 'leather' || this.hands.tintPreset === 'steel') ? 1.0 : 0.0);
 
       gl.bindVertexArray(p.vao);
       gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_SHORT, 0);

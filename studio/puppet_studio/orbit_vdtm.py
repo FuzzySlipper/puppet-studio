@@ -2252,7 +2252,7 @@ def export_rvdtm(
     #   [body_only_indices..collar_end)  collar overlap
     #   [collar_end..index_count)        head
     # `0..body_only_indices` remains identical for legacy Full/BodyOnly/HeadOnly callers.
-    from .hand_parts import pack_hand_part_dict, sample_skin_tint, split_hand_triangles
+    from .hand_parts import pack_hand_parts_binary, sample_skin_tint, split_hand_triangles
 
     body_only_m = proxy.body_tri_mask & (~proxy.head_tri_mask)
     collar_m = proxy.body_tri_mask & proxy.head_tri_mask
@@ -2508,25 +2508,18 @@ def export_rvdtm(
         m_doc = json.loads(m_path.read_text()) if m_path.is_file() else {}
         h_turn = float(m_doc.get("hand_turn_deg", 0.0))
         h_m = float(proxy.V_rest[:, 1].max() - proxy.V_rest[:, 1].min()) if len(proxy.V_rest) else 1.72
-        parts_payload = {
-            "fist_r": pack_hand_part_dict(
-                "fist", elbow=rj["r_elbow"], wrist=rj["r_wrist"], side="r",
-                bone_index=hand_bones["bone_r"], height_m=h_m, hand_turn_deg=h_turn,
-            ),
-            "fist_l": pack_hand_part_dict(
-                "fist", elbow=rj["l_elbow"], wrist=rj["l_wrist"], side="l",
-                bone_index=hand_bones["bone_l"], height_m=h_m, hand_turn_deg=h_turn,
-            ),
-            "open_r": pack_hand_part_dict(
-                "open", elbow=rj["r_elbow"], wrist=rj["r_wrist"], side="r",
-                bone_index=hand_bones["bone_r"], height_m=h_m, hand_turn_deg=h_turn,
-            ),
-            "open_l": pack_hand_part_dict(
-                "open", elbow=rj["l_elbow"], wrist=rj["l_wrist"], side="l",
-                bone_index=hand_bones["bone_l"], height_m=h_m, hand_turn_deg=h_turn,
-            ),
-        }
-        hand_parts_chunk = _append_chunk(json.dumps(parts_payload, separators=(",", ":")).encode("utf-8"))
+        parts_bin, parts_meta = pack_hand_parts_binary(
+            [
+                ("fist", "r", hand_bones["bone_r"]),
+                ("fist", "l", hand_bones["bone_l"]),
+                ("open", "r", hand_bones["bone_r"]),
+                ("open", "l", hand_bones["bone_l"]),
+            ],
+            rest_joints=rj,
+            height_m=h_m,
+            hand_turn_deg=h_turn,
+        )
+        hand_parts_chunk = _append_chunk(parts_bin)
         hand_slots_meta = {
             "body_core_end": body_core_end,
             "hand_r_start": body_core_end,
@@ -2537,6 +2530,8 @@ def export_rvdtm(
             "bone_l": int(hand_bones["bone_l"]),
             "skin_tint": skin_tint,
             "hand_turn_deg": round(h_turn, 2),
+            "parts_format": "bin28-v1",
+            "parts_meta": parts_meta,
             "parts_chunk": hand_parts_chunk,
         }
 
@@ -2780,7 +2775,7 @@ def _build_vdtm_glb(
         pv = np.asarray(part["V"], dtype="<f4")
         pn = np.asarray(part["N"], dtype="<f4")
         pf = np.asarray(part["F"], dtype=np.int32).reshape(-1)
-        ps = np.asarray(part["shade"], dtype="<f4").reshape(-1)
+        ps = np.asarray(part["shade"], dtype="<f4")
         if len(pv) == 0 or len(pf) == 0:
             continue
         pn_len = np.maximum(np.linalg.norm(pn, axis=1, keepdims=True), 1e-8)
@@ -2789,7 +2784,10 @@ def _build_vdtm_glb(
         norm_list.append(pn_u)
         uv_list.append(_oct_encode_normals(pn_u).astype("<f4"))
         pcol = np.ones((len(pv), 4), dtype="<f4")
-        pcol[:, :3] = np.clip(ps[:, None], 0.45, 1.15).astype("<f4")
+        if ps.ndim == 2 and ps.shape[1] >= 3:
+            pcol[:, :3] = np.clip(ps[:, :3], 0.25, 1.35).astype("<f4")
+        else:
+            pcol[:, :3] = np.clip(ps.reshape(-1)[:, None], 0.45, 1.15).astype("<f4")
         col_list.append(pcol)
         pj = np.zeros((len(pv), 4), dtype=np.uint8)
         pj[:, 0] = int(np.clip(int(part["bone"]), 0, n_b - 1))
@@ -3161,7 +3159,7 @@ def export_rvdtm_engine(
         skin_rgba = [*(skin_tint or [0.76, 0.55, 0.43]), 1.0]
         for kind in ("fist", "open"):
             for side, bi in (("r", bone_r), ("l", bone_l)):
-                pv, pn, pf, ps = build_hand_mesh(
+                pv, pn, pf, prgb, _ = build_hand_mesh(
                     kind,
                     elbow=np.asarray(rj_hdr[f"{side}_elbow"], dtype=np.float64),
                     wrist=np.asarray(rj_hdr[f"{side}_wrist"], dtype=np.float64),
@@ -3175,7 +3173,7 @@ def export_rvdtm_engine(
                     "V": pv,
                     "N": pn,
                     "F": pf,
-                    "shade": ps,
+                    "shade": prgb,
                     "base_color": skin_rgba,
                 })
 

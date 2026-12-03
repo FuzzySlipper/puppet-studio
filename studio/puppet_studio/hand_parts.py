@@ -1,22 +1,27 @@
-"""Modular hand-slot partitioning, skin-tone sampling, and reusable sculpted hand parts.
+"""Modular hand-slot partitioning, skin-tone sampling, and parametric anatomically-sculpted hand parts.
 
 Splits a humanoid VDTM proxy mesh cleanly at each wrist plane into `hand_r` and `hand_l`
 submesh ranges (mirroring the `body`/`head` collar split), samples the character's own
-painted skin tone from the fallback vertex colors, and constructs lightweight, watertight
-sculpted hand meshes (`fist` and `open`) in the exact wrist frame of `forearm_r`/`forearm_l`.
+painted skin tone from the calibrated front cutout, and mounts anatomically sculpted
+Catmull-Clark parametric hands (`fist` and `open`, baked from `asset-pipeline/tools/parametric-hands`
+with palm creases, knuckle folds, and fingernails) in the exact wrist frame of `forearm_r`/`forearm_l`.
 
-Because `hand_r`, `hand_l`, `fist_r`, and `fist_l` live as material slots on the single
-skinned `.vdtm.glb`, switching either hand between open and closed fist is a 0-ms
+Because `hand_r`, `hand_l`, `fist_r`, `fist_l`, `open_r`, and `open_l` live as material slots
+on the single skinned `.vdtm.glb`, switching either hand between open and closed fist is a 0-ms
 `UpdateAnimatedMeshMaterials` swap with zero extra bones, zero extra draw instances, and
 automatic skin/glove tinting.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+PARAMETRIC_HANDS_NPZ = Path(__file__).resolve().parent / "assets" / "parametric_hands.npz"
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -62,13 +67,15 @@ def split_hand_triangles(
     rest_joints: dict[str, Any],
     bone_names: tuple[str, ...] | list[str],
     *,
-    wrist_margin_m: float = -0.048,
+    wrist_margin_m: float = -0.070,
     max_radius_m: float = 0.115,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
     """Classify triangles distal to `r_wrist` / `l_wrist` into `(hand_r_mask, hand_l_mask)`.
 
-    Only triangles predominantly skinned to `forearm_r` / `forearm_l` and within `max_radius_m`
-    of the forearm axis are included, so nearby thigh/hip triangles are never cut.
+    `wrist_margin_m = -0.056` places the cut cleanly at the wrist/sleeve-cuff plane (proximal
+    to the fitted palm-heel wrist landmark) so no jagged back-of-hand skin lip remains when
+    hands are swapped. Only triangles predominantly skinned to `forearm_r`/`forearm_l` and
+    within `max_radius_m` of the forearm axis are included, so nearby hips/thighs are untouched.
     """
     n_f = len(F)
     empty = np.zeros(n_f, dtype=bool)
@@ -83,11 +90,10 @@ def split_hand_triangles(
     bi_r = name_to_idx["forearm_r"]
     bi_l = name_to_idx["forearm_l"]
 
-    # Per-vertex total weight on forearm_r / forearm_l (across all 4 slots).
     w_r = np.where(bone_ids == bi_r, bone_weights, 0.0).sum(axis=1)
     w_l = np.where(bone_ids == bi_l, bone_weights, 0.0).sum(axis=1)
 
-    tri_c = V_rest[F].mean(axis=1)  # (n_f, 3)
+    tri_c = V_rest[F].mean(axis=1)
     tri_wr = w_r[F].mean(axis=1)
     tri_wl = w_l[F].mean(axis=1)
 
@@ -103,7 +109,6 @@ def split_hand_triangles(
         m = (along >= float(wrist_margin_m)) & (rad <= float(max_radius_m)) & (tri_w >= 0.45)
         masks.append(m)
 
-    # Guarantee mutual exclusivity
     hand_r_m = masks[0]
     hand_l_m = masks[1] & (~hand_r_m)
     return hand_r_m, hand_l_m, {"bone_r": bi_r, "bone_l": bi_l}
@@ -143,7 +148,7 @@ def sample_skin_tint(
             rel = V_rest - wr[None, :]
             along = rel @ fa
             rad = np.linalg.norm(rel - along[:, None] * fa[None, :], axis=1)
-            m = (along >= 0.015) & (along <= 0.13) & (rad <= 0.085) & (w_b >= 0.55)
+            m = (along >= 0.005) & (along <= 0.13) & (rad <= 0.085) & (w_b >= 0.55)
             if int(m.sum()) >= 8:
                 hand_verts.append(V_rest[m])
                 hand_idx_list.append(np.nonzero(m)[0])
@@ -169,7 +174,7 @@ def sample_skin_tint(
             if pts.max() > 1.5:
                 pts = pts / 255.0
             lum = 0.299 * pts[:, 0] + 0.587 * pts[:, 1] + 0.114 * pts[:, 2]
-            lo, hi = float(np.percentile(lum, 45)), float(np.percentile(lum, 92))
+            lo, hi = float(np.percentile(lum, 50)), float(np.percentile(lum, 92))
             lit = pts[(lum >= lo) & (lum <= hi)]
             if len(lit) >= 6:
                 med = np.median(lit, axis=0)
@@ -193,119 +198,15 @@ def sample_skin_tint(
     return default_rgb
 
 
-def _capsule_mesh(
-    a: np.ndarray,
-    b: np.ndarray,
-    r0: float,
-    r1: float,
-    *,
-    segs: int = 10,
-    cap_rings: int = 3,
-    shade_a: float = 1.0,
-    shade_b: float = 1.0,
-    squash_in: float = 1.0,
-    inward_axis: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build a smooth closed tapered capsule between `a` and `b`, optionally flattened along `inward_axis`."""
-    axis = b - a
-    length = float(np.linalg.norm(axis))
-    u_ax = _unit(axis) if length > 1e-7 else np.array([0.0, -1.0, 0.0], dtype=np.float64)
-
-    if inward_axis is not None:
-        ref = inward_axis - float(np.dot(inward_axis, u_ax)) * u_ax
-        if float(np.linalg.norm(ref)) < 1e-6:
-            ref = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(u_ax[0]) < 0.8 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
-            ref = ref - float(np.dot(ref, u_ax)) * u_ax
-        e1 = _unit(ref)
-    else:
-        tmp = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(u_ax[0]) < 0.8 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
-        e1 = _unit(np.cross(u_ax, tmp))
-    e2 = _unit(np.cross(u_ax, e1))
-
-    # Build rings from south pole (a - r0*u_ax) to north pole (b + r1*u_ax)
-    rings: list[tuple[np.ndarray, float, float]] = []
-    # Cap around `a` (theta from -pi/2 to 0)
-    for k in range(1, cap_rings + 1):
-        th = -0.5 * math.pi + (0.5 * math.pi) * (k / cap_rings)
-        pos = a + math.sin(th) * r0 * u_ax
-        rad = math.cos(th) * r0
-        rings.append((pos, rad, shade_a))
-    # Cap around `b` (theta from 0 to +pi/2)
-    for k in range(0, cap_rings):
-        th = (0.5 * math.pi) * (k / cap_rings)
-        pos = b + math.sin(th) * r1 * u_ax
-        rad = math.cos(th) * r1
-        rings.append((pos, rad, shade_b))
-
-    verts: list[np.ndarray] = []
-    shades: list[float] = []
-    # South pole (idx 0)
-    verts.append(a - r0 * u_ax)
-    shades.append(shade_a * 0.92)
-    for center, rad, sh in rings:
-        for j in range(segs):
-            ang = 2.0 * math.pi * (j / segs)
-            ca, sa = math.cos(ang), math.sin(ang)
-            pt = center + (ca * rad * squash_in) * e1 + (sa * rad) * e2
-            verts.append(pt)
-            # Subtle warm directional modeling: back of hand brighter, inner palm crease slightly darker
-            shades.append(sh * (0.94 - 0.10 * ca))
-    # North pole (last idx)
-    verts.append(b + r1 * u_ax)
-    shades.append(shade_b * 0.95)
-
-    V = np.asarray(verts, dtype=np.float64)
-    S = np.asarray(shades, dtype=np.float64)
-    n_rings = len(rings)
-    faces: list[tuple[int, int, int]] = []
-
-    # South pole fan
-    for j in range(segs):
-        jn = (j + 1) % segs
-        faces.append((0, 1 + jn, 1 + j))
-    # Quads between rings
-    for r in range(n_rings - 1):
-        b0 = 1 + r * segs
-        b1 = 1 + (r + 1) * segs
-        for j in range(segs):
-            jn = (j + 1) % segs
-            faces.append((b0 + j, b0 + jn, b1 + jn))
-            faces.append((b0 + j, b1 + jn, b1 + j))
-    # North pole fan
-    north_idx = len(verts) - 1
-    top_base = 1 + (n_rings - 1) * segs
-    for j in range(segs):
-        jn = (j + 1) % segs
-        faces.append((top_base + j, top_base + jn, north_idx))
-
-    F = np.asarray(faces, dtype=np.int32)
-    return V, F, S
-
-
-def _compute_smooth_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
-    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
-    fn = np.cross(v1 - v0, v2 - v0)
-    N = np.zeros_like(V)
-    np.add.at(N, F[:, 0], fn)
-    np.add.at(N, F[:, 1], fn)
-    np.add.at(N, F[:, 2], fn)
-    lens = np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
-    return N / lens
-
-
-def _merge_parts(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    vs, fs, ss = [], [], []
-    off = 0
-    for V, F, S in parts:
-        vs.append(V)
-        fs.append(F + off)
-        ss.append(S)
-        off += len(V)
-    V_all = np.concatenate(vs, axis=0)
-    F_all = np.concatenate(fs, axis=0)
-    S_all = np.concatenate(ss, axis=0)
-    N_all = _compute_smooth_normals(V_all, F_all)
-    return V_all, N_all, F_all, S_all
+@lru_cache(maxsize=1)
+def _load_parametric_hands_npz() -> dict[str, np.ndarray]:
+    if not PARAMETRIC_HANDS_NPZ.is_file():
+        raise FileNotFoundError(
+            f"Parametric hand asset not found at {PARAMETRIC_HANDS_NPZ}; "
+            "run `node scripts/bake_parametric_hands.mjs` to regenerate it."
+        )
+    with np.load(PARAMETRIC_HANDS_NPZ) as z:
+        return {k: z[k].copy() for k in z.files}
 
 
 def build_hand_mesh(
@@ -316,129 +217,130 @@ def build_hand_mesh(
     side: str,
     height_m: float = 1.72,
     hand_turn_deg: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Construct a sculpted, watertight `fist` or `open` hand mesh in world rest-pose coordinates.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Mount an anatomically-sculpted parametric `fist` or `open` hand mesh in world rest-pose coordinates.
 
-    Returns `(V, N, F, shade)` where `shade` is a per-vertex `[0.55..1.10]` warm gouache
-    tonal multiplier (knuckle highlights, inter-finger AO, wrist-cuff transition).
+    Canonical `parametric-hands` local coordinates:
+      - Origin at wrist center
+      - `+Y` toward fingertips
+      - `+Z` toward back of hand / nails (`-Z` toward palm)
+      - Right hand: `-X` is thumb edge, `+X` is little finger
+      - Left hand:  `+X` is thumb edge, `-X` is little finger
+
+    Mapping into our character's `(along, inward, forward)` wrist frame:
+      - `eX = -forward` (right) or `+forward` (left)
+      - `eY = +along`
+      - `eZ = -inward` (nails face outward away from body; palm faces inward)
+    Both hands have `det([eX, eY, eZ]) == +1` (exact right-handed rigid rotation, preserving winding).
+
+    Returns `(V, N, F, rgb_mul, mat_ids)` where:
+      - `V`: `(nv, 3)` float64 world positions
+      - `N`: `(nv, 3)` float64 unit world normals
+      - `F`: `(nf, 3)` int32 triangle indices
+      - `rgb_mul`: `(nv, 3)` float32 multiplicative crease/warmth/nail vertex colors
+      - `mat_ids`: `(nv,)` uint8 (`0=skin`, `1=nail`, `2=free_edge`, `3=palm`)
     """
+    if kind not in ("fist", "open"):
+        raise ValueError(f"Unknown modular hand kind '{kind}' (expected 'fist' or 'open')")
+    if side not in ("r", "l"):
+        raise ValueError(f"Unknown hand side '{side}' (expected 'r' or 'l')")
+
+    bank = _load_parametric_hands_npz()
+    key = f"{kind}_{side}"
+    V_loc = bank[f"{key}_V"].astype(np.float64)
+    N_loc = bank[f"{key}_N"].astype(np.float64)
+    F = bank[f"{key}_F"].astype(np.int32)
+    rgb_mul = bank[f"{key}_C"].astype(np.float32)
+    mat_ids = bank[f"{key}_M"].astype(np.uint8)
+
     side_sign = 1.0 if side == "l" else -1.0
     along, inward, fwd = wrist_frame(elbow, wrist, side_sign, hand_turn_deg=hand_turn_deg)
-    sc = float(height_m) / 1.72
-    # Fitted `r_wrist`/`l_wrist` sits near the palm heel; anchor the sculpted hand 4.4 cm proximal
-    # so the wrist collar tucks right inside the sleeve cuff and the fingers/knuckles match the
-    # baked hand's exact reach.
-    wr = np.asarray(wrist, dtype=np.float64) - (0.044 * sc) * along
+    sc = (float(height_m) / 1.72) * 1.04
 
-    def pt(a_m: float, in_m: float, fw_m: float) -> np.ndarray:
-        return wr + (a_m * sc) * along + (in_m * sc) * inward + (fw_m * sc) * fwd
+    # Right-handed rotation columns [eX, eY, eZ]:
+    # Right hand (-X thumb -> +fwd => eX = -fwd); Left hand (+X thumb -> +fwd => eX = +fwd)
+    eX = fwd if side == "l" else -fwd
+    eY = along
+    eZ = -inward
+    R = np.stack([eX, eY, eZ], axis=1)  # (3, 3)
 
-    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    # Anchor wrist base 6.6 cm proximal to fitted `r_wrist`/`l_wrist` and extend the bottom wrist
+    # ring 1.8 cm further inside the sleeve/forearm cuff (`wrist_margin_m = -0.070`) so the cut
+    # edge tucks invisibly behind the cuff with zero jagged skin triangles protruding.
+    origin = np.asarray(wrist, dtype=np.float64) - (0.066 * sc) * along
 
-    if kind == "fist":
-        # 1. Tapered wrist neck (starts 2.0 cm proximal to cut plane so cuff/bare forearm overlaps cleanly)
-        parts.append(_capsule_mesh(
-            pt(-0.020, 0.0, 0.0), pt(0.022, 0.0, 0.002),
-            0.029 * sc, 0.030 * sc,
-            segs=10, cap_rings=2, shade_a=0.82, shade_b=0.96, squash_in=0.78, inward_axis=inward,
-        ))
-        # 2. Sculpted metacarpal palm block (full natural adult hand volume)
-        parts.append(_capsule_mesh(
-            pt(0.016, -0.002, -0.018), pt(0.070, -0.002, -0.016),
-            0.027 * sc, 0.027 * sc,
-            segs=10, cap_rings=2, shade_a=0.96, shade_b=1.03, squash_in=0.74, inward_axis=inward,
-        ))
-        parts.append(_capsule_mesh(
-            pt(0.016, -0.002, 0.017), pt(0.072, -0.001, 0.019),
-            0.028 * sc, 0.028 * sc,
-            segs=10, cap_rings=2, shade_a=0.98, shade_b=1.06, squash_in=0.74, inward_axis=inward,
-        ))
-        # 3. Four tightly curled fingers folded inward into the palm (index -> pinky)
-        finger_z = (0.027, 0.010, -0.008, -0.024)
-        finger_len = (0.048, 0.052, 0.048, 0.040)
-        finger_rad = (0.0120, 0.0124, 0.0116, 0.0102)
-        for zf, fl, fr in zip(finger_z, finger_len, finger_rad):
-            knuckle = pt(0.068 + 0.004 * (zf > 0), -0.005, zf)
-            mid_bend = pt(0.068 + fl * 0.64, 0.016, zf)
-            tip_tuck = pt(0.052 + fl * 0.24, 0.027, zf)
-            parts.append(_capsule_mesh(
-                knuckle, mid_bend, fr * sc, fr * 0.94 * sc,
-                segs=8, cap_rings=2, shade_a=1.07, shade_b=0.95,
-            ))
-            parts.append(_capsule_mesh(
-                mid_bend, tip_tuck, fr * 0.94 * sc, fr * 0.84 * sc,
-                segs=8, cap_rings=2, shade_a=0.92, shade_b=0.75,
-            ))
-        # 4. Thumb wrapped firmly across the front of the curled index & middle fingers
-        t_base = pt(0.026, 0.009, 0.029)
-        t_mid = pt(0.064, 0.022, 0.034)
-        t_tip = pt(0.074, 0.029, 0.006)
-        parts.append(_capsule_mesh(t_base, t_mid, 0.0148 * sc, 0.0130 * sc, segs=8, cap_rings=2, shade_a=0.96, shade_b=1.05))
-        parts.append(_capsule_mesh(t_mid, t_tip, 0.0128 * sc, 0.0108 * sc, segs=8, cap_rings=2, shade_a=1.05, shade_b=0.94))
+    V_adj = V_loc.copy()
+    wrist_ring = V_adj[:, 1] < 0.014
+    t_wr = 1.0 - np.clip(V_adj[wrist_ring, 1] / 0.014, 0.0, 1.0)
+    V_adj[wrist_ring, 1] -= 0.018 * t_wr
+    # Gently narrow the tucked wrist end slightly so it nests cleanly inside cuffs/sleeves
+    V_adj[wrist_ring, 0] *= (1.0 - 0.10 * t_wr)
+    V_adj[wrist_ring, 2] *= (1.0 - 0.08 * t_wr)
 
-    elif kind == "open":
-        # 1. Wrist overlap collar
-        parts.append(_capsule_mesh(
-            pt(-0.020, 0.0, 0.0), pt(0.022, 0.0, 0.0),
-            0.029 * sc, 0.029 * sc,
-            segs=10, cap_rings=2, shade_a=0.83, shade_b=0.96, squash_in=0.76, inward_axis=inward,
-        ))
-        # 2. Flattened palm
-        parts.append(_capsule_mesh(
-            pt(0.016, 0.0, -0.018), pt(0.078, 0.002, -0.020),
-            0.023 * sc, 0.021 * sc,
-            segs=10, cap_rings=2, shade_a=0.96, shade_b=1.02, squash_in=0.58, inward_axis=inward,
-        ))
-        parts.append(_capsule_mesh(
-            pt(0.016, 0.0, 0.018), pt(0.082, 0.002, 0.020),
-            0.024 * sc, 0.022 * sc,
-            segs=10, cap_rings=2, shade_a=0.98, shade_b=1.05, squash_in=0.58, inward_axis=inward,
-        ))
-        # 3. Four gently curled hanging fingers (palm inward, fingers together)
-        finger_specs = (
-            (0.026, 0.080, 0.082, 0.0098),
-            (0.009, 0.082, 0.090, 0.0102),
-            (-0.009, 0.080, 0.082, 0.0096),
-            (-0.025, 0.074, 0.066, 0.0084),
-        )
-        for zf, base_a, fl, fr in finger_specs:
-            p0 = pt(base_a, 0.002, zf)
-            p1 = pt(base_a + fl * 0.56, 0.011, zf)
-            p2 = pt(base_a + fl, 0.026, zf * 0.96)
-            parts.append(_capsule_mesh(p0, p1, fr * sc, fr * 0.88 * sc, segs=8, cap_rings=2, shade_a=1.04, shade_b=0.98))
-            parts.append(_capsule_mesh(p1, p2, fr * 0.88 * sc, fr * 0.72 * sc, segs=8, cap_rings=2, shade_a=0.98, shade_b=0.90))
-        # 4. Thumb forward and slightly inward
-        t0 = pt(0.024, 0.009, 0.026)
-        t1 = pt(0.066, 0.020, 0.044)
-        t2 = pt(0.100, 0.026, 0.050)
-        parts.append(_capsule_mesh(t0, t1, 0.0132 * sc, 0.0110 * sc, segs=8, cap_rings=2, shade_a=0.96, shade_b=1.05))
-        parts.append(_capsule_mesh(t1, t2, 0.0110 * sc, 0.0090 * sc, segs=8, cap_rings=2, shade_a=1.05, shade_b=0.96))
-    else:
-        raise ValueError(f"Unknown modular hand kind '{kind}' (expected 'fist' or 'open')")
-
-    return _merge_parts(parts)
+    V_world = (V_adj * sc) @ R.T + origin[None, :]
+    N_world = N_loc @ R.T
+    N_world = N_world / np.maximum(np.linalg.norm(N_world, axis=1, keepdims=True), 1e-8)
+    return V_world, N_world, F, rgb_mul, mat_ids
 
 
-def pack_hand_part_dict(
-    kind: str,
+def pack_hand_parts_binary(
+    parts_spec: list[tuple[str, str, int]],
     *,
-    elbow: np.ndarray,
-    wrist: np.ndarray,
-    side: str,
-    bone_index: int,
+    rest_joints: dict[str, Any],
     height_m: float = 1.72,
     hand_turn_deg: float = 0.0,
-) -> dict[str, Any]:
-    """Serialize a compact sculpted hand mesh into JSON-ready arrays for `.rvdtm` / WebGL2 viewer."""
-    V, N, F, S = build_hand_mesh(
-        kind, elbow=elbow, wrist=wrist, side=side, height_m=height_m, hand_turn_deg=hand_turn_deg,
-    )
-    return {
-        "kind": kind,
-        "side": side,
-        "bone": int(bone_index),
-        "positions": [round(float(x), 5) for x in V.reshape(-1)],
-        "normals": [round(float(x), 4) for x in N.reshape(-1)],
-        "shade": [round(float(x), 3) for x in S.reshape(-1)],
-        "indices": [int(x) for x in F.reshape(-1)],
-    }
+) -> tuple[bytes, dict[str, Any]]:
+    """Pack multiple posed parametric hands into one compact binary blob + byte-offset table for `.rvdtm`.
+
+    Each part's vertex buffer uses 28 bytes/vert:
+      - `pos`:   3 x float32 (12 B)
+      - `norm`:  3 x float32 (12 B)
+      - `rgb`:   3 x uint8   (3 B, normalized `rgb_mul / 1.5` so `[0..1.5]` fits in `[0..255]`)
+      - `mat`:   1 x uint8   (1 B, `0=skin`, `1=nail`, `2=free_edge`, `3=palm`)
+    Followed by `u16` triangle indices (`index_count * 2` B).
+    """
+    buf = bytearray()
+    meta: dict[str, Any] = {"rgb_scale": 1.5, "stride": 28, "parts": {}}
+    vtx_dtype = np.dtype([
+        ("pos", "<f4", (3,)),
+        ("norm", "<f4", (3,)),
+        ("rgb", "u1", (3,)),
+        ("mat", "u1"),
+    ])
+
+    def append_bytes(b: bytes) -> dict[str, int]:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        off = len(buf)
+        buf.extend(b)
+        return {"offset": off, "length": len(b)}
+
+    for kind, side, bone_index in parts_spec:
+        V, N, F, rgb_mul, mat_ids = build_hand_mesh(
+            kind,
+            elbow=np.asarray(rest_joints[f"{side}_elbow"], dtype=np.float64),
+            wrist=np.asarray(rest_joints[f"{side}_wrist"], dtype=np.float64),
+            side=side,
+            height_m=height_m,
+            hand_turn_deg=hand_turn_deg,
+        )
+        v_arr = np.empty(len(V), dtype=vtx_dtype)
+        v_arr["pos"] = V.astype("<f4")
+        v_arr["norm"] = N.astype("<f4")
+        v_arr["rgb"] = np.clip(np.round((rgb_mul / 1.5) * 255.0), 0, 255).astype(np.uint8)
+        v_arr["mat"] = mat_ids
+        idx_arr = F.reshape(-1).astype("<u2")
+
+        v_ref = append_bytes(v_arr.tobytes())
+        i_ref = append_bytes(idx_arr.tobytes())
+        meta["parts"][f"{kind}_{side}"] = {
+            "kind": kind,
+            "side": side,
+            "bone": int(bone_index),
+            "vertex_count": int(len(V)),
+            "index_count": int(len(idx_arr)),
+            "vtx": v_ref,
+            "idx": i_ref,
+        }
+
+    return bytes(buf), meta

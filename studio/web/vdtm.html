@@ -619,6 +619,15 @@
       if (qs.get('attack_fist') === '1') vp.hands.attackAutoFist = true;
       if (qs.get('az')) { vp.camera.az = parseFloat(qs.get('az')) || 0; }
       if (qs.get('pitch')) { vp.camera.pitch = parseFloat(qs.get('pitch')) || 22; }
+      if (qs.get('ortho')) { vp.camera.ortho = parseFloat(qs.get('ortho')) || vp.camera.ortho; }
+      if (qs.get('tx') || qs.get('ty') || qs.get('tz')) {
+        vp.camera.target = [
+          parseFloat(qs.get('tx') ?? vp.camera.target[0]),
+          parseFloat(qs.get('ty') ?? vp.camera.target[1]),
+          parseFloat(qs.get('tz') ?? vp.camera.target[2]),
+        ];
+      }
+      window.__vp = vp;
       syncHandButtons();
     })();
   </script>

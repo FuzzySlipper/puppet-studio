@@ -266,15 +266,15 @@ def test_hand_parts_split_skin_sample_and_sculpted_meshes():
 
     for kind in ("fist", "open"):
         for side in ("r", "l"):
-            V, N, F, S = build_hand_mesh(
+            V, N, F, C, M = build_hand_mesh(
                 kind,
                 elbow=np.array(joints[f"{side}_elbow"]),
                 wrist=np.array(joints[f"{side}_wrist"]),
                 side=side,
                 height_m=1.72,
             )
-            assert len(V) > 200 and len(F) > 300
-            assert N.shape == V.shape and S.shape == (len(V),)
+            assert len(V) > 4000 and len(F) > 8000
+            assert N.shape == V.shape and C.shape == (len(V), 3) and M.shape == (len(V),)
             assert np.all(np.isfinite(V)) and np.all(np.isfinite(N))
 
     # Build a synthetic mesh with 1 torso tri, 1 right-hand tri, and 1 left-hand tri
