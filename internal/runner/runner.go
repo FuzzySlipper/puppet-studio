@@ -93,6 +93,7 @@ func Registry() []StageSpec {
 				{Flag: "--style", Type: "string", Default: "retro-dark-fantasy", Description: "Style preset id"},
 				{Flag: "--seeds", Type: "int", Default: "3", Description: "Number of draft seeds to paint"},
 				{Flag: "--over-mannequin", Type: "bool", Default: "false", Description: "Paint the drafts over the character's own 3D mannequin (orbit/guide/mannequin.json) seen from the front, so pose and hands in the painting match the guide the orbit will use"},
+				{Flag: "--poselock", Type: "bool", Default: "false", Description: "Two-stage Qwen-Image 2.1 Fun ControlNet depth pose-lock (from orbit/guide/mannequin.json) -> Krea 2 Turbo rusty-dagger-style-v1-krea2 pass in one command"},
 				{Flag: "--denoise", Type: "float", Description: "How strongly the round repaints the mannequin (style default when omitted); lower holds its pose and hands more firmly"},
 				{Flag: "--pick-source", Type: "int", Description: "Make this draft seed the source painting (copies it to source.png) and write reference_check.png, the painting with the mannequin's outline on it; no GPU host needed"},
 			},
@@ -224,6 +225,17 @@ func (r *Runner) BuildCommand(charDir, stageID string, m *pipeline.Manifest, ext
 	case "concept":
 		return nil, "", fmt.Errorf("stage 'concept' is authored metadata (edit generation.json or pipeline.json)")
 	case "reference":
+		if hasFlag(extraArgs, "--poselock") {
+			rest := make([]string, 0, len(extraArgs))
+			for _, a := range extraArgs {
+				if a != "--poselock" {
+					rest = append(rest, a)
+				}
+			}
+			cmd := []string{r.Python, "-m", "puppet_studio.poselock_ref", absChar}
+			cmd = append(cmd, rest...)
+			return cmd, "comfy-host", nil
+		}
 		cmd := append(cliMod, "generate", absChar)
 		cmd = append(cmd, extraArgs...)
 		return cmd, "local", nil

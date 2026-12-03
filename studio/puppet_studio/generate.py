@@ -91,13 +91,27 @@ def _mannequin_front(char_dir: Path, template: dict[str, Any], colours: dict[str
     doc = json.loads((char_dir / "orbit" / "guide" / "mannequin.json").read_text())
     _, prims = mannequin_to_primitives(doc)
     width, height = (int(v) for v in template.get("size", (768, 1024)))
-    top_m = max(float(p["center"][1] + p["radii"][1]) if p["kind"] == "ellipsoid"
-                else max(float(p["a"][1]) + p["r0"], float(p["b"][1]) + p["r1"]) for p in prims)
-    # Head just under the top margin and feet near the bottom, as the template's own mannequin sits.
-    px_per_m = 0.84 * height / max(top_m, 1e-3)
-    ground_row = 0.92 * height
-    target = np.array([0.0, (ground_row - 0.5 * height) / px_per_m, 0.0])
-    cam = make_ortho_camera(0.0, 0.0, target, height / px_per_m)
+    y_min = min(
+        float(p["center"][1] - p["radii"][1]) if p["kind"] == "ellipsoid"
+        else min(float(p["a"][1]) - p["r0"], float(p["b"][1]) - p["r1"])
+        for p in prims
+    )
+    y_max = max(
+        float(p["center"][1] + p["radii"][1]) if p["kind"] == "ellipsoid"
+        else max(float(p["a"][1]) + p["r0"], float(p["b"][1]) + p["r1"])
+        for p in prims
+    )
+    if (width, height) == (832, 1216):
+        fig_h = max(y_max - y_min, 0.2)
+        ortho_scale = fig_h / 0.87
+        target = np.array([0.0, 0.5 * (y_min + y_max), 0.0])
+        cam = make_ortho_camera(0.0, 0.0, target, ortho_scale)
+    else:
+        # Head just under the top margin and feet near the bottom, as the template's own mannequin sits.
+        px_per_m = 0.84 * height / max(y_max, 1e-3)
+        ground_row = 0.92 * height
+        target = np.array([0.0, (ground_row - 0.5 * height) / px_per_m, 0.0])
+        cam = make_ortho_camera(0.0, 0.0, target, height / px_per_m)
 
     shaded, depth, part_id, _ = render_frame_analytic(prims, cam, height, lighting="even")
     palette = dict(template.get("colours", {}))
@@ -167,8 +181,25 @@ def mannequin_agreement(char_dir: Path, painting: Path, template: dict[str, Any]
     from scipy.ndimage import binary_dilation, binary_erosion
 
     _, figure, hands = _mannequin_front(char_dir, template)
-    art = np.asarray(Image.open(painting).convert("RGB").resize((figure.shape[1], figure.shape[0]), Image.LANCZOS)).astype(np.int32)
-    paint = ~((art[..., 1] > art[..., 0] * 1.15 + 20) & (art[..., 1] > art[..., 2] * 1.15 + 20))
+    im_rgba = Image.open(painting).convert("RGBA").resize((figure.shape[1], figure.shape[0]), Image.LANCZOS)
+    rgba_arr = np.asarray(im_rgba)
+    if (rgba_arr[..., 3] < 20).mean() > 0.05:
+        paint = rgba_arr[..., 3] > 20
+        bg = Image.new("RGBA", im_rgba.size, (48, 52, 59, 255))
+        bg.alpha_composite(im_rgba)
+        art = np.asarray(bg.convert("RGB")).astype(np.int32)
+    else:
+        im_rgb = im_rgba.convert("RGB")
+        art = np.asarray(im_rgb).astype(np.int32)
+        border_px = np.concatenate([art[0], art[-1], art[:, 0], art[:, -1]], axis=0)
+        med = np.median(border_px, axis=0)
+        if med[1] > med[0] * 1.15 + 20 and med[1] > med[2] * 1.15 + 20:
+            paint = ~((art[..., 1] > art[..., 0] * 1.15 + 20) & (art[..., 1] > art[..., 2] * 1.15 + 20))
+        else:
+            from .segment import border_chroma_key
+
+            keyed = border_chroma_key(im_rgba)
+            paint = np.asarray(keyed)[..., 3] > 20
 
     def overlap(a: np.ndarray, b: np.ndarray) -> float:
         return round(float((a & b).sum()) / max(1, int((a | b).sum())), 3)
@@ -211,6 +242,8 @@ def pick_source(char_dir: Path, seed: int) -> dict[str, Any]:
     if (char_dir / "orbit" / "guide" / "mannequin.json").exists():
         # What the orbit is about to be asked to reconcile: the painting against the guide's mannequin.
         template = load_template(record["template"]["id"])
+        if record.get("template", {}).get("size"):
+            template = {**template, "size": record["template"]["size"]}
         out["agreement"] = mannequin_agreement(char_dir, char_dir / "source.png", template, char_dir / "reference_check.png")
         record["agreement"] = {k: v for k, v in out["agreement"].items() if k != "overlay"}
     record_path.write_text(json.dumps(record, indent=2) + "\n")

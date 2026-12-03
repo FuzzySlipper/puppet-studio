@@ -76,9 +76,12 @@ def key_green_pockets(img_rgba: Image.Image, edge_px: int = 2) -> Image.Image:
 def border_chroma_key(img_rgba: Image.Image) -> Image.Image:
     """Remove solid background strictly via border flood-fill so interior
     skin/armor tones (e.g. olive-green goblins) are never eroded.
+    Preserves existing alpha if the image is already transparently matted.
     """
     arr = np.array(img_rgba.convert("RGBA"), dtype=np.float32)
     h, w, _ = arr.shape
+    if (arr[:, :, 3] < 20).mean() > 0.05:
+        return img_rgba.convert("RGBA")
     border = np.concatenate(
         [arr[0, :, :3], arr[-1, :, :3], arr[:, 0, :3], arr[:, -1, :3]], axis=0
     )
@@ -93,7 +96,7 @@ def border_chroma_key(img_rgba: Image.Image) -> Image.Image:
             & (dist < 145)
         )
         if bg_is_green
-        else (dist < 46)
+        else (dist < 16)
     )
 
     visited = np.zeros((h, w), dtype=bool)

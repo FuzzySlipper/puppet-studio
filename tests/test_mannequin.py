@@ -171,3 +171,62 @@ def test_reference_prompt_and_agreement_come_from_the_mannequin(tmp_path: Path):
     other = mannequin_agreement(char_dir, char_dir / "other.png", template)
     assert other["figure"] > 0.95                                        # the body has not moved
     assert other["hands"] < same["hands"] - 0.05                         # only the hands differ, and it shows
+
+
+def test_poselock_ref_maps_prompts_graphs_and_rgba_chroma_preservation(tmp_path: Path):
+    import numpy as np
+    from PIL import Image
+    from puppet_studio.poselock_ref import (
+        STYLE_LORA,
+        build_poselock_prompts,
+        build_stage1_graph,
+        build_stage2_graph,
+        render_mannequin_poselock_maps,
+    )
+    from puppet_studio.segment import border_chroma_key
+
+    char_dir = tmp_path / "adv_poselock"
+    doc = mannequin_from_preset("humanoid-neutral", hands="relaxed")
+    doc["hand_turn_deg"] = 0.0
+    m_path = char_dir / "orbit" / "guide" / "mannequin.json"
+    m_path.parent.mkdir(parents=True, exist_ok=True)
+    m_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    maps = render_mannequin_poselock_maps(char_dir, width=208, height=304)
+    for key in ("depth", "mask", "shaded", "slate"):
+        assert maps[key].is_file(), f"missing poselock map {key}"
+        im = Image.open(maps[key])
+        assert im.size == (208, 304)
+
+    depth_arr = np.asarray(Image.open(maps["depth"]).convert("L"))
+    assert depth_arr[0, 0] == 0 and depth_arr.max() > 180
+
+    qwen_p, krea_p = build_poselock_prompts("adventurer in linen tunic", doc, finish="warm-pulp")
+    assert "palm-inward" in qwen_p and "edge-on" in qwen_p
+    assert "rd_gouache" in krea_p and "edge-on" in krea_p
+
+    g1 = build_stage1_graph(
+        prompt=qwen_p,
+        seed=5102,
+        width=832,
+        height=1216,
+        ctrl_remote="d.png",
+        slate_remote="s.png",
+        mask_remote="m.png",
+    )
+    assert g1["2d_cn"]["class_type"] == "ZImageFunControlnet"
+    assert g1["8_qwen_sampler"]["inputs"]["denoise"] == 1.0
+
+    g2 = build_stage2_graph(prompt=krea_p, seed=5102, stage1_remote="s1.png", style_strength=0.60, retro_strength=0.35)
+    assert g2["14_lora_style"]["inputs"]["lora_name"] == STYLE_LORA
+    assert g2["21b_bg_model"]["inputs"]["bg_removal_name"] == "birefnet.safetensors"
+    assert g2["21c_rmbg"]["class_type"] == "RemoveBackground"
+
+    # Pre-matted RGBA images with dark-slate clothing must preserve their alpha untouched.
+    rgba = np.zeros((32, 32, 4), dtype=np.uint8)
+    rgba[:, :, :3] = (48, 52, 59)  # exact dark slate color
+    rgba[8:24, 10:22, 3] = 255     # dark slate breeches inside alpha mask
+    keyed = border_chroma_key(Image.fromarray(rgba, mode="RGBA"))
+    alpha = np.asarray(keyed.getchannel("A"))
+    assert int(alpha[16, 16]) == 255
+    assert int(alpha[0, 0]) == 0

@@ -306,6 +306,7 @@ func Adopt(charDir string) (*Manifest, error) {
 	}{
 		{"source", "Source Painting", "source.png", ArtifactImage},
 		{"mannequin", "Mannequin Painted Over", "mannequin.png", ArtifactImage},
+		{"mannequin_depth", "Qwen Pose-Lock Depth Map", "mannequin_depth.png", ArtifactImage},
 		{"reference_check", "Painting vs Mannequin Check", "reference_check.png", ArtifactImage},
 	} {
 		if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
