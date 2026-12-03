@@ -1180,6 +1180,8 @@ def compute_vertex_fallback_colors(
     *,
     occ_bias: float = 0.045,
     diff_strength: float = 0.25,
+    forward_face_rgb: np.ndarray | None = None,
+    forward_face_calib: dict[str, Any] | None = None,
 ) -> np.ndarray:
     """Bake smooth per-vertex fallback RGB `(N, 3)` float32 in `[0, 255]` via bone-aware harmonic diffusion.
 
@@ -1253,6 +1255,52 @@ def compute_vertex_fallback_colors(
         return np.full((n_v, 3), 128.0, dtype=np.float32)
 
     obs_rgb[seen] /= w_sum[seen, None]
+
+    # For vertices unseen by all 25°-overhead orbit views (e.g. underside of chin & upper throat),
+    # sample the calibrated straight-on eye-level portrait (`face_cells/00_neutral.png`) when
+    # present so the under-chin inherits real painted jaw-shadow/neck tones instead of a flat patch.
+    if forward_face_rgb is not None and isinstance(forward_face_calib, dict):
+        fc = np.asarray(forward_face_calib.get("center", [0.0, 0.0, 0.0]), dtype=np.float64)
+        fo = float(forward_face_calib.get("ortho_scale", 0.0))
+        if fo > 1e-4:
+            fh_im, fw_im = forward_face_rgb.shape[:2]
+            fu = (V_rest[:, 0] - fc[0]) / fo + 0.5
+            fv = 0.5 - (V_rest[:, 1] - fc[1]) / fo
+            # Cover chin, under-chin, and upper neck on the front side of the head
+            in_face = (
+                (~seen | (w_sum < 0.08))
+                & (fu > 0.22) & (fu < 0.78)
+                & (fv > 0.20) & (fv < 0.90)
+                & (V_rest[:, 2] >= fc[2] - 0.02)
+                & (N_rest[:, 2] > -0.25)
+            )
+            if np.any(in_face):
+                fvi = np.nonzero(in_face)[0]
+                px = np.clip(fu[fvi] * (fw_im - 1), 0.0, fw_im - 1.001)
+                py = np.clip(fv[fvi] * (fh_im - 1), 0.0, fh_im - 1.001)
+                ix0, iy0 = px.astype(np.int32), py.astype(np.int32)
+                fx, fy = (px - ix0).astype(np.float64)[:, None], (py - iy0).astype(np.float64)[:, None]
+                frgb = (
+                    forward_face_rgb[iy0, ix0] * (1.0 - fx) * (1.0 - fy)
+                    + forward_face_rgb[iy0, ix0 + 1] * fx * (1.0 - fy)
+                    + forward_face_rgb[iy0 + 1, ix0] * (1.0 - fx) * fy
+                    + forward_face_rgb[iy0 + 1, ix0 + 1] * fx * fy
+                )
+                # Keep only non-background portrait pixels (background is flat slate ~[56,62,72])
+                bg_dist = np.abs(frgb - np.array([56.0, 62.0, 72.0])).max(axis=1)
+                ok = bg_dist > 18.0
+                if np.any(ok):
+                    k_idx = fvi[ok]
+                    # Blend gently into sparsely-seen vertices; anchor unseen under-chin vertices cleanly
+                    w_face = np.where(~seen[k_idx], 0.45, 0.25)
+                    obs_rgb[k_idx] = np.where(
+                        seen[k_idx, None],
+                        obs_rgb[k_idx] * (1.0 - w_face[:, None]) + frgb[ok] * w_face[:, None],
+                        frgb[ok],
+                    )
+                    w_sum[k_idx] = np.maximum(w_sum[k_idx], w_face)
+                    seen[k_idx] = True
+
     mean_rgb = obs_rgb[seen].mean(axis=0)
     obs_conf = np.where(seen, np.minimum(1.0, w_sum), 0.0)
 
@@ -1802,6 +1850,21 @@ class OrbitVDTMProxy:
         self.view_z_stack = np.stack(self.view_zocc, axis=0)  # (C, D, D)
         # Where a painting's carried-out edge colour may stand in for paint (C, H, W).
         self.view_margin_stack = np.stack(margin_covers, axis=0)
+        # If a calibrated straight-on neutral portrait exists (`face_cells/00_neutral.png` + `face_calib.json`),
+        # feed it into the fallback solver so unseen under-chin / upper-throat vertices sample real eye-level
+        # skin & jaw-shadow paint instead of falling back to a flat diffused patch.
+        fwd_face_rgb: np.ndarray | None = None
+        fwd_face_calib: dict[str, Any] | None = None
+        vdir_local = proxy_glb.parent
+        neu_face_p = vdir_local / "face_cells" / "00_neutral.png"
+        calib_face_p = vdir_local / "face_calib.json"
+        if neu_face_p.is_file() and calib_face_p.is_file():
+            try:
+                fwd_face_rgb = np.asarray(Image.open(neu_face_p).convert("RGB"), dtype=np.float64)
+                fwd_face_calib = json.loads(calib_face_p.read_text())
+            except Exception:
+                fwd_face_rgb, fwd_face_calib = None, None
+
         self.fallback_rgb = compute_vertex_fallback_colors(
             self.V_rest,
             self.N_rest,
@@ -1816,6 +1879,8 @@ class OrbitVDTMProxy:
             self.view_rgb_stack,
             self.view_alpha_stack,
             self.view_z_stack,
+            forward_face_rgb=fwd_face_rgb,
+            forward_face_calib=fwd_face_calib,
         )
 
     def bone_dual_quats(
@@ -3874,13 +3939,122 @@ def _harmonize_face_cells(
     return atlas, stats
 
 
+def _fit_face_registration_3d(
+    V_rest: np.ndarray,
+    N_rest: np.ndarray,
+    cells_512: list[np.ndarray],
+    base_center: list[float],
+    base_ortho: float,
+) -> tuple[list[float], float, float] | None:
+    """Anchor `(center_x, center_y, ortho_scale)` directly to the 3D proxy head's nose tip and
+    lower jaw/chin bend so the painted nose sits on the 3D nose and the jawline follows the 3D bend."""
+    bounds = _measure_face_feature_bounds(cells_512)
+    if bounds is None or len(V_rest) < 64:
+        return None
+
+    ymax = float(V_rest[:, 1].max())
+    h_fig = max(0.2, ymax - float(V_rest[:, 1].min()))
+    # 1. Symmetric 3D nose tip centroid (top-Z cluster on front head midline)
+    front_mid = (
+        (V_rest[:, 1] > ymax - 0.18 * h_fig)
+        & (np.abs(V_rest[:, 0] - float(base_center[0])) < 0.032)
+        & (V_rest[:, 2] > float(base_center[2]) + 0.02)
+    )
+    if int(front_mid.sum()) < 8:
+        return None
+    fh = V_rest[front_mid]
+    top_k = np.argsort(fh[:, 2])[-min(10, len(fh)) :]
+    nose_3d = fh[top_k].mean(axis=0)
+
+    # Refine nose X gently with bilateral front jaw midline so a slightly off-center remesh
+    # vertex on the nose tip never skews left/right symmetry.
+    jaw_band = (
+        (V_rest[:, 1] < nose_3d[1] - 0.025)
+        & (V_rest[:, 1] > nose_3d[1] - 0.085)
+        & (V_rest[:, 2] > nose_3d[2] - 0.045)
+        & (N_rest[:, 1] < -0.25)
+    )
+    if int(jaw_band.sum()) >= 8:
+        jx = V_rest[jaw_band, 0]
+        jaw_mid_x = 0.5 * (float(np.percentile(jx, 5)) + float(np.percentile(jx, 95)))
+        nose_x = 0.55 * float(nose_3d[0]) + 0.45 * jaw_mid_x
+    else:
+        nose_x = float(nose_3d[0])
+
+    # 2. Front chin bend (lowest forward-of-neck point where normal turns downward)
+    chin_zone = (
+        (V_rest[:, 1] < nose_3d[1] - 0.030)
+        & (V_rest[:, 1] > nose_3d[1] - 0.090)
+        & (np.abs(V_rest[:, 0] - nose_x) < 0.024)
+        & (V_rest[:, 2] > nose_3d[2] - 0.036)
+    )
+    if int(chin_zone.sum()) < 4:
+        return None
+    cz_v = V_rest[chin_zone]
+    cz_n = N_rest[chin_zone]
+    bend_m = (cz_n[:, 1] < -0.25) & (cz_n[:, 1] > -0.82)
+    chin_bend_3d = cz_v[bend_m][np.argmin(cz_v[bend_m][:, 1])] if np.any(bend_m) else cz_v[np.argmin(cz_v[:, 1])]
+    dy_3d = float(nose_3d[1] - chin_bend_3d[1])
+    if dy_3d < 0.035 or dy_3d > 0.12:
+        return None
+
+    # 3. 2D painted face landmarks using pure blink-cell eye centroid + pure talk-cell mouth centroid
+    #    (immune to brow/hair fringe pixels in angry/surprised cells).
+    neu = cells_512[0].astype(np.float32)
+    h_im, w_im = neu.shape[:2]
+    eye_d = np.abs(cells_512[1].astype(np.float32) - neu).mean(axis=2) if len(cells_512) > 1 else np.zeros((h_im, w_im), dtype=np.float32)
+    eye_d[: int(0.22 * h_im), :] = 0.0
+    eye_d[int(0.50 * h_im) :, :] = 0.0
+    eye_d[:, : int(0.28 * w_im)] = 0.0
+    eye_d[:, int(0.72 * w_im) :] = 0.0
+    ey, ex = np.nonzero(eye_d > 14.0)
+
+    mouth_d = np.zeros((h_im, w_im), dtype=np.float32)
+    for mi in (2, 3, 4):
+        if mi < len(cells_512):
+            mouth_d = np.maximum(mouth_d, np.abs(cells_512[mi].astype(np.float32) - neu).mean(axis=2))
+    mouth_d[: int(0.48 * h_im), :] = 0.0
+    mouth_d[int(0.72 * h_im) :, :] = 0.0
+    mouth_d[:, : int(0.32 * w_im)] = 0.0
+    mouth_d[:, int(0.68 * w_im) :] = 0.0
+    my, mx = np.nonzero(mouth_d > 16.0)
+
+    if len(ey) < 16 or len(my) < 16:
+        return None
+    u_eye_mid = float(ex.mean()) / float(w_im)
+    u_mouth_mid = float(mx.mean()) / float(w_im)
+    u_nose_2d = 0.5 * (u_eye_mid + u_mouth_mid)
+    v_eye_2d = float(ey.mean()) / float(h_im)
+    v_mouth_2d = float(my.mean()) / float(h_im)
+    v_nose_2d = v_eye_2d + 0.54 * (v_mouth_2d - v_eye_2d)
+
+    lum = neu.mean(axis=2)
+    u0 = max(0, int((u_nose_2d - 0.04) * w_im))
+    u1 = min(w_im, int((u_nose_2d + 0.04) * w_im))
+    pv0 = max(0, int((v_mouth_2d + 0.06) * h_im))
+    pv1 = min(h_im, int(min(0.84, v_mouth_2d + 0.22) * h_im))
+    if pv1 - pv0 < 10 or u1 <= u0:
+        return None
+    strip = lum[pv0:pv1, u0:u1].mean(axis=1)
+    v_chin_2d = (pv0 + int(np.argmax(strip[:-4] - strip[4:])) + 2) / float(h_im)
+    dv_2d = v_chin_2d - v_nose_2d
+    if dv_2d < 0.12 or dv_2d > 0.36:
+        return None
+
+    ortho_fit = float(np.clip(dy_3d / dv_2d, base_ortho * 0.80, base_ortho * 1.18))
+    cx_fit = nose_x - (u_nose_2d - 0.5) * ortho_fit
+    cy_fit = float(nose_3d[1]) + (v_nose_2d - 0.5) * ortho_fit
+    cz_fit = float(base_center[2])
+    return [cx_fit, cy_fit, cz_fit], ortho_fit, 1.0
+
+
 def _fit_face_registration(
     raw_head: np.ndarray,
     neutral_head: np.ndarray,
     base_center: list[float],
     base_ortho: float,
 ) -> tuple[list[float], float, float]:
-    """Sub-pixel 2-parameter `(center_y, ortho_scale)` registration maximizing normalized
+    """Sub-pixel 3-parameter `(center_x, center_y, ortho_scale)` registration maximizing normalized
     cross-correlation between the generated neutral face features and the raw frontal VDTM head."""
     res = 128
     r_lum = np.asarray(Image.fromarray(raw_head.astype(np.uint8), "RGB").resize((res, res), Image.LANCZOS), dtype=np.float32).mean(axis=2)
@@ -3896,30 +4070,32 @@ def _fit_face_registration(
 
     best_score = -1e9
     best_scale = 1.0
+    best_dx_uv = 0.0
     best_dy_uv = 0.0
-    for sc in np.linspace(0.95, 1.32, 16):
+    for sc in np.linspace(0.92, 1.28, 13):
         nw = max(8, int(round(res * sc)))
         s_lum = np.asarray(n_im.resize((nw, nw), Image.LANCZOS), dtype=np.float32).mean(axis=2)
         s_gy = np.abs(np.diff(s_lum, axis=0, prepend=s_lum[:1, :]))
-        ox = (nw - res) // 2
         for dy_px in range(-8, 9):
             oy = (nw - res) // 2 + dy_px
-            if oy + y0 < 0 or oy + y1 > nw or ox + x0 < 0 or ox + x1 > nw:
+            if oy + y0 < 0 or oy + y1 > nw:
                 continue
-            cand = s_gy[oy + y0 : oy + y1, ox + x0 : ox + x1]
-            cand = cand - cand.mean()
-            score = float((ref * cand).sum()) / (ref_n * (float(np.linalg.norm(cand)) + 1e-6))
-            if score > best_score:
-                best_score = score
-                best_scale = float(sc)
-                best_dy_uv = float(dy_px) / float(res)
+            for dx_px in range(-6, 7):
+                ox = (nw - res) // 2 + dx_px
+                if ox + x0 < 0 or ox + x1 > nw:
+                    continue
+                cand = s_gy[oy + y0 : oy + y1, ox + x0 : ox + x1]
+                cand = cand - cand.mean()
+                score = float((ref * cand).sum()) / (ref_n * (float(np.linalg.norm(cand)) + 1e-6))
+                if score > best_score:
+                    best_score = score
+                    best_scale = float(sc)
+                    best_dx_uv = float(dx_px) / float(res)
+                    best_dy_uv = float(dy_px) / float(res)
 
-    # Larger image scale on canvas corresponds to larger ortho_scale in world meters;
-    # negative dy_px crops higher in the candidate image (shifting its painted features downward
-    # on screen), which corresponds to lowering `center_y` in world meters.
     fitted_ortho = base_ortho * best_scale
     fitted_center = [
-        float(base_center[0]),
+        float(base_center[0] - best_dx_uv * base_ortho),
         float(base_center[1] + best_dy_uv * base_ortho),
         float(base_center[2]),
     ]
@@ -4133,9 +4309,24 @@ def generate_vdtm_face(
         split_v = round(float(feat_bounds_512["split_v"]), 3)
 
     if auto_register:
-        fitted_center, fitted_ortho, reg_corr = _fit_face_registration(
-            raw_head_rgb, cells_512[0], base_center, base_ortho
-        )
+        # Prefer direct 3D nose-tip + jaw-bend geometry registration when the aligned proxy mesh
+        # is available so the painted nose sits on the 3D nose and the jawline sits on the jaw bend.
+        reg_3d: tuple[list[float], float, float] | None = None
+        aligned_npz = vdir / "aligned_mesh.npz"
+        if aligned_npz.exists():
+            try:
+                am = np.load(aligned_npz)
+                v_m, f_m = am["verts"].astype(np.float64), am["faces"].astype(np.int32)
+                n_m = compute_vertex_normals(v_m, f_m)
+                reg_3d = _fit_face_registration_3d(v_m, n_m, cells_512, base_center, base_ortho)
+            except Exception:
+                reg_3d = None
+        if reg_3d is not None:
+            fitted_center, fitted_ortho, reg_corr = reg_3d
+        else:
+            fitted_center, fitted_ortho, reg_corr = _fit_face_registration(
+                raw_head_rgb, cells_512[0], base_center, base_ortho
+            )
     else:
         fitted_center, fitted_ortho, reg_corr = list(base_center), float(base_ortho), 0.0
 

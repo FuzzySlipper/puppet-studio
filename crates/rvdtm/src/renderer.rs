@@ -189,6 +189,23 @@ impl FaceControl {
             ..Self::default()
         }
     }
+
+    /// Sticky dialogue / portrait mode: widens horizontal yaw hold (`22°..36°`) and surface normal
+    /// tolerance so conversational head turns stay locked cleanly on the animated face atlas.
+    #[must_use]
+    pub fn sticky_dialogue(eye: u32, mouth: u32) -> Self {
+        Self {
+            eye_cell_a: eye as f32,
+            eye_cell_b: eye as f32,
+            mouth_cell_a: mouth as f32,
+            mouth_cell_b: mouth as f32,
+            view_fade_lo_deg: 36.0,
+            view_fade_hi_deg: 22.0,
+            norm_fade_lo: 0.24,
+            norm_fade_hi: 0.56,
+            ..Self::default()
+        }
+    }
 }
 
 #[repr(C)]

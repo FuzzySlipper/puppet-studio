@@ -227,13 +227,15 @@ void main() {
     float z_proj = dot(v_pos_rest, v_dir) - u_view_depth_params[c].x;
     vec2 d_rg = textureLod(u_view_depths, vec3(uv_clamped, float(c)), 0.0).rg;
     float z_norm = (d_rg.r * 65280.0 + d_rg.g * 255.0) / 65535.0;
-    bool unoccluded = (z_norm <= 0.0) || (z_proj >= (z_min + z_norm * z_span - occ_bias));
+    float z_ref = z_min + z_norm * z_span - occ_bias;
+    float occ_soft = (z_norm <= 0.0) ? 1.0 : smoothstep(z_ref - 0.035, z_ref + 0.015, z_proj);
+    bool unoccluded = (z_norm <= 0.0) || (z_proj >= z_ref);
 
     vec4 texel = textureLod(u_view_colors, vec3(uv_clamped, float(c)), 0.0);
     bool in_paint = in_bounds && (texel.a > 0.25);
     bool is_valid = unoccluded && in_paint;
 
-    float vis_mult = is_valid ? 1.0 : (in_paint ? 1e-4 : 1e-6);
+    float vis_mult = in_paint ? mix(1e-4, 1.0, occ_soft) : 1e-6;
     float score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
 
     if (score > sc1) {
@@ -272,10 +274,10 @@ void main() {
       h_col2 = texel.rgb;
     }
 
-    if (is_valid) {
-      best_valid = max(best_valid, align * smoothstep(0.0, 0.12, facing));
-      best_n_facing = max(best_n_facing, facing);
-      float n_score = pow(facing + 0.05, 4.0);
+    if (in_paint && occ_soft > 0.01) {
+      best_valid = max(best_valid, align * occ_soft * smoothstep(0.0, 0.22, facing));
+      best_n_facing = max(best_n_facing, facing * occ_soft);
+      float n_score = pow(facing + 0.05, 4.0) * occ_soft;
       if (n_score > n_sc1) {
         n_sc2 = n_sc1;
         n_col2 = n_col1;
@@ -318,7 +320,7 @@ void main() {
     float nw_sum = max(max(n_sc1, 0.0) + max(n_sc2, 0.0), 1e-12);
     float nw1 = max(n_sc1, 0.0) / nw_sum;
     vec3 normal_rgb = n_col1 * nw1 + n_col2 * (1.0 - nw1);
-    float surf_trust = smoothstep(0.02, 0.16, best_n_facing);
+    float surf_trust = smoothstep(0.0, 0.34, best_n_facing);
     float has_fb = v_fallback_rgba.a;
     vec3 unseen_rgb = mix(normal_rgb, v_fallback_rgba.rgb, (1.0 - surf_trust) * has_fb);
     vec3 fallback_target = (n_sc1 < 0.0 && has_fb > 0.5) ? v_fallback_rgba.rgb : unseen_rgb;
@@ -337,9 +339,9 @@ void main() {
     if (fuv.x > 0.002 && fuv.x < 0.998 && fuv.y > 0.002 && fuv.y < 0.998) {
       // Separate horizontal yaw cone from vertical pitch tolerance so frontal face fusion holds
       // cleanly from eye-level/low-angle close-ups up to the 25° orbit elevation while fading out
-      // smoothly before 3/4 views (±15°..±30°) so turned cheeks never ghost.
+      // smoothly before 3/4 views (or staying sticky across wider turns in Sticky Face Mode).
       float yaw_cos = d_local.z / max(length(d_local.xz), 1e-4);
-      float pitch_w = smoothstep(-0.38, -0.18, d_local.y) * (1.0 - smoothstep(0.46, 0.68, d_local.y));
+      float pitch_w = smoothstep(-0.46, -0.20, d_local.y) * (1.0 - smoothstep(0.50, 0.72, d_local.y));
       float view_w = smoothstep(u_face_angles.x, u_face_angles.y, yaw_cos) * pitch_w;
       float surf_w = smoothstep(u_face_angles.z, u_face_angles.w, dot(n_rest, vec3(0.0, 0.0, 1.0)));
       float head_mask = smoothstep(0.25, 0.75, v_head_weight);
@@ -1001,6 +1003,7 @@ void main() {
       };
       this.face = {
         enabled: true,
+        stickyMode: false,
         strength: 1.0,
         eye: 0,
         mouth: 0,
@@ -1349,6 +1352,21 @@ void main() {
     /** One painting at a time on the head (true) or the same two-painting blend as the body (false). */
     setHeadLock(on) {
       this.camera.headSharpness = on ? HEAD_SHARPNESS : 0.0;
+    }
+
+    setFaceSticky(on) {
+      this.face.stickyMode = !!on;
+      if (this.face.stickyMode) {
+        this.face.viewHiDeg = 22.0;
+        this.face.viewLoDeg = 36.0;
+        this.face.normLo = 0.24;
+        this.face.normHi = 0.56;
+      } else {
+        this.face.viewHiDeg = 9.0;
+        this.face.viewLoDeg = 17.0;
+        this.face.normLo = 0.42;
+        this.face.normHi = 0.72;
+      }
     }
 
     /**

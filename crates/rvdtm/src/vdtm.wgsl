@@ -194,13 +194,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let z_proj = dot(in.pos_rest, v_dir) - vc.depth_params.x;
         let d_rg = textureSampleLevel(view_depths, depth_sampler, uv_clamped, i32(c), 0.0).rg;
         let z_norm = (d_rg.r * 65280.0 + d_rg.g * 255.0) / 65535.0;
-        let unoccluded = (z_norm <= 0.0) || (z_proj >= (z_min + z_norm * z_span - occ_bias));
+        let z_ref = z_min + z_norm * z_span - occ_bias;
+        let occ_soft = select(smoothstep(z_ref - 0.035, z_ref + 0.015, z_proj), 1.0, z_norm <= 0.0);
+        let unoccluded = (z_norm <= 0.0) || (z_proj >= z_ref);
 
         let texel = textureSampleLevel(view_colors, color_sampler, uv_clamped, i32(c), 0.0);
         let in_paint = in_bounds && (texel.a > 0.25);
         let is_valid = unoccluded && in_paint;
 
-        let vis_mult = select(select(1e-6, 1e-4, in_paint), 1.0, is_valid);
+        let vis_mult = select(1e-6, mix(1e-4, 1.0, occ_soft), in_paint);
         let score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
 
         if score > sc1 {
@@ -239,10 +241,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             h_col2 = texel.rgb;
         }
 
-        if is_valid {
-            best_valid = max(best_valid, align * smoothstep(0.0, 0.12, facing));
-            best_n_facing = max(best_n_facing, facing);
-            let n_score = pow(facing + 0.05, 4.0);
+        if in_paint && occ_soft > 0.01 {
+            best_valid = max(best_valid, align * occ_soft * smoothstep(0.0, 0.22, facing));
+            best_n_facing = max(best_n_facing, facing * occ_soft);
+            let n_score = pow(facing + 0.05, 4.0) * occ_soft;
             if n_score > n_sc1 {
                 n_sc2 = n_sc1;
                 n_col2 = n_col1;
@@ -289,7 +291,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let nw_sum = max(max(n_sc1, 0.0) + max(n_sc2, 0.0), 1e-12);
         let nw1 = max(n_sc1, 0.0) / nw_sum;
         let normal_rgb = n_col1 * nw1 + n_col2 * (1.0 - nw1);
-        let surf_trust = smoothstep(0.02, 0.16, best_n_facing);
+        let surf_trust = smoothstep(0.0, 0.34, best_n_facing);
         let has_fb = in.fallback_rgba.a;
         let unseen_rgb = mix(normal_rgb, in.fallback_rgba.rgb, (1.0 - surf_trust) * has_fb);
         let fallback_target = select(unseen_rgb, in.fallback_rgba.rgb, n_sc1 < 0.0 && has_fb > 0.5);
@@ -307,7 +309,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         );
         if fuv.x > 0.002 && fuv.x < 0.998 && fuv.y > 0.002 && fuv.y < 0.998 {
             let yaw_cos = d_local.z / max(length(d_local.xz), 1e-4);
-            let pitch_w = smoothstep(-0.38, -0.18, d_local.y) * (1.0 - smoothstep(0.46, 0.68, d_local.y));
+            let pitch_w = smoothstep(-0.46, -0.20, d_local.y) * (1.0 - smoothstep(0.50, 0.72, d_local.y));
             let view_w = smoothstep(frame.face_angles.x, frame.face_angles.y, yaw_cos) * pitch_w;
             let surf_w = smoothstep(frame.face_angles.z, frame.face_angles.w, dot(n_rest, vec3<f32>(0.0, 0.0, 1.0)));
             let head_mask = smoothstep(0.25, 0.75, in.head_weight);
