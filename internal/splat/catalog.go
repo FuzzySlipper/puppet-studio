@@ -204,7 +204,7 @@ func Catalog() []ToolSpec {
 			ID: "hybrid", Order: 105, Kind: KindOptional, Label: "Hybrid Base Mesh (experiment)",
 			AppliesTo: "humanoid", Host: "halo", StageMap: "splat-export",
 			Script:      "asset-pipeline:tools/splat-hybrid/build_hybrid.sh",
-			Summary:     "Experiment (rusty-engine #11211, not admitted by the shipped Engine): Meshy's rigged remesh (02-guide/wip/rig-meshy) as a skinned base mesh under the shipped splats, painted from the bake's training paintings, casting the shadow; writes OUT_ROOT/ID-hyb.glb (default /data/splat-polish/hyb, SPLAT_HYBRID_OUT) on npc.json cpu_host.",
+			Summary:     "Experiment, in the game for the villagers and enemies (rusty-engine #11211, rusty-dagger art pack): Meshy's rigged remesh (02-guide/wip/rig-meshy) as a skinned base mesh under the shipped splats, painted from the bake's training paintings, casting the shadow; writes OUT_ROOT/ID-hyb.glb (default /data/splat-polish/hyb, SPLAT_HYBRID_OUT) on npc.json cpu_host.",
 			WhenToUse:   "After ship, and again whenever the final changes (status says stale when ID-hyb.glb is older than the final's ID.glb).",
 			ExampleArgs: "[--metal steel]",
 		},
