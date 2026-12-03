@@ -50,6 +50,11 @@ pub struct CameraParams {
     /// at rest it is then that painting exactly; each limb changes painting as it turns instead
     /// of gliding between two.
     pub lock_body: bool,
+    /// Facing a painted view, cut mesh that overshoots that painting back to its outline, so the
+    /// figure has the painting's own silhouette. The mesh's shape grows back from the outline
+    /// between 3 and 7.5 degrees off the view. Needs a pack that marks its margins (alpha 6); older packs are
+    /// trimmed only along their one-texel antialiased rim.
+    pub trim_overshoot: bool,
 }
 
 /// Default [`CameraParams::head_sharpness`]. At 200 the cross-fade band was five degrees of every
@@ -67,6 +72,7 @@ impl CameraParams {
             sharpness: 10.0,
             head_sharpness: HEAD_SHARPNESS,
             lock_body: false,
+            trim_overshoot: true,
         }
     }
 
@@ -591,7 +597,7 @@ impl RvdtmRenderer {
                 def_face.norm_fade_lo,
                 def_face.norm_fade_hi,
             ],
-            blend: [HEAD_SHARPNESS, 0.0, 0.0, 0.0],
+            blend: [HEAD_SHARPNESS, 0.0, 1.0, 0.0],
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rvdtm-frame-ubo"),
@@ -1039,7 +1045,12 @@ impl RvdtmRenderer {
                 face.norm_fade_lo,
                 face.norm_fade_hi,
             ],
-            blend: [camera.head_sharpness, if camera.lock_body { 1.0 } else { 0.0 }, 0.0, 0.0],
+            blend: [
+                camera.head_sharpness,
+                if camera.lock_body { 1.0 } else { 0.0 },
+                if camera.trim_overshoot { 1.0 } else { 0.0 },
+                0.0,
+            ],
         };
         self.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&ubo));

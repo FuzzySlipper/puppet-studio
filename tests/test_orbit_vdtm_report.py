@@ -128,8 +128,27 @@ class TestVdtmQualityReport(unittest.TestCase):
         self.assertFalse(bool(covers[30, 30]))       # paint itself is not margin
         self.assertFalse(bool(covers[30, 2]))        # beyond the margin's width
         self.assertFalse(bool(covers[62, 30]))       # no proxy there
+        self.assertLess(float(covers[30, 15]), float(covers[30, 8]))   # the mark grows with distance out
+        self.assertLessEqual(float(covers.max()), 1.0)
         _, unmarked = orbit_vdtm._carry_paint_outward(arr, 10.0)
         self.assertFalse(bool(unmarked.any()))
+
+    def test_a_limb_hides_a_strip_of_what_is_behind_it_but_a_head_does_not(self) -> None:
+        # Part 0 fills the frame at depth 0; part 1 is a bar 0.2 nearer; part 2 a block 0.02 nearer.
+        zb = np.zeros((40, 40), dtype=np.float32)
+        part = np.zeros((40, 40), dtype=np.int16)
+        zb[:, 10:14], part[:, 10:14] = 0.2, 1
+        zb[:, 30:34], part[:, 30:34] = 0.02, 2
+        zb[38:, :], part[38:, :] = -1e9, -1
+        out = orbit_vdtm._spread_occluders(zb, part, 3)
+        np.testing.assert_allclose(out[5, 7:10], 0.2)       # three texels beside the bar now count as hidden
+        np.testing.assert_allclose(out[5, 14:17], 0.2)
+        self.assertEqual(float(out[5, 6]), 0.0)             # no further than the radius
+        np.testing.assert_allclose(out[5, 10:14], 0.2)      # the bar itself is unchanged
+        self.assertEqual(float(out[5, 28]), 0.0)            # a part barely in front hides nothing
+        self.assertLess(float(out[39, 11]), -1e8)           # empty stays empty
+        np.testing.assert_array_equal(orbit_vdtm._spread_occluders(zb, part, 3, skip=(1,)), zb)
+        np.testing.assert_array_equal(orbit_vdtm._spread_occluders(zb, part, 0), zb)
 
     def test_the_head_takes_one_painting_where_the_body_mixes_two(self) -> None:
         tpl = load_template("lineup-front")

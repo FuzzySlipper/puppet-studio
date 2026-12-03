@@ -126,6 +126,7 @@ in vec4 v_fallback_rgba;
 uniform vec4 u_cam_dir_sharp;
 uniform float u_head_sharpness;    // view sharpness on the head bone; 0 = shade the head like the body
 uniform float u_lock_body;         // 1 = the whole figure takes one painting at a time, as the head does
+uniform float u_trim;              // 1 = facing a painted view, cut the mesh back to that painting's outline
 uniform vec4 u_asset_params;       // x=num_views, y=z_min, z=z_max, w=occ_bias
 uniform vec4 u_view_dir_ortho[32];
 uniform vec4 u_view_right_loc[32];
@@ -205,6 +206,10 @@ void main() {
   vec3 h_col1 = vec3(0.0);
   vec3 h_col2 = vec3(0.0);
 
+  // The painting the camera is nearest to, and whether this pixel is mesh that overshoots it.
+  float top_align = -1.0;
+  float top_overshoot = -1.0;        // how far out past that painting's outline, 0..1; -1 = not overshoot
+
   for (int c = 0; c < 32; c++) {
     if (c >= num_views) break;
     vec3 v_dir = u_view_dir_ortho[c].xyz;
@@ -250,6 +255,13 @@ void main() {
     bool in_margin = unoccluded && in_bounds && !in_paint && texel.a > 0.0157;
     float h_l = u_head_sharpness * log(max(align, 1e-4))
               + (is_valid ? 0.0 : (in_margin ? -10.0 : (in_paint ? -1.0e4 : -2.0e4)));
+    if (align > top_align) {
+      top_align = align;
+      // Mesh in front with no paint from this painting is overshoot: marked margin says how far out,
+      // and anything beyond the marks is furthest out and is cut first.
+      top_overshoot = (unoccluded && !in_paint)
+        ? (in_margin ? clamp((texel.a * 255.0 - 6.0) / 54.0, 0.0, 1.0) : 1.0) : -1.0;
+    }
     if (h_l > h_l1) {
       h_l2 = h_l1;
       h_col2 = h_col1;
@@ -274,6 +286,15 @@ void main() {
         n_col2 = texel.rgb;
       }
     }
+  }
+
+  // Facing a painted view, the painting's own outline is the truth and the mesh's invented shape
+  // beyond it is not: that sliver is cut away, so the figure has the painting's crisp silhouette.
+  // The cut works from the outside in. It is complete within 3 degrees of the view and gone by 7.5
+  // (halfway to the next painting), so the outline grows smoothly back to the mesh's as it turns.
+  if (u_trim > 0.0 && top_overshoot >= 0.0) {
+    float trim = u_trim * smoothstep(0.99144, 0.99863, top_align);
+    if (trim > 0.0 && top_overshoot >= 1.0 - trim) discard;
   }
 
   float w_sum = max(sc1 + max(sc2, 0.0), 1e-12);
@@ -803,6 +824,7 @@ void main() {
         camDirSharp: gl.getUniformLocation(prog, 'u_cam_dir_sharp'),
         headSharpness: gl.getUniformLocation(prog, 'u_head_sharpness'),
         lockBody: gl.getUniformLocation(prog, 'u_lock_body'),
+        trim: gl.getUniformLocation(prog, 'u_trim'),
         boneQr: gl.getUniformLocation(prog, 'u_bone_qr'),
         boneQd: gl.getUniformLocation(prog, 'u_bone_qd'),
         assetParams: gl.getUniformLocation(prog, 'u_asset_params'),
@@ -824,7 +846,7 @@ void main() {
       // State
       this.body = null;
       this.head = null;
-      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0, headSharpness: HEAD_SHARPNESS, lockBody: 0.0 };
+      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0, headSharpness: HEAD_SHARPNESS, lockBody: 0.0, trim: 1.0 };
       // false = bilinear colour (smooth when zoomed in), true = nearest (each texel a hard square).
       this.pixelTexels = false;
       this.bg = [34 / 255, 38 / 255, 46 / 255, 1.0];
@@ -1149,6 +1171,11 @@ void main() {
       this.camera.lockBody = on ? 1.0 : 0.0;
     }
 
+    /** Facing a painted view, cut mesh that overshoots that painting back to its outline (true). */
+    setTrim(on) {
+      this.camera.trim = on ? 1.0 : 0.0;
+    }
+
     /** Turn the camera to the painted view nearest to it, at the paintings' own pitch. */
     snapToPaintedView() {
       const h = this.body ? this.body.parsed.header : null;
@@ -1290,6 +1317,7 @@ void main() {
       gl.uniform4f(this.u.camDirSharp, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2], this.camera.sharpness);
       gl.uniform1f(this.u.headSharpness, this.camera.headSharpness);
       gl.uniform1f(this.u.lockBody, this.camera.headSharpness > 0.0 ? this.camera.lockBody : 0.0);
+      gl.uniform1f(this.u.trim, this.camera.trim);
       gl.uniform4fv(this.u.boneQr, bones.qr);
       gl.uniform4fv(this.u.boneQd, bones.qd);
       gl.uniform4f(this.u.faceEyeCells, eyeCell, eyeCell, 0.0, this.face.enabled ? this.face.strength : 0.0);

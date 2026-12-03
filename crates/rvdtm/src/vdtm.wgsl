@@ -21,7 +21,8 @@ struct FrameUniforms {
     // x = cos(view_fade_lo), y = cos(view_fade_hi), z = norm_fade_lo, w = norm_fade_hi
     face_angles: vec4<f32>,
     // x = view sharpness on the head bone (0 = shade the head like the body);
-    // y = 1 when the whole figure takes one painting at a time, as the head does; zw unused
+    // y = 1 when the whole figure takes one painting at a time, as the head does;
+    // z = 1 to cut the mesh back to a painting's outline when facing that painted view; w unused
     blend: vec4<f32>,
 }
 
@@ -172,6 +173,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var h_col1 = vec3<f32>(0.0);
     var h_col2 = vec3<f32>(0.0);
 
+    // The painting the camera is nearest to, and whether this pixel is mesh that overshoots it.
+    var top_align = -1.0;
+    var top_overshoot = -1.0; // how far out past that painting's outline, 0..1; -1 = not overshoot
+
     for (var c = 0u; c < num_views; c = c + 1u) {
         let vc = asset.views[c];
         let v_dir = vc.v_to_cam_ortho.xyz;
@@ -217,6 +222,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let in_margin = unoccluded && in_bounds && !in_paint && texel.a > 0.0157;
         let cannot_show = select(select(-2.0e4, -1.0e4, in_paint), -10.0, in_margin);
         let h_l = head_sharpness * log(max(align, 1e-4)) + select(cannot_show, 0.0, is_valid);
+        if align > top_align {
+            top_align = align;
+            // Mesh in front with no paint from this painting is overshoot: marked margin says how
+            // far out, and anything beyond the marks is furthest out and is cut first.
+            let how_far = select(1.0, clamp((texel.a * 255.0 - 6.0) / 54.0, 0.0, 1.0), in_margin);
+            top_overshoot = select(-1.0, how_far, unoccluded && !in_paint);
+        }
         if h_l > h_l1 {
             h_l2 = h_l1;
             h_col2 = h_col1;
@@ -240,6 +252,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 n_sc2 = n_score;
                 n_col2 = texel.rgb;
             }
+        }
+    }
+
+    // Facing a painted view, the painting's own outline is the truth and the mesh's invented shape
+    // beyond it is not: that sliver is cut away, so the figure has the painting's crisp silhouette.
+    // The cut works from the outside in. It is complete within 3 degrees of the view and gone by
+    // 7.5 (halfway to the next painting), so the outline grows smoothly back to the mesh's as it turns.
+    if frame.blend.z > 0.0 && top_overshoot >= 0.0 {
+        let trim = frame.blend.z * smoothstep(0.99144, 0.99863, top_align);
+        if trim > 0.0 && top_overshoot >= 1.0 - trim {
+            discard;
         }
     }
 

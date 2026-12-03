@@ -219,6 +219,9 @@
           <button id="btn-body-lock" class="btn" style="flex:1" title="The whole figure takes one painting at a time, not only the head. Facing a painted view at rest it is that painting exactly. Each limb changes painting as it turns instead of gliding between two.">One Painting Everywhere</button>
           <button id="btn-snap-view" class="btn" style="flex:1" title="Turn the camera to the nearest painted view, at the paintings' own pitch.">Snap to Painted View</button>
         </div>
+        <div class="btn-row">
+          <button id="btn-trim" class="btn active" style="flex:1" title="Facing a painted view, mesh that pokes out past that painting's outline is cut away, so the figure has the painting's own crisp silhouette. The mesh's shape grows back from the outline between 3 and 7.5 degrees off the view.">Trim to Painting When Facing It</button>
+        </div>
         <label class="field">
           <span>Inspect Mode</span>
           <select id="sel-debug">
@@ -466,6 +469,12 @@
         vp.setBodyLock(on);
       };
       document.getElementById('btn-snap-view').onclick = () => vp.snapToPaintedView();
+      const btnTrim = document.getElementById('btn-trim');
+      btnTrim.onclick = () => {
+        const on = !btnTrim.classList.contains('active');
+        btnTrim.classList.toggle('active', on);
+        vp.setTrim(on);
+      };
       const btnPixelTexels = document.getElementById('btn-pixel-texels');
       btnPixelTexels.onclick = () => {
         const on = !btnPixelTexels.classList.contains('active');

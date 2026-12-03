@@ -80,6 +80,9 @@ enum Commands {
         /// The whole figure takes one painting at a time, not only the head.
         #[arg(long)]
         lock_body: bool,
+        /// Keep mesh that overshoots a painting's outline even when facing that painted view.
+        #[arg(long)]
+        no_trim: bool,
         /// Optional straight-on face fusion eye/brow cell index (default 0).
         #[arg(long, default_value_t = 0)]
         face_eye: u32,
@@ -188,6 +191,7 @@ fn main() -> Result<()> {
             sharpness,
             head_sharpness,
             lock_body,
+            no_trim,
             face_eye,
             face_mouth,
             no_face,
@@ -209,6 +213,7 @@ fn main() -> Result<()> {
             sharpness,
             head_sharpness,
             lock_body,
+            no_trim,
             face_eye,
             face_mouth,
             no_face,

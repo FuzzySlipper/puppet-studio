@@ -1290,7 +1290,9 @@ def _carry_paint_outward(
     backdrop, so the colour carried out is taken from a few pixels inside the edge, and rim
     texels that have gone greener than their red and blue are pulled back to them.
 
-    `covers` marks the margin texels where that carried colour may stand in for paint: where the
+    `covers` is 0 except on the margin texels where that carried colour may stand in for paint,
+    where it is how far out the texel lies, from just above 0 at the outline to 1 at the margin's
+    edge. Those are the texels where the
     proxy's surface there is the same body part as the surface the colour came from (`region`,
     the proxy's part id from this view on the same grid, negative where it is absent) and within
     `PAINT_MARGIN_DEPTH_M` of it in depth (`depth`, likewise, very negative where absent). That is
@@ -1300,7 +1302,7 @@ def _carry_paint_outward(
 
     fg = arr[..., 3] > 200.0
     rgb = arr[..., :3].copy()
-    covers = np.zeros(fg.shape, dtype=bool)
+    covers = np.zeros(fg.shape, dtype=np.float32)
     if not fg.any() or fg.all():
         return rgb, covers
     # Far enough in to be past the backdrop's tint and the dark outline most paintings end on.
@@ -1326,8 +1328,35 @@ def _carry_paint_outward(
         here = depth[margin]
         source = depth[idx[0][margin], idx[1][margin]]
         same_part = (region[margin] >= 0) & (region[margin] == region[idx[0][margin], idx[1][margin]])
-        covers[margin] = same_part & (here > -1e8) & (source > -1e8) & (np.abs(here - source) <= PAINT_MARGIN_DEPTH_M)
+        ok = same_part & (here > -1e8) & (source > -1e8) & (np.abs(here - source) <= PAINT_MARGIN_DEPTH_M)
+        covers[margin] = np.where(ok, np.clip(dist_fg[margin] / max(margin_px, 1e-6), 1e-3, 1.0), 0.0)
     return rgb, covers
+
+
+def _spread_occluders(zb: np.ndarray, part: np.ndarray, radius_px: int, skip: tuple[int, ...] = ()) -> np.ndarray:
+    """A view's rest depth with every body part's depth spread outward over what lies behind it.
+
+    A painting's arm never sits exactly where the proxy's arm does: the painted hand is a few
+    centimetres off, and that much of it lands on the thigh behind, which the plain depth test
+    calls visible. So, for the occlusion test only, each part's depth is carried `radius_px`
+    past its outline wherever the surface there is another part at least `OCCLUDER_GAP_M` behind.
+    That strip then counts as hidden in this view and takes its paint from a view that sees it
+    clear of the limb. `zb` is depth toward the camera, `-1e9` where empty; `part` is -1 there.
+    Parts in `skip` are not spread: a head's would take the neck under the chin away from the
+    one painting that shows it whole."""
+    from scipy.ndimage import maximum_filter
+
+    out = zb.copy()
+    if radius_px < 1:
+        return out
+    size = 2 * int(radius_px) + 1
+    for k in np.unique(part[part >= 0]):
+        if int(k) in skip:
+            continue
+        zk = maximum_filter(np.where(part == k, zb, -1e9), size=size)
+        take = (part >= 0) & (part != k) & (zk > zb + OCCLUDER_GAP_M)
+        out[take] = np.maximum(out[take], zk[take])
+    return out
 
 
 def _bake_fallback_volume_rgba(
@@ -1371,10 +1400,15 @@ def _bake_fallback_volume_rgba(
 # five degrees of every fifteen. Matches `HEAD_SHARPNESS` in `crates/rvdtm` and the web viewer.
 HEAD_SHARPNESS = 800.0
 # A pack marks the margin texels where a painting's carried-out edge colour may stand in for
-# paint with this alpha (of 255), far below the 0.25 that counts as paint; other margin texels are
-# held at or below PAINT_MARGIN_ALPHA_OFF so filtering cannot lift them over the shaders' cut at 4.
+# paint with an alpha (of 255) that rises from PAINT_MARGIN_ALPHA at the painting's outline to
+# PAINT_MARGIN_ALPHA_FAR at the margin's outer edge, all below the 0.25 that counts as paint. Other
+# margin texels are held at or below PAINT_MARGIN_ALPHA_OFF, under the shaders' cut at 4.
 PAINT_MARGIN_ALPHA = 6.0
+PAINT_MARGIN_ALPHA_FAR = 60.0
 PAINT_MARGIN_ALPHA_OFF = 2.0
+# How far past its outline a body part hides what is behind it, and how far behind that must be.
+OCCLUDER_SPREAD_M = 0.035
+OCCLUDER_GAP_M = 0.05
 # How far apart in depth the proxy's surface and the surface an edge colour came from may be.
 PAINT_MARGIN_DEPTH_M = 0.04
 # Log-score cost of a painting's marked margin under the one-painting rule. At sharpness 800 a
@@ -1505,11 +1539,14 @@ class OrbitVDTMProxy:
         self.depth_res = int(depth_res)
         self.view_rgba: list[np.ndarray] = []
         self.view_zbuf: list[np.ndarray] = []
+        # The same depth with each part's spread over what is behind it; what occlusion is tested against.
+        self.view_zocc: list[np.ndarray] = []
         self.view_rgb_filled: list[np.ndarray] = []
         margin_covers: list[np.ndarray] = []
         # The proxy's body part under each depth texel of each view, -1 where there is none.
         self.view_part: list[np.ndarray] = []
         tri_part = self._vertex_parts()[self.F[:, 0]]
+        head_part = next(i for i, members in enumerate(self.rig.regions.values()) if self.rig.head_bone in members)
 
         from scipy.ndimage import distance_transform_edt
 
@@ -1525,15 +1562,17 @@ class OrbitVDTMProxy:
             self.view_zbuf.append(zb)
             part = np.where(tri >= 0, tri_part[np.maximum(tri, 0)], -1).astype(np.int16)
             self.view_part.append(part)
+            spread_px = int(round(OCCLUDER_SPREAD_M / float(cam["ortho_scale"]) * self.depth_res))
+            self.view_zocc.append(_spread_occluders(zb, part, spread_px, skip=(head_part,)))
             to_depth = np.clip(np.round(np.linspace(0, self.depth_res - 1, self.tex_res)).astype(np.int32), 0, self.depth_res - 1)
             grid = np.ix_(to_depth, to_depth)
             filled, covers = _carry_paint_outward(arr, 10.0, zb[grid], part[grid])
             self.view_rgb_filled.append(filled)
-            margin_covers.append(covers)
+            margin_covers.append(covers > 0.0)
 
         self.view_rgb_stack = np.stack(self.view_rgb_filled, axis=0)  # (C, H, W, 3)
         self.view_alpha_stack = np.stack([a[..., 3] / 255.0 for a in self.view_rgba], axis=0)  # (C, H, W)
-        self.view_z_stack = np.stack(self.view_zbuf, axis=0)  # (C, D, D)
+        self.view_z_stack = np.stack(self.view_zocc, axis=0)  # (C, D, D)
         # Where a painting's carried-out edge colour may stand in for paint (C, H, W).
         self.view_margin_stack = np.stack(margin_covers, axis=0)
         self.fallback_rgb = compute_vertex_fallback_colors(
@@ -2287,14 +2326,17 @@ def export_rvdtm(
         out_rgba[..., :3], covers = _carry_paint_outward(
             arr, max(10.0, 10.0 * tex_h / 256.0), zb_crop[np.ix_(ys_t, xs_t)], part_crop[np.ix_(ys_t, xs_t)],
         )
-        faint = (arr[..., 3] < 0.25 * 255.0) & ~covers
+        marked = covers > 0.0
+        faint = (arr[..., 3] < 0.25 * 255.0) & ~marked
         out_rgba[faint, 3] = np.minimum(out_rgba[faint, 3], PAINT_MARGIN_ALPHA_OFF)
-        out_rgba[covers, 3] = np.maximum(out_rgba[covers, 3], PAINT_MARGIN_ALPHA)
+        # The mark also says how far out the texel is, so a shader can cut overshoot from the outside in.
+        out_rgba[marked, 3] = PAINT_MARGIN_ALPHA + (PAINT_MARGIN_ALPHA_FAR - PAINT_MARGIN_ALPHA) * covers[marked]
         buf_c = io.BytesIO()
         Image.fromarray(out_rgba.clip(0, 255).astype(np.uint8), "RGBA").save(buf_c, format="PNG", optimize=True)
         view_color_chunks.append(_append_chunk(buf_c.getvalue()))
 
-        # Encode the depth crop as lossless 16-bit PNG (0 = background)
+        # Encode the occlusion depth (each part spread over what is behind it) as lossless 16-bit PNG (0 = background)
+        zb_crop = proxy.view_zocc[ci][dy0:dy1, dx0:dx1]
         ys_d = np.clip(np.round(np.linspace(0, zb_crop.shape[0] - 1, depth_h)).astype(np.int32), 0, zb_crop.shape[0] - 1)
         xs_d = np.clip(np.round(np.linspace(0, zb_crop.shape[1] - 1, depth_w)).astype(np.int32), 0, zb_crop.shape[1] - 1)
         zb_rs = zb_crop[np.ix_(ys_d, xs_d)]

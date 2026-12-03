@@ -207,6 +207,7 @@ pub fn cmd_vdtm_render(
     sharpness: f32,
     head_sharpness: f32,
     lock_body: bool,
+    no_trim: bool,
     face_eye: u32,
     face_mouth: u32,
     no_face: bool,
@@ -227,6 +228,7 @@ pub fn cmd_vdtm_render(
     cam.sharpness = sharpness;
     cam.head_sharpness = head_sharpness;
     cam.lock_body = lock_body;
+    cam.trim_overshoot = !no_trim;
     let pose = eval_pose(&asset, clip, time_sec, blend_clip, blend_time, blend_weight);
     let target = renderer.create_offscreen_target(size, size);
     let face_ctl = if no_face {
