@@ -230,3 +230,23 @@ def test_poselock_ref_maps_prompts_graphs_and_rgba_chroma_preservation(tmp_path:
     alpha = np.asarray(keyed.getchannel("A"))
     assert int(alpha[16, 16]) == 255
     assert int(alpha[0, 0]) == 0
+
+
+def test_flat_mannequin_feet_and_relaxed_orbit_prompt():
+    from puppet_studio.mannequin import mannequin_to_primitives
+    from puppet_studio.orbit import compose_orbit_prompt
+
+    doc = mannequin_from_preset("humanoid-neutral")
+    assert doc["hands"] == "relaxed"
+    assert float(doc.get("hand_turn_deg", 0.0)) == 0.0
+    _, prims = mannequin_to_primitives(doc)
+    # Find the horizontal foot sole capsules (those spanning forward in Z from heel to toe)
+    soles = [p for p in prims if p["kind"] == "capsule" and p["part"].startswith("shin_") and abs(p["b"][2] - p["a"][2]) > 0.08]
+    assert len(soles) == 2
+    for s in soles:
+        heel_bottom = float(s["a"][1] - s["r0"])
+        toe_bottom = float(s["b"][1] - s["r1"])
+        assert abs(heel_bottom - toe_bottom) < 1e-6, f"foot sole not flat: heel={heel_bottom} toe={toe_bottom}"
+
+    op = compose_orbit_prompt("adventurer", hands="relaxed", hand_turn_deg=0.0)
+    assert "palms facing inward" in op and "thumbs pointing forward" in op

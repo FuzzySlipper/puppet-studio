@@ -337,7 +337,7 @@ def generate_proxy_mesh(
     steps: int = 20,
     resolution: int = 304,
     target_tris: int = 20000,
-    voxel_div: float = 160.0,
+    voxel_div: float | None = None,
     thicken: float = 1.0,
     pitch_correct: bool = True,
     four_view: bool = True,
@@ -348,7 +348,13 @@ def generate_proxy_mesh(
     pitch-corrected 4-cardinal orbit cutouts and voxel-remesh in Blender for clean sliver-free triangles.
 
     `remesh_only` skips the GPU step and remeshes the kept `proxy_raw.glb` again (no `host` needed),
-    for trying another `voxel_div` or `thicken` on the same reconstruction."""
+    for trying another `voxel_div` or `thicken` on the same reconstruction. When `voxel_div` is omitted,
+    defaults to `320` for mannequins with five-fingered `relaxed` hands (preventing mitten fusion) and
+    `160` otherwise."""
+    if voxel_div is None:
+        m_path = char_dir / ORBIT_DIR / "guide" / "mannequin.json"
+        m_hands = json.loads(m_path.read_text()).get("hands", "") if m_path.is_file() else ""
+        voxel_div = 320.0 if m_hands == "relaxed" else 160.0
     if remesh_only:
         return _remesh_only(char_dir, target_tris=target_tris, voxel_div=voxel_div, thicken=thicken)
     b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")

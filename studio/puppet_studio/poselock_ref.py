@@ -628,6 +628,12 @@ def generate_poselock_reference(
         "size": [width, height],
         "mannequin_sha": mannequin_sha,
     }
+    orbit_style = (
+        "classic 1980s/1990s paperback pulp fantasy opaque matte gouache and dry-brush oil painting style "
+        "with subtle soft dark-umber painted edges and warm painterly tonal modeling"
+        if finish == "warm-pulp"
+        else "clean dark-umber pen-and-ink contour lines with flat opaque matte gouache washes"
+    )
     record["style"] = {
         "id": STYLE_ID,
         "description": (
@@ -635,6 +641,7 @@ def generate_poselock_reference(
             f"Krea 2 Turbo img2img (denoise {s2_denoise}) with house-trained {STYLE_LORA} @ {style_strength}"
             + (f" + RetroInk @ {retro_strength}" if retro_strength > 0 else "")
         ),
+        "orbit_style": orbit_style,
         "stage1_unet": QWEN_UNET,
         "stage1_controlnet": QWEN_CTRL_PATCH,
         "unet": KREA_UNET,

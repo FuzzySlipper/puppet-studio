@@ -419,14 +419,37 @@ def fit_humanoid_joints_to_mesh(V: np.ndarray, guide: dict[str, np.ndarray]) -> 
             kn_sl = V[(np.abs(V[:, 1] - kn_y) < 0.035) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.26)]
             if len(kn_sl) >= 8:
                 accept(f"{side}_knee", np.array([float(kn_sl[:, 0].mean()), kn_y, float(kn_sl[:, 2].mean())], dtype=np.float64), max_dist=0.10, max_dy=0.08)
-            ank_sl = V[(np.abs(V[:, 1] - ank_y) < 0.03) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.28)]
+            # Anchor ankle Z on the lower shin/heel column (just above the instep flare) so boot vamps
+            # don't pull the ankle joint forward or unevenly between left and right feet.
+            ank_sl = V[(V[:, 1] >= ymin + 0.075) & (V[:, 1] <= ymin + 0.135) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.28)]
             if len(ank_sl) >= 8:
                 accept(f"{side}_ankle", np.array([float(ank_sl[:, 0].mean()), ank_y, float(ank_sl[:, 2].mean())], dtype=np.float64), max_dist=0.10, max_dy=0.06)
             foot_sl = V[(V[:, 1] < ymin + 0.075) & ((V[:, 0] - x_mid) * sgn > 0.01) & ((V[:, 0] - x_mid) * sgn < 0.32)]
             if len(foot_sl) >= 8:
                 z_th = float(np.percentile(foot_sl[:, 2], 88))
                 toe_pts = foot_sl[foot_sl[:, 2] >= z_th]
-                accept(f"{side}_toe", np.array([float(toe_pts[:, 0].mean()), ymin + 0.018, float(toe_pts[:, 2].mean())], dtype=np.float64), max_dist=0.12, max_dy=0.06)
+                accept(f"{side}_toe", np.array([float(toe_pts[:, 0].mean()), ymin + 0.022, float(toe_pts[:, 2].mean())], dtype=np.float64), max_dist=0.12, max_dy=0.06)
+
+        # Bilateral foot symmetry for neutral standing poses: keep left/right ankles & toes level in Y/Z
+        # and prevent noisy single-boot mesh bumps from twisting one foot bone sideways.
+        ra, la = out["r_ankle"], out["l_ankle"]
+        rt, lt = out["r_toe"], out["l_toe"]
+        if abs(float(ra[2] - la[2])) <= 0.05 and abs(float(rt[2] - lt[2])) <= 0.05:
+            ank_z = 0.5 * float(ra[2] + la[2])
+            ank_y_sym = 0.5 * float(ra[1] + la[1])
+            toe_z = 0.5 * float(rt[2] + lt[2])
+            toe_y_sym = 0.5 * float(rt[1] + lt[1])
+            ra[1], la[1] = ank_y_sym, ank_y_sym
+            ra[2], la[2] = ank_z, ank_z
+            rt[1], lt[1] = toe_y_sym, toe_y_sym
+            rt[2], lt[2] = toe_z, toe_z
+            # If the guide asks for straight parallel feet, keep fitted toe X aligned with ankle X
+            # when the raw mesh toes only drift slightly (< 3.5 cm) due to boot sculpting noise.
+            if abs(float(guide["r_toe"][0] - guide["r_ankle"][0])) < 0.015 and abs(float(guide["l_toe"][0] - guide["l_ankle"][0])) < 0.015:
+                if abs(float(rt[0] - ra[0])) < 0.035:
+                    rt[0] = ra[0]
+                if abs(float(lt[0] - la[0])) < 0.035:
+                    lt[0] = la[0]
 
     return out
 

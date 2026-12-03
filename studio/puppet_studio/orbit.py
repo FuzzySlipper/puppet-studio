@@ -92,9 +92,12 @@ def _character_defaults(char_dir: Path) -> dict[str, Any]:
     subject = gen.get("subject") or cfg.get("name") or char_dir.name
     style_desc = ""
     if isinstance(gen.get("style"), dict):
-        prefix = gen["style"].get("prefix", "")
-        suffix = gen["style"].get("suffix", "")
-        style_desc = ", ".join(p.strip(" ,") for p in (prefix, suffix) if p)
+        if gen["style"].get("orbit_style"):
+            style_desc = str(gen["style"]["orbit_style"]).strip()
+        else:
+            prefix = gen["style"].get("prefix", "")
+            suffix = gen["style"].get("suffix", "")
+            style_desc = ", ".join(p.strip(" ,") for p in (prefix, suffix) if p)
 
     source = None
     if (char_dir / "source.png").exists():
@@ -126,6 +129,7 @@ def compose_orbit_prompt(
     pitch_deg: float = DEFAULT_PITCH,
     lighting: str = "even",
     hands: str = "fists",
+    hand_turn_deg: float = 0.0,
     style_desc: str = "",
     has_back: bool = False,
     backdrop_name: str = "bright green",
@@ -141,10 +145,21 @@ def compose_orbit_prompt(
         if lighting == "even"
         else "fixed soft studio lighting"
     )
-    hand_phrase = {
-        "fists": "clenched empty hands",
-        "relaxed": "empty open hands hanging exactly as in <Video 1> and <Picture 1>, fingers straight and slightly apart",
-    }.get(hands, "relaxed open empty hands")
+    if hands == "relaxed":
+        if abs(hand_turn_deg) <= 22.0:
+            hand_phrase = (
+                "empty relaxed hands hanging with palms facing inward toward the thighs, "
+                "thumbs pointing forward, and fingers together and gently curled exactly as in <Video 1> and <Picture 1>"
+            )
+        else:
+            hand_phrase = (
+                "empty relaxed hands hanging naturally with fingers together and gently curled "
+                "at the exact wrist angle shown in <Video 1> and <Picture 1>"
+            )
+    else:
+        hand_phrase = {
+            "fists": "clenched empty hands",
+        }.get(hands, "relaxed open empty hands")
     back_phrase = (
         " <Picture 2> is the approved back appearance."
         if has_back
@@ -393,11 +408,14 @@ def run_orbit(
             prompt_text = pfile.read_text().strip()
         else:
             info = _character_defaults(char_dir)
+            m_path = guide_dir / "mannequin.json"
+            m_doc = json.loads(m_path.read_text()) if m_path.is_file() else {}
             prompt_text = compose_orbit_prompt(
                 info["subject"],
                 pitch_deg=float(cam_doc.get("pitch_deg", DEFAULT_PITCH)),
                 lighting=str(cam_doc.get("lighting", "even")),
-                hands=str(cam_doc.get("hands", "fists")),
+                hands=str(m_doc.get("hands", cam_doc.get("hands", "fists"))),
+                hand_turn_deg=float(m_doc.get("hand_turn_deg", 0.0)),
                 style_desc=info["style_desc"],
                 has_back=len(ref_paths) > 1,
             )

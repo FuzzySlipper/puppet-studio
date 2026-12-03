@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     o_vp.add_argument("--steps", type=int, default=20)
     o_vp.add_argument("--resolution", type=int, default=304)
     o_vp.add_argument("--tris", type=int, default=20000, help="Target triangle count after Blender voxel remesh (0 keeps raw mesh)")
-    o_vp.add_argument("--voxel-div", type=float, default=160.0, help="Voxel remesh divisor h/voxel_div (default 160 ≈ 1.1 cm; higher preserves finer clearances)")
+    o_vp.add_argument("--voxel-div", type=float, default=None, help="Voxel remesh divisor h/voxel_div (auto: 320 for relaxed 5-fingered hands, 160 otherwise)")
     o_vp.add_argument("--thicken", type=float, default=1.0, help="Thicken the raw surface by this many voxels before the remesh so thin cloaks and hems are not left full of holes (0 turns it off)")
     o_vp.add_argument("--remesh-only", action="store_true", help="Remesh the kept proxy_raw.glb again with --voxel-div/--thicken/--tris; no GPU or --comfy needed")
     o_vp.add_argument("--refine", action="store_true", help="After the proxy is built, run a second pass: redraw the orbit guide from the proxy's own shape, run the orbit again on it and cut a new bank, so the paintings fit the mesh. The proxy is kept; the first pass is set aside in orbit/pass1/")

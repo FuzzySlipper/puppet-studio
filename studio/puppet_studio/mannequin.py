@@ -70,20 +70,20 @@ HUMANOID_BONES = (
 )
 
 DEFAULT_PROPORTIONS: dict[str, float] = {
-    "head_rx": 0.098,
-    "head_ry": 0.118,
-    "head_rz": 0.106,
-    "neck": 0.040,
-    "chest": 0.155,
-    "waist": 0.128,
-    "shoulder_bridge": 0.068,
+    "head_rx": 0.092,
+    "head_ry": 0.112,
+    "head_rz": 0.100,
+    "neck": 0.042,
+    "chest": 0.160,
+    "waist": 0.132,
+    "shoulder_bridge": 0.070,
     "pauldron": 0.068,
-    "upperarm": 0.044,
-    "forearm": 0.036,
-    "fist": 0.042,
-    "thigh": 0.068,
-    "shin": 0.048,
-    "foot": 0.038,
+    "upperarm": 0.048,
+    "forearm": 0.039,
+    "fist": 0.040,
+    "thigh": 0.074,
+    "shin": 0.052,
+    "foot": 0.040,
 }
 
 DEFAULT_FRAMING: dict[str, Any] = {
@@ -100,31 +100,32 @@ DEFAULT_FRAMING: dict[str, Any] = {
 
 def _base_humanoid_joints() -> dict[str, list[float]]:
     return {
-        "head": [0.0, 1.56, 0.0],
-        "neck": [0.0, 1.40, 0.0],
-        "r_shoulder": [-0.19, 1.34, 0.0],
-        "r_elbow": [-0.28, 1.08, -0.02],
-        "r_wrist": [-0.36, 0.84, 0.04],
-        "l_shoulder": [0.19, 1.34, 0.0],
-        "l_elbow": [0.28, 1.08, -0.02],
-        "l_wrist": [0.36, 0.84, 0.04],
-        "r_hip": [-0.10, 0.89, 0.0],
-        "r_knee": [-0.105, 0.48, 0.02],
-        "r_ankle": [-0.105, 0.08, -0.02],
-        "r_toe": [-0.105, 0.02, 0.11],
-        "l_hip": [0.10, 0.89, 0.0],
-        "l_knee": [0.105, 0.48, 0.02],
-        "l_ankle": [0.105, 0.08, -0.02],
-        "l_toe": [0.105, 0.02, 0.11],
+        "head": [0.0, 1.58, 0.0],
+        "neck": [0.0, 1.42, 0.0],
+        "r_shoulder": [-0.195, 1.35, 0.0],
+        "r_elbow": [-0.29, 1.09, -0.015],
+        "r_wrist": [-0.375, 0.85, 0.035],
+        "l_shoulder": [0.195, 1.35, 0.0],
+        "l_elbow": [0.29, 1.09, -0.015],
+        "l_wrist": [0.375, 0.85, 0.035],
+        "r_hip": [-0.105, 0.895, 0.0],
+        "r_knee": [-0.115, 0.475, 0.015],
+        "r_ankle": [-0.115, 0.07, -0.015],
+        "r_toe": [-0.115, 0.032, 0.115],
+        "l_hip": [0.105, 0.895, 0.0],
+        "l_knee": [0.115, 0.475, 0.015],
+        "l_ankle": [0.115, 0.07, -0.015],
+        "l_toe": [0.115, 0.032, 0.115],
     }
 
 
 PRESETS: dict[str, dict[str, Any]] = {
     "humanoid-neutral": {
-        "label": "Humanoid Neutral (A-pose)",
+        "label": "Humanoid Neutral (A-pose, palm-inward hands)",
         "archetype": "humanoid",
         "height_m": 1.72,
-        "hands": "fists",
+        "hands": "relaxed",
+        "hand_turn_deg": 0.0,
         "joints": _base_humanoid_joints(),
         "proportions": dict(DEFAULT_PROPORTIONS),
         "primitives": [],
@@ -620,12 +621,21 @@ def mannequin_to_primitives(doc: dict[str, Any]) -> tuple[dict[str, np.ndarray],
         else:
             add_cap(f"forearm_{side}", wr, wr + fa_dir * 0.085, p["forearm"] * 0.88, p["forearm"] * 0.65)
 
-    # Legs / hind legs
+    # Legs / hind legs (flat-footed sole resting level on floor plane + ankle-to-heel bridge)
     for side in ("r", "l"):
         hp, kn, ak, to = j[f"{side}_hip"], j[f"{side}_knee"], j[f"{side}_ankle"], j[f"{side}_toe"]
         add_cap(f"thigh_{side}", hp + np.array([0.0, -0.02, 0.0]), kn, p["thigh"], p["thigh"] * 0.74)
         add_cap(f"shin_{side}", kn, ak, p["shin"], p["shin"] * 0.72)
-        add_cap(f"shin_{side}", ak + np.array([0.0, -0.012, -0.02]), to + np.array([0.0, 0.014, 0.0]), p["foot"], p["foot"] * 0.78)
+        if is_quad:
+            add_cap(f"shin_{side}", ak + np.array([0.0, -0.012, -0.02]), to + np.array([0.0, 0.014, 0.0]), p["foot"], p["foot"] * 0.78)
+        else:
+            r_heel = p["foot"]
+            r_toe = p["foot"] * 0.78
+            sole_y = float(min(ak[1] - r_heel, to[1] - r_toe))
+            heel_pt = np.array([ak[0], sole_y + r_heel, ak[2] - 0.02], dtype=np.float64)
+            toe_pt = np.array([to[0], sole_y + r_toe, to[2]], dtype=np.float64)
+            add_cap(f"shin_{side}", ak, heel_pt, p["shin"] * 0.72, r_heel * 0.92)
+            add_cap(f"shin_{side}", heel_pt, toe_pt, r_heel, r_toe)
 
     # Declarative img2threejs-style extra blockout primitives (antlers, wings, shields, staves, skirts)
     for ep in d["primitives"]:

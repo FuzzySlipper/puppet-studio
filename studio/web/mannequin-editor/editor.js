@@ -282,7 +282,17 @@ function buildPrimitivesFromDoc(doc) {
     const to = j[`${side}_toe`];
     addCap(`thigh_${side}`, hp.clone().add(new THREE.Vector3(0, -0.02, 0)), kn, p.thigh, p.thigh * 0.74);
     addCap(`shin_${side}`, kn, ak, p.shin, p.shin * 0.72);
-    addCap(`shin_${side}`, ak.clone().add(new THREE.Vector3(0, -0.012, -0.02)), to.clone().add(new THREE.Vector3(0, 0.014, 0)), p.foot, p.foot * 0.78);
+    if (isQuad) {
+      addCap(`shin_${side}`, ak.clone().add(new THREE.Vector3(0, -0.012, -0.02)), to.clone().add(new THREE.Vector3(0, 0.014, 0)), p.foot, p.foot * 0.78);
+    } else {
+      const rHeel = p.foot;
+      const rToe = p.foot * 0.78;
+      const soleY = Math.min(ak.y - rHeel, to.y - rToe);
+      const heelPt = new THREE.Vector3(ak.x, soleY + rHeel, ak.z - 0.02);
+      const toePt = new THREE.Vector3(to.x, soleY + rToe, to.z);
+      addCap(`shin_${side}`, ak, heelPt, p.shin * 0.72, rHeel * 0.92);
+      addCap(`shin_${side}`, heelPt, toePt, rHeel, rToe);
+    }
   }
 
   for (const ep of doc.primitives || []) {
