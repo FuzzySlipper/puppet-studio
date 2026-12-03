@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from puppet_studio.orbit_guide import prepare_reference_painting
-from puppet_studio.orbit_vdtm import register_cutout_head, solve_head_view_shift
+from puppet_studio.orbit_vdtm import FACE_CELLS, generate_vdtm_face, register_cutout_head, solve_head_view_shift
 
 
 def test_prepare_reference_painting_matches_guide_depth_bounds(tmp_path: Path):
@@ -78,3 +78,48 @@ def test_register_cutout_head_recovers_shift_and_preserves_shoulders():
     assert int(eye_patch[..., 0].min()) < 80
     # Lower chest / torso pixels must be 100% bit-exact untouched
     assert np.array_equal(w_arr[260:420, 180:330], rgba[260:420, 180:330])
+
+
+def test_generate_vdtm_face_rebuild_128px_uses_cached_styled_cells(tmp_path: Path):
+    import json
+
+    vdir = tmp_path / "orbit" / "vdtm"
+    cells_dir = vdir / "face_cells"
+    styled_dir = cells_dir / "styled"
+    styled_dir.mkdir(parents=True)
+    # Minimal placeholder proxy.glb + face_raw_ortho.png + face_calib.json
+    (vdir / "proxy.glb").write_bytes(b"glTF")
+    raw_head = np.full((512, 512, 3), (170, 128, 102), dtype=np.uint8)
+    Image.fromarray(raw_head, "RGB").save(vdir / "face_raw_ortho.png")
+    (vdir / "face_calib.json").write_text(
+        json.dumps({"center": [0.0, 1.6, 0.0], "ortho_scale": 0.31, "raw_center": [0.0, 1.6, 0.0], "raw_ortho_scale": 0.31})
+    )
+
+    # Create synthetic raw 512x512 Qwen cells (distinct blink eye diff + talk_ah mouth diff)
+    # and distinct cached styled cells (slightly warmer tint) to verify cached styled reuse.
+    base_raw = np.full((512, 512, 3), (175, 130, 100), dtype=np.uint8)
+    base_styled = np.full((512, 512, 3), (155, 118, 92), dtype=np.uint8)
+    for idx, (cname, _, _) in enumerate(FACE_CELLS):
+        r_arr = base_raw.copy()
+        s_arr = base_styled.copy()
+        if cname == "blink":
+            r_arr[180:210, 180:330] = (90, 60, 45)
+        elif cname in ("talk_ah", "talk_oh", "talk_ee"):
+            r_arr[285:325, 215:295] = (45, 25, 25)
+            s_arr[285:325, 215:295] = (40, 20, 20)
+        Image.fromarray(r_arr, "RGB").save(cells_dir / f"{idx:02d}_{cname}.png")
+        Image.fromarray(s_arr, "RGB").save(styled_dir / f"{idx:02d}_{cname}.png")
+
+    rep = generate_vdtm_face(tmp_path, rebuild_atlas=True, auto_register=False)
+    assert rep["atlas_size"] == [512, 256]
+    assert rep["style_pass"]["applied"] is True
+    assert rep["style_pass"]["source"] == "cached"
+    assert rep["harmonization"]["blur_sigma_px"] == 0.0
+    atlas = Image.open(vdir / "face_atlas.png")
+    assert atlas.size == (512, 256)
+
+    # Disabling style_pass packs raw cells and records applied=False
+    rep_raw = generate_vdtm_face(tmp_path, rebuild_atlas=True, auto_register=False, style_pass=False, cell_res=256)
+    assert rep_raw["atlas_size"] == [1024, 512]
+    assert rep_raw["style_pass"]["applied"] is False
+    assert rep_raw["style_pass"]["source"] == "none"

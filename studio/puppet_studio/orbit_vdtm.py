@@ -3735,6 +3735,105 @@ FACE_CELLS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+DEFAULT_FACE_PIXEL_LORA = "k2-pixel128.safetensors"
+
+# Concise per-cell expression cues used during the Krea 2 Turbo pixel/style harmonization pass
+# so per-cell img2img preserves open mouths, clenched teeth, closed blinks, and wide surprised eyes.
+FACE_STYLE_CUES: dict[str, str] = {
+    "neutral": "calm neutral expression with closed lips and steady eyes",
+    "blink": "relaxed natural blink with gently closed eyelids and closed lips",
+    "talk_ah": "speaking with open mouth showing upper teeth",
+    "talk_oh": "speaking with rounded pursed lips and small oval open mouth",
+    "talk_ee": "speaking with parted lips showing upper and lower teeth",
+    "smile": "warm friendly smile with gently crinkled eyes",
+    "angry": "fierce angry expression with furrowed eyebrows and clenched teeth frown",
+    "surprised": "shocked surprised expression with raised eyebrows, wide open eyes, and open mouth gasp",
+}
+
+
+def _stylize_face_cells_krea2(
+    cells_dir: Path,
+    comfy_host: str,
+    *,
+    seed: int = 7100,
+    denoise: float = 0.20,
+    style_strength: float = 0.50,
+    pixel_lora: str | None = DEFAULT_FACE_PIXEL_LORA,
+    pixel_strength: float = 0.45,
+    steps: int = 8,
+) -> list[np.ndarray]:
+    """Run a fast per-cell 512x512 Krea 2 Turbo img2img pass (house gouache style LoRA + optional
+    pixel-art LoRA) over the 8 Qwen face cells so they share the retro painterly/pixel texel look
+    of the surrounding VDTM body/hair while preserving every expression shape."""
+    from . import comfy
+    from .poselock_ref import KREA_CLIP, KREA_UNET, KREA_VAE, STYLE_LORA
+
+    styled_dir = cells_dir / "styled"
+    styled_dir.mkdir(parents=True, exist_ok=True)
+    use_pixel = bool(pixel_lora and pixel_lora.lower() != "none" and pixel_strength > 0.0)
+    use_style = style_strength > 0.0
+    styled_cells: list[np.ndarray] = []
+
+    for idx, (cname, _, _) in enumerate(FACE_CELLS):
+        src_path = cells_dir / f"{idx:02d}_{cname}.png"
+        if not src_path.exists():
+            raise FileNotFoundError(f"Missing raw face cell {src_path} for style pass.")
+        out_path = styled_dir / f"{idx:02d}_{cname}.png"
+        uploaded = comfy.upload(comfy_host, src_path)
+        cue = FACE_STYLE_CUES.get(cname, "expressive portrait")
+        pixel_phrase = "retro fantasy RPG pixel art character portrait, subtle pixel art clusters, " if use_pixel else "retro fantasy RPG character portrait, "
+        prompt = (
+            f"rd_gouache, {pixel_phrase}{cue}, chunky painterly gouache brushwork, "
+            "warm earthy palette, exact same face and expression"
+        )
+        g: dict[str, Any] = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": KREA_UNET, "weight_dtype": "default"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": KREA_CLIP, "type": "krea2", "device": "default"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": KREA_VAE}},
+        }
+        model_ref: list[Any] = ["1", 0]
+        if use_style:
+            g["4"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"model": model_ref, "lora_name": STYLE_LORA, "strength_model": float(style_strength)},
+            }
+            model_ref = ["4", 0]
+        if use_pixel:
+            g["5"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"model": model_ref, "lora_name": str(pixel_lora), "strength_model": float(pixel_strength)},
+            }
+            model_ref = ["5", 0]
+        g.update({
+            "6": {"class_type": "LoadImage", "inputs": {"image": uploaded}},
+            "7": {"class_type": "VAEEncode", "inputs": {"pixels": ["6", 0], "vae": ["3", 0]}},
+            "8": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+            "9": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["8", 0]}},
+            "10": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "model": model_ref,
+                    "positive": ["8", 0],
+                    "negative": ["9", 0],
+                    "latent_image": ["7", 0],
+                    # Fixed seed across all 8 cells keeps pixel/brush grain locked across visemes.
+                    "seed": int(seed),
+                    "steps": int(steps),
+                    "cfg": 1.0,
+                    "sampler_name": "euler",
+                    "scheduler": "simple",
+                    "denoise": float(denoise),
+                },
+            },
+            "11": {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["3", 0]}},
+            "12": {"class_type": "SaveImage", "inputs": {"images": ["11", 0], "filename_prefix": f"vdtm_face_style_{idx:02d}_{cname}"}},
+        })
+        comfy.run(comfy_host, g, out_path, timeout_s=90)
+        styled_cells.append(np.asarray(Image.open(out_path).convert("RGB"), dtype=np.uint8))
+
+    return styled_cells
+
+
 def _measure_face_feature_bounds(cells_rgb: list[np.ndarray]) -> dict[str, float] | None:
     """Measure empirical eye & mouth UV extents from expression-vs-neutral pixel diffs."""
     if len(cells_rgb) < 2:
@@ -3873,6 +3972,8 @@ def _harmonize_face_cells(
     skin_match: float = 0.80,
     detail_match: float = 0.55,
     feather_sigma: float = 14.0,
+    feat_bounds: dict[str, float] | None = None,
+    skip_blur: bool = False,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Harmonize generated face cells in skin tone, black-floor contrast, and brush sharpness
     to the surrounding VDTM head painting so straight-on fusion avoids pasted-on dissonance."""
@@ -3891,14 +3992,14 @@ def _harmonize_face_cells(
     gain = 1.0 + float(np.clip(skin_match, 0.0, 1.0)) * (raw_gain - 1.0)
 
     # Measure high-frequency edge sharpness ratio between VDTM head and generated portrait.
-    # When portrait ink is noticeably sharper than the surrounding VDTM head, apply gentle
-    # proportional micro-softening + ink black-floor harmonization controlled by `detail_match`.
+    # When portrait ink is noticeably sharper than the surrounding VDTM head (and not already
+    # stylized by the pixel/gouache pass), apply gentle proportional micro-softening.
     e_raw = _laplacian_energy(raw_resized)
     e_neu = max(_laplacian_energy(neu), 1e-4)
     sharp_ratio = e_neu / max(e_raw, 1e-4)
     dm = float(np.clip(detail_match, 0.0, 1.0))
     blur_sigma = 0.0
-    if dm > 0.01 and sharp_ratio > 1.15:
+    if not skip_blur and dm > 0.01 and sharp_ratio > 1.15:
         # Smooth, bounded softening: ~0.9-1.6 px at 512px (proportionally scaled to `res`)
         blur_sigma = min(2.1, 0.55 * math.log2(sharp_ratio) * dm * 1.45) * (res / 512.0)
 
@@ -3907,7 +4008,8 @@ def _harmonize_face_cells(
     # Subtle painterly contrast blending (keeps eyes/lips crisp while easing harsh cheek-to-ink contrast)
     contrast_keep = 1.0 - 0.14 * dm
 
-    feat_bounds = _measure_face_feature_bounds(cells_rgb)
+    if feat_bounds is None:
+        feat_bounds = _measure_face_feature_bounds(cells_rgb)
     alpha_f = _interior_face_alpha(res, feather_sigma=feather_sigma, bounds=feat_bounds)
     alpha_u8 = np.clip(np.round(alpha_f * 255.0), 0, 255).astype(np.uint8)
 
@@ -4122,20 +4224,30 @@ def generate_vdtm_face(
     comfy_host: str | None = None,
     proxy_glb: Path | None = None,
     bank_dir: Path | None = None,
-    cell_res: int = 256,
+    cell_res: int = 128,
     detail_match: float = 0.55,
     skin_match: float = 0.80,
     feather_sigma: float = 14.0,
     seed: int = 7100,
     steps: int = 24,
+    style_pass: bool = True,
+    restylize: bool = False,
+    style_denoise: float = 0.20,
+    style_strength: float = 0.50,
+    pixel_lora: str | None = DEFAULT_FACE_PIXEL_LORA,
+    pixel_strength: float = 0.45,
+    style_steps: int = 8,
     rebuild_atlas: bool = False,
     auto_register: bool = True,
 ) -> dict[str, Any]:
     """Generate (or re-harmonize) a calibrated 4x2 straight-on animated face/viseme fusion atlas
     for a Bone-Local VDTM character (`orbit/vdtm/face_atlas.png` + `face_calib.json`).
 
-    When `rebuild_atlas=True`, skips ComfyUI generation and re-runs registration + detail/skin
-    harmonization directly from existing `orbit/vdtm/face_cells/*.png` in <1 second.
+    By default runs a fast per-cell Krea 2 Turbo gouache + pixel-art harmonization pass over the
+    512px Qwen cells and packs at `cell_res=128` (`512x256` atlas, 1:1 texel match with the 768px
+    VDTM head). Registration & eye/mouth bounds are always measured on the raw un-styled Qwen cells.
+    When `rebuild_atlas=True`, skips Qwen generation and reuses cached `face_cells/styled/` unless
+    `restylize=True` (or cached styled cells are missing and `comfy_host` is provided).
     """
     import os
     from PIL import ImageDraw, ImageFilter
@@ -4293,16 +4405,15 @@ def generate_vdtm_face(
             for suffix in (".edit.png", ".mask.png", ".history.json", ".prompt.json", ".guide.png"):
                 Path(str(cell_out) + suffix).unlink(missing_ok=True)
 
-    # 3. Load all 8 cells, register (center_y, ortho_scale), harmonize detail/skin, and pack 4x2 RGBA8 atlas
+    # 3. Load raw 512px Qwen cells for exact 3D registration & eye/mouth bounds, optionally run/load
+    #    the Krea 2 pixel/gouache style pass, harmonize skin/contrast, and pack 4x2 RGBA8 atlas.
     cells_512: list[np.ndarray] = []
-    cells_out: list[np.ndarray] = []
     for idx, (cname, _, _) in enumerate(FACE_CELLS):
         p = cells_dir / f"{idx:02d}_{cname}.png"
         if not p.exists():
             raise FileNotFoundError(f"Missing face cell {p}; run without --rebuild-atlas first.")
         im = Image.open(p).convert("RGB")
         cells_512.append(np.asarray(im.resize((gen_res, gen_res), Image.LANCZOS), dtype=np.uint8))
-        cells_out.append(np.asarray(im.resize((cell_res, cell_res), Image.LANCZOS), dtype=np.uint8))
 
     feat_bounds_512 = _measure_face_feature_bounds(cells_512)
     if feat_bounds_512 is not None:
@@ -4330,24 +4441,76 @@ def generate_vdtm_face(
     else:
         fitted_center, fitted_ortho, reg_corr = list(base_center), float(base_ortho), 0.0
 
+    # Optional Krea 2 Turbo gouache + pixel-art harmonization pass (runs per 512px cell on ComfyUI
+    # or reuses cached `face_cells/styled/*.png` during offline `--rebuild-atlas`).
+    styled_dir = cells_dir / "styled"
+    styled_paths = [styled_dir / f"{idx:02d}_{cname}.png" for idx, (cname, _, _) in enumerate(FACE_CELLS)]
+    style_applied = False
+    style_source = "none"
+    pack_src_512 = cells_512
+    if style_pass:
+        have_cached_styled = all(p.exists() for p in styled_paths)
+        if have_cached_styled and rebuild_atlas and not restylize:
+            pack_src_512 = [
+                np.asarray(Image.open(p).convert("RGB").resize((gen_res, gen_res), Image.LANCZOS), dtype=np.uint8)
+                for p in styled_paths
+            ]
+            style_applied = True
+            style_source = "cached"
+        elif comfy_host:
+            pack_src_512 = _stylize_face_cells_krea2(
+                cells_dir,
+                comfy_host,
+                seed=seed,
+                denoise=style_denoise,
+                style_strength=style_strength,
+                pixel_lora=pixel_lora,
+                pixel_strength=pixel_strength,
+                steps=style_steps,
+            )
+            style_applied = True
+            style_source = "krea2"
+
+    cells_out = [
+        np.asarray(Image.fromarray(arr, "RGB").resize((cell_res, cell_res), Image.LANCZOS), dtype=np.uint8)
+        for arr in pack_src_512
+    ]
+
     atlas_rgba, harm_stats = _harmonize_face_cells(
         cells_out,
         raw_head_rgb,
         skin_match=skin_match,
         detail_match=detail_match,
         feather_sigma=feather_sigma,
+        feat_bounds=feat_bounds_512,
+        skip_blur=style_applied,
     )
     Image.fromarray(atlas_rgba, "RGBA").save(atlas_path, format="PNG", optimize=True)
 
-    # Save visual contact sheet of the 8 expression cells
-    contact = Image.new("RGB", (cell_res * 4, cell_res * 2))
+    # Save visual contact sheet of the 8 expression cells (upscale <256px cells with NEAREST so
+    # texels stay crisp and cell labels remain legible).
+    disp_res = max(256, cell_res)
+    contact = Image.new("RGB", (disp_res * 4, disp_res * 2))
     dr = ImageDraw.Draw(contact)
     for idx, (cname, _, _) in enumerate(FACE_CELLS):
-        cx, cy = (idx % 4) * cell_res, (idx // 4) * cell_res
-        contact.paste(Image.fromarray(cells_out[idx], "RGB"), (cx, cy))
+        cx, cy = (idx % 4) * disp_res, (idx // 4) * disp_res
+        tile = Image.fromarray(cells_out[idx], "RGB")
+        if disp_res != cell_res:
+            tile = tile.resize((disp_res, disp_res), Image.NEAREST)
+        contact.paste(tile, (cx, cy))
         dr.rectangle([cx + 4, cy + 4, cx + 130, cy + 22], fill=(16, 20, 26))
         dr.text((cx + 8, cy + 7), f"{idx:02d}_{cname}", fill=(255, 240, 175))
     contact.save(contact_path)
+
+    style_meta = {
+        "applied": style_applied,
+        "source": style_source,
+        "denoise": round(float(style_denoise), 3) if style_applied else 0.0,
+        "style_strength": round(float(style_strength), 3) if style_applied else 0.0,
+        "pixel_lora": pixel_lora if (style_applied and pixel_lora and pixel_strength > 0.0) else None,
+        "pixel_strength": round(float(pixel_strength), 3) if (style_applied and pixel_lora and pixel_strength > 0.0) else 0.0,
+        "seed": int(seed) if style_applied else None,
+    }
 
     calib = {
         "center": [round(float(x), 6) for x in fitted_center],
@@ -4359,6 +4522,7 @@ def generate_vdtm_face(
         "cell_res": int(cell_res),
         "cell_names": [c[0] for c in FACE_CELLS],
         "reg_corr": round(float(reg_corr), 4),
+        "style_pass": style_meta,
         "harmonization": harm_stats,
     }
     calib_path.write_text(json.dumps(calib, indent=2) + "\n")
@@ -4373,6 +4537,7 @@ def generate_vdtm_face(
         "center": calib["center"],
         "ortho_scale": calib["ortho_scale"],
         "reg_corr": calib["reg_corr"],
+        "style_pass": style_meta,
         "harmonization": harm_stats,
         "seconds": round(time.monotonic() - t0, 2),
     }

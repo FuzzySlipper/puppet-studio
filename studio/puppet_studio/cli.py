@@ -313,15 +313,21 @@ def main(argv: list[str] | None = None) -> int:
 
     o_vf = osub.add_parser("vdtm-face", help="Generate (or re-harmonize) a pixel-locked 4x2 straight-on animated face/viseme fusion atlas")
     o_vf.add_argument("char_dir", type=Path)
-    o_vf.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Qwen-Image-2.1 (or PUPPET_STUDIO_COMFY)")
+    o_vf.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Qwen-Image-2.1 + Krea 2 Turbo (or PUPPET_STUDIO_COMFY)")
     o_vf.add_argument("--proxy", type=Path, default=None, help="Explicit `.glb` proxy mesh")
-    o_vf.add_argument("--cell-res", type=int, default=256, help="Per-cell face atlas resolution (256 -> 1024x512, 512 -> 2048x1024)")
+    o_vf.add_argument("--cell-res", type=int, default=128, help="Per-cell face atlas resolution (default 128 -> 512x256, 1:1 texel match with 768px VDTM head)")
     o_vf.add_argument("--detail-match", type=float, default=0.55, help="Brush sharpness & contrast matching to VDTM head (0=crisp portrait, 1=full VDTM softness)")
     o_vf.add_argument("--skin-match", type=float, default=0.80, help="Skin tone RGB matching to VDTM head (0..1)")
     o_vf.add_argument("--feather", type=float, default=14.0, help="Interior face oval feather sigma in 512px units (default 14.0)")
-    o_vf.add_argument("--seed", type=int, default=7100, help="Base seed for Qwen-Image-2.1")
+    o_vf.add_argument("--seed", type=int, default=7100, help="Base seed for Qwen-Image-2.1 and Krea 2 style pass")
     o_vf.add_argument("--steps", type=int, default=24, help="Sampling steps for Qwen-Image-2.1")
-    o_vf.add_argument("--rebuild-atlas", action="store_true", help="Re-register & re-harmonize atlas from existing face_cells/ without calling ComfyUI")
+    o_vf.add_argument("--no-style-pass", action="store_true", help="Skip the Krea 2 gouache + pixel-art harmonization pass and pack raw Qwen cells")
+    o_vf.add_argument("--restylize", action="store_true", help="Re-run the Krea 2 pixel/style pass on existing face_cells/ even when --rebuild-atlas is set")
+    o_vf.add_argument("--style-denoise", type=float, default=0.20, help="Krea 2 Turbo style/pixel pass img2img denoise (default 0.20)")
+    o_vf.add_argument("--style-strength", type=float, default=0.50, help="rusty-dagger-style-v1-krea2 LoRA strength (default 0.50)")
+    o_vf.add_argument("--pixel-lora", default="k2-pixel128.safetensors", help="Pixel-art LoRA for the Krea 2 style pass (pass 'none' to disable)")
+    o_vf.add_argument("--pixel-strength", type=float, default=0.45, help="Pixel-art LoRA strength (default 0.45)")
+    o_vf.add_argument("--rebuild-atlas", action="store_true", help="Re-register & re-harmonize atlas from existing face_cells/ without re-running Qwen")
     o_vf.add_argument("--no-auto-register", action="store_true", help="Keep raw orthographic head bounds instead of NCC eye/mouth registration")
 
     o_veng = osub.add_parser("vdtm-engine", help="Convert a `.rvdtm` asset into Engine-native live GPU VDTM bundle files (.vdtm descriptor + .vdtm.glb + color/depth atlases)")
@@ -858,6 +864,12 @@ def main(argv: list[str] | None = None) -> int:
                     feather_sigma=args.feather,
                     seed=args.seed,
                     steps=args.steps,
+                    style_pass=not args.no_style_pass,
+                    restylize=args.restylize,
+                    style_denoise=args.style_denoise,
+                    style_strength=args.style_strength,
+                    pixel_lora=None if str(args.pixel_lora).lower() in ("", "none") else args.pixel_lora,
+                    pixel_strength=args.pixel_strength,
                     rebuild_atlas=args.rebuild_atlas,
                     auto_register=not args.no_auto_register,
                 )

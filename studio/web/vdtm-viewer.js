@@ -1215,8 +1215,8 @@ void main() {
       const fh = parsed.face ? parsed.face.height : 1;
       const fpx = parsed.face ? parsed.face.rgba : new Uint8Array([0, 0, 0, 0]);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, fpx);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, colorFilter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, colorFilter);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
@@ -1335,18 +1335,26 @@ void main() {
       return parsed;
     }
 
-    /** Sample the view paintings unfiltered (hard texels, a pixel-art read) or bilinear (smooth). */
+    /** Sample the view paintings & face fusion atlas unfiltered (hard texels, a pixel-art read) or bilinear (smooth). */
     setPixelTexels(on) {
       this.pixelTexels = !!on;
       const gl = this.gl;
       const filter = this.pixelTexels ? gl.NEAREST : gl.LINEAR;
       for (const asset of [this.body, this.head]) {
-        if (!asset || !asset.colorTex) continue;
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, asset.colorTex);
-        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, filter);
-        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, filter);
+        if (!asset) continue;
+        if (asset.colorTex) {
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, asset.colorTex);
+          gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, filter);
+        }
+        if (asset.faceTex) {
+          gl.bindTexture(gl.TEXTURE_2D, asset.faceTex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        }
       }
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
     }
 
     /** One painting at a time on the head (true) or the same two-painting blend as the body (false). */
