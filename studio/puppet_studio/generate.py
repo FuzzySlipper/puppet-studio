@@ -79,15 +79,13 @@ def weapon_silhouette(kind: str, colours: dict[str, str] | None = None) -> tuple
     return img, grip, spec
 
 
-def render_mannequin_3d(char_dir: Path, template: dict[str, Any], colours: dict[str, Any] | None = None) -> Image.Image:
-    """The character's own 3D mannequin (`orbit/guide/mannequin.json`) seen from the front at eye
-    level, in the template's region colours on its canvas, with the hands in skin colour.
-
-    A draft painted over this has its limbs and hands where the orbit guide will have them, so
-    the orbit only has to keep what the painting and the guide already agree on."""
+def _mannequin_front(char_dir: Path, template: dict[str, Any], colours: dict[str, Any] | None = None):
+    """The character's 3D mannequin from the front at eye level on the template's canvas:
+    `(image, figure_mask, hand_mask)`, the masks boolean arrays the size of the image."""
     import numpy as np
 
     from .mannequin import mannequin_to_primitives
+    from .orbit import ORBIT_PART_ID
     from .orbit_guide import DEFAULT_BACKDROP, make_ortho_camera, render_frame_analytic
 
     doc = json.loads((char_dir / "orbit" / "guide" / "mannequin.json").read_text())
@@ -101,10 +99,9 @@ def render_mannequin_3d(char_dir: Path, template: dict[str, Any], colours: dict[
     target = np.array([0.0, (ground_row - 0.5 * height) / px_per_m, 0.0])
     cam = make_ortho_camera(0.0, 0.0, target, height / px_per_m)
 
-    shaded, depth, part_id, alpha = render_frame_analytic(prims, cam, height, lighting="even")
+    shaded, depth, part_id, _ = render_frame_analytic(prims, cam, height, lighting="even")
     palette = dict(template.get("colours", {}))
     palette.update(colours or {})
-    from .orbit import ORBIT_PART_ID
 
     def rgb(key: str) -> np.ndarray:
         return np.array(parse_colour(palette.get(key, "#b0a090")), dtype=np.float32)[:3]
@@ -119,13 +116,83 @@ def render_mannequin_3d(char_dir: Path, template: dict[str, Any], colours: dict[
         if name in part_colour:
             where = part_id == pid
             canvas[where] = part_colour[name] * (0.55 + 0.45 * light[where, None])
+    hand_mask = np.zeros((height, height), dtype=bool)
     hands = [p for p in prims if p.get("hand")]
     if hands:
         _, hand_depth, hand_id, _ = render_frame_analytic(hands, cam, height, lighting="even")
-        where = (hand_id > 0) & (hand_depth.astype(np.int16) >= depth.astype(np.int16) - 1)
-        canvas[where] = rgb("skin") * (0.55 + 0.45 * light[where, None])
+        hand_mask = (hand_id > 0) & (hand_depth.astype(np.int16) >= depth.astype(np.int16) - 1)
+        canvas[hand_mask] = rgb("skin") * (0.55 + 0.45 * light[hand_mask, None])
     x0 = (height - width) // 2
-    return Image.fromarray(canvas.clip(0, 255).astype(np.uint8), "RGB").crop((x0, 0, x0 + width, height))
+    image = Image.fromarray(canvas.clip(0, 255).astype(np.uint8), "RGB").crop((x0, 0, x0 + width, height))
+    return image, (part_id > 0)[:, x0:x0 + width], hand_mask[:, x0:x0 + width]
+
+
+def render_mannequin_3d(char_dir: Path, template: dict[str, Any], colours: dict[str, Any] | None = None) -> Image.Image:
+    """The character's own 3D mannequin (`orbit/guide/mannequin.json`) seen from the front at eye
+    level, in the template's region colours on its canvas, with the hands in skin colour.
+
+    A draft painted over this has its limbs and hands where the orbit guide will have them, so
+    the orbit only has to keep what the painting and the guide already agree on."""
+    return _mannequin_front(char_dir, template, colours)[0]
+
+
+def mannequin_hands_phrase(char_dir: Path) -> str | None:
+    """Words for the hands the character's 3D mannequin has, or None when it has plain ones.
+
+    A painting only matches the mannequin's hands if the prompt asks for the same hands, so the
+    prompt takes its wording from the mannequin instead of from whoever is writing the subject."""
+    path = char_dir / "orbit" / "guide" / "mannequin.json"
+    if not path.exists():
+        return None
+    doc = json.loads(path.read_text())
+    if doc.get("hands") != "relaxed":
+        return None
+    turn = float(doc.get("hand_turn_deg") or 0.0)
+    line = "both hands empty and open, hanging straight in line with the forearms, fingers straight, slightly apart and pointing down"
+    if turn < 20.0:
+        return line + ", palms turned flat in toward the thighs so each hand is seen edge-on, thumbs pointing forward toward the viewer"
+    if turn < 65.0:
+        return line + (", palms turned in and half backward so the back of each hand half faces the viewer, "
+                       "thumbs on the inner side nearest the thighs")
+    return line + ", backs of the hands facing the viewer, thumbs pointing in toward the thighs"
+
+
+def mannequin_agreement(char_dir: Path, painting: Path, template: dict[str, Any], overlay: Path | None = None) -> dict[str, Any]:
+    """How well a front painting sits on the character's 3D mannequin, each figure from 0 to 1.
+
+    `figure` is the overlap of the two outlines; `hand_r` and `hand_l` the same inside a box
+    round each mannequin hand. `overlay` gets the painting with the mannequin's outline drawn
+    on it (cyan, hands yellow), for looking at before the orbit is run."""
+    import numpy as np
+    from scipy.ndimage import binary_dilation, binary_erosion
+
+    _, figure, hands = _mannequin_front(char_dir, template)
+    art = np.asarray(Image.open(painting).convert("RGB").resize((figure.shape[1], figure.shape[0]), Image.LANCZOS)).astype(np.int32)
+    paint = ~((art[..., 1] > art[..., 0] * 1.15 + 20) & (art[..., 1] > art[..., 2] * 1.15 + 20))
+
+    def overlap(a: np.ndarray, b: np.ndarray) -> float:
+        return round(float((a & b).sum()) / max(1, int((a | b).sum())), 3)
+
+    out: dict[str, Any] = {"figure": overlap(figure, paint)}
+    mid = figure.shape[1] // 2
+    for name, cols in (("hand_r", slice(0, mid)), ("hand_l", slice(mid, None))):   # the figure's right is the image's left
+        side = np.zeros_like(hands)
+        side[:, cols] = hands[:, cols]
+        if not side.any():
+            continue
+        ys, xs = np.nonzero(side)
+        pad = max(8, int(0.5 * (ys.max() - ys.min())))
+        box = (slice(max(0, ys.min() - pad // 2), ys.max() + pad), slice(max(0, xs.min() - pad), xs.max() + pad))
+        out[name] = overlap(figure[box], paint[box])
+    if "hand_r" in out and "hand_l" in out:
+        out["hands"] = round(0.5 * (out["hand_r"] + out["hand_l"]), 3)
+    if overlay is not None:
+        shown = art.astype(np.uint8).copy()
+        shown[figure & ~binary_erosion(figure, iterations=2)] = (0, 255, 255)
+        shown[binary_dilation(hands) & ~binary_erosion(hands)] = (255, 235, 0)
+        Image.fromarray(shown, "RGB").save(overlay)
+        out["overlay"] = str(overlay)
+    return out
 
 
 def pick_source(char_dir: Path, seed: int) -> dict[str, Any]:
@@ -140,8 +207,14 @@ def pick_source(char_dir: Path, seed: int) -> dict[str, Any]:
         raise ValueError(f"{char_dir.name} has no draft painted with seed {seed}")
     shutil.copy2(char_dir / rel, char_dir / "source.png")
     record["picked_seed"] = int(seed)
+    out: dict[str, Any] = {"status": "ok", "picked_seed": int(seed), "source": str(char_dir / "source.png")}
+    if (char_dir / "orbit" / "guide" / "mannequin.json").exists():
+        # What the orbit is about to be asked to reconcile: the painting against the guide's mannequin.
+        template = load_template(record["template"]["id"])
+        out["agreement"] = mannequin_agreement(char_dir, char_dir / "source.png", template, char_dir / "reference_check.png")
+        record["agreement"] = {k: v for k, v in out["agreement"].items() if k != "overlay"}
     record_path.write_text(json.dumps(record, indent=2) + "\n")
-    return {"status": "ok", "picked_seed": int(seed), "source": str(char_dir / "source.png")}
+    return out
 
 
 def generate_character(
@@ -159,6 +232,7 @@ def generate_character(
     note: str | None = None,
     preview: bool = False,
     over_mannequin: bool = False,
+    denoise: float | None = None,
 ) -> dict[str, Any]:
     """Paint one round of drafts, one per seed (and per weapon seed), and record it in generation.json.
 
@@ -172,6 +246,10 @@ def generate_character(
     style = load_style(style_name)
     mannequin = char_dir / "mannequin.png"
     (render_mannequin_3d(char_dir, template, colours) if over_mannequin else render_mannequin(template, colours)).save(mannequin)
+    hands_phrase = mannequin_hands_phrase(char_dir) if over_mannequin else None
+    if hands_phrase:
+        # The prompt describes the hands the mannequin has, so the two cannot ask for different ones.
+        template = {**template, "hands": {"armed": hands_phrase, "unarmed": hands_phrase}}
 
     record_path = char_dir / "generation.json"
     record = json.loads(record_path.read_text()) if record_path.exists() else {}
@@ -193,7 +271,7 @@ def generate_character(
         "from": made_from,
         "strength": strength if made_from is not None else None,
         # How strongly a first round repaints the mannequin: a view template can hold its pose firmer.
-        "denoise": float(template.get("denoise", style["denoise"])),
+        "denoise": float(denoise if denoise is not None else template.get("denoise", style["denoise"])),
         "subject": subject,
         "prompt": prompt,
         "seeds": list(seeds),
@@ -213,6 +291,11 @@ def generate_character(
         "host": host,
     })
     painted = paint_round(char_dir, record, round_entry, host)
+    if over_mannequin:
+        # How well each draft sits on the mannequin it was painted over, hands included.
+        round_entry["agreement"] = {
+            str(seed): mannequin_agreement(char_dir, char_dir / rel, template) for seed, rel in painted.items()
+        }
 
     weapon_block = None
     if weapon:

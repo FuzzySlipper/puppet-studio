@@ -68,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--note", default=None, help="What this round tries (shown above it on the review page), e.g. 'hood up, arms lower, per your note'")
     p_gen.add_argument("--no-preview", action="store_true", help="Skip rigging and animating each draft for the review page")
     p_gen.add_argument("--over-mannequin", action="store_true", help="Paint the drafts over the character's own 3D mannequin (orbit/guide/mannequin.json) seen from the front, so pose and hands match the guide the orbit will use. Template, style, subject and colours default to the record's")
+    p_gen.add_argument("--denoise", type=float, default=None, help="How strongly this round repaints what it is painted over (the style's value when omitted); lower holds the mannequin's pose and hands more firmly")
     p_gen.add_argument("--pick-source", type=int, default=None, metavar="SEED", help="Make this draft the source painting (copies it to source.png and records picked_seed); for a character whose painting feeds the orbit. No GPU needed")
     p_gen.add_argument("--colour", action="append", default=[], metavar="REGION=#RRGGBB", help="Mannequin region colour hint (repeatable)")
     p_gen.add_argument("--name", default=None)
@@ -466,14 +467,15 @@ def main(argv: list[str] | None = None) -> int:
                 colours=colours, name=args.name, weapon=weapon,
                 made_from=made_from, strength=(args.strength if args.strength is not None else FROM_STRENGTH) if made_from is not None else None,
                 note=args.note, preview=not args.no_preview and not args.over_mannequin,
-                over_mannequin=args.over_mannequin,
+                over_mannequin=args.over_mannequin, denoise=args.denoise,
             )
         finally:
             (args.char_dir / ".style.json").unlink(missing_ok=True)
         from .generate import drafts_summary
 
         summary = drafts_summary(args.char_dir)
-        print(json.dumps({"round": summary["rounds"][-1], "weapon": record.get("weapon", {}).get("candidates")}, indent=2))
+        print(json.dumps({"round": summary["rounds"][-1], "weapon": record.get("weapon", {}).get("candidates"),
+                          "agreement_with_mannequin": record["rounds"][-1].get("agreement")}, indent=2))
         return 0
     if args.cmd == "drafts":
         from .generate import drafts_summary, preview_drafts

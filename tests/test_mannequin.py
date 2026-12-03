@@ -129,3 +129,45 @@ def test_relaxed_hands_are_mirror_images_and_curl_toward_the_body(tmp_path: Path
     assert validate_mannequin(doc)["hand_turn_deg"] == 45.0
     gate = render_mannequin_gate(doc, tmp_path / "check.png", tmp_path / "gate.json")
     assert gate["gate"] == "pass"
+
+
+def test_reference_prompt_and_agreement_come_from_the_mannequin(tmp_path: Path):
+    from PIL import Image
+
+    from puppet_studio.generate import mannequin_agreement, mannequin_hands_phrase, render_mannequin_3d
+    from puppet_studio.templates import load_template
+
+    char_dir = tmp_path / "hero"
+    (char_dir / "orbit" / "guide").mkdir(parents=True)
+    template = load_template("modular-base-front")
+    assert mannequin_hands_phrase(char_dir) is None                      # no mannequin yet
+
+    def write(hands: str, turn: float) -> None:
+        doc = validate_mannequin({**mannequin_from_template("modular-base-front", hands=hands), "hand_turn_deg": turn})
+        (char_dir / "orbit" / "guide" / "mannequin.json").write_text(json.dumps(doc))
+
+    write("fists", 0)
+    assert mannequin_hands_phrase(char_dir) is None                      # plain hands keep the template's wording
+    # The hands are worded from the mannequin, so prompt and mannequin cannot ask for different ones.
+    write("relaxed", 0)
+    assert "edge-on" in mannequin_hands_phrase(char_dir)
+    write("relaxed", 45)
+    assert "half faces the viewer" in mannequin_hands_phrase(char_dir)
+    write("relaxed", 80)
+    assert "backs of the hands facing the viewer" in mannequin_hands_phrase(char_dir)
+
+    # A painting that is the mannequin itself agrees with it; one with its hands elsewhere does not.
+    write("relaxed", 45)
+    front = render_mannequin_3d(char_dir, template)
+    assert front.size == tuple(template["size"])
+    front.save(char_dir / "same.png")
+    same = mannequin_agreement(char_dir, char_dir / "same.png", template, char_dir / "check.png")
+    assert same["figure"] > 0.98 and same["hands"] > 0.95
+    assert (char_dir / "check.png").exists()
+    write("relaxed", 0)
+    moved = render_mannequin_3d(char_dir, template)
+    moved.save(char_dir / "other.png")
+    write("relaxed", 45)
+    other = mannequin_agreement(char_dir, char_dir / "other.png", template)
+    assert other["figure"] > 0.95                                        # the body has not moved
+    assert other["hands"] < same["hands"] - 0.05                         # only the hands differ, and it shows

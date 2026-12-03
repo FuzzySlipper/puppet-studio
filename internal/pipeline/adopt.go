@@ -305,7 +305,8 @@ func Adopt(charDir string) (*Manifest, error) {
 		kind             ArtifactKind
 	}{
 		{"source", "Source Painting", "source.png", ArtifactImage},
-		{"mannequin", "Template Mannequin", "mannequin.png", ArtifactImage},
+		{"mannequin", "Mannequin Painted Over", "mannequin.png", ArtifactImage},
+		{"reference_check", "Painting vs Mannequin Check", "reference_check.png", ArtifactImage},
 	} {
 		if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
 			refSt.Outputs = append(refSt.Outputs, art)

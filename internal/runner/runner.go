@@ -93,7 +93,8 @@ func Registry() []StageSpec {
 				{Flag: "--style", Type: "string", Default: "retro-dark-fantasy", Description: "Style preset id"},
 				{Flag: "--seeds", Type: "int", Default: "3", Description: "Number of draft seeds to paint"},
 				{Flag: "--over-mannequin", Type: "bool", Default: "false", Description: "Paint the drafts over the character's own 3D mannequin (orbit/guide/mannequin.json) seen from the front, so pose and hands in the painting match the guide the orbit will use"},
-				{Flag: "--pick-source", Type: "int", Description: "Make this draft seed the source painting (copies it to source.png); no GPU host needed"},
+				{Flag: "--denoise", Type: "float", Description: "How strongly the round repaints the mannequin (style default when omitted); lower holds its pose and hands more firmly"},
+				{Flag: "--pick-source", Type: "int", Description: "Make this draft seed the source painting (copies it to source.png) and write reference_check.png, the painting with the mannequin's outline on it; no GPU host needed"},
 			},
 		},
 		"mannequin": {

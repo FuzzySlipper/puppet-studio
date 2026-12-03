@@ -143,8 +143,7 @@ def compose_orbit_prompt(
     )
     hand_phrase = {
         "fists": "clenched empty hands",
-        "relaxed": "empty hands hanging relaxed at the sides exactly as in <Video 1>, palms turned in toward the thighs, "
-                   "thumbs forward, fingers slightly curled",
+        "relaxed": "empty open hands hanging exactly as in <Video 1> and <Picture 1>, fingers straight and slightly apart",
     }.get(hands, "relaxed open empty hands")
     back_phrase = (
         " <Picture 2> is the approved back appearance."
