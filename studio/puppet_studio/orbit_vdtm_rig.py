@@ -1263,3 +1263,148 @@ def build_cutout_bank(char_dir: Path, *, step: int = 3) -> dict[str, Any]:
     }
     (bank_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return {"status": "ok", "rig": manifest["rig"], "bank_dir": str(bank_dir), "angles": len(sampled), "facing_frames": manifest["facing_frames"]}
+
+
+# --- Second pass: repaint the orbit on the proxy's own shape -----------------------------------
+
+def render_proxy_guide(char_dir: Path, *, encode_video: bool = True) -> dict[str, Any]:
+    """Redraw a character's orbit guide from its own aligned proxy mesh, on the same cameras.
+
+    The first guide is a capsule mannequin, and the video model follows a guide's outline
+    closely. So the first orbit's paintings have the mannequin's limbs, the proxy has the
+    limbs the 3D model made of them, and the two disagree by centimetres: hands painted on the
+    thigh, mesh with no paint. A guide that is the proxy gives paintings that fit the proxy."""
+    from . import orbit_guide as og
+    from .orbit import ORBIT_DIR
+    from .orbit_vdtm import VDTM_DIR, OrbitVDTMProxy, rasterize_gbuffer
+
+    orbit_dir = char_dir / ORBIT_DIR
+    guide_dir = orbit_dir / "guide"
+    vdir = orbit_dir / VDTM_DIR
+    cam_doc = json.loads((guide_dir / "cameras.json").read_text())
+    size = int(cam_doc["size"])
+    proxy = OrbitVDTMProxy(orbit_dir / "bank", vdir / "proxy.glb", tex_res=256, depth_res=256, cache_align=vdir / "aligned_mesh.npz")
+    V, F, N = proxy.V_rest, proxy.F, proxy.N_rest
+    backdrop = np.array(cam_doc.get("backdrop", og.DEFAULT_BACKDROP), dtype=np.float32)
+    lighting = str(cam_doc.get("lighting", "even"))
+    for sub in ("shaded", "depth"):
+        (guide_dir / sub).mkdir(parents=True, exist_ok=True)
+    for cam in cam_doc["cameras"]:
+        f = int(cam["frame"])
+        zb, tri, bary = rasterize_gbuffer(V, F, cam, size, cull_backface=True)
+        ys, xs = np.nonzero(tri >= 0)
+        faces = F[tri[ys, xs]]
+        n = (N[faces] * bary[ys, xs][..., None]).sum(axis=1)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
+        lum = np.asarray(og._shade_normals(
+            n[:, 0].astype(np.float32), n[:, 1].astype(np.float32), n[:, 2].astype(np.float32), cam, lighting,
+        ))
+        shaded = np.tile(backdrop, (size, size, 1))
+        shaded[ys, xs] = lum[:, None] * 255.0
+        depth = np.zeros((size, size), dtype=np.uint8)
+        d_norm = np.clip((zb[ys, xs] + og.DEPTH_HALF_RANGE_M) / (2.0 * og.DEPTH_HALF_RANGE_M), 0.0, 1.0)
+        depth[ys, xs] = np.rint(40.0 + 215.0 * d_norm).clip(40, 255).astype(np.uint8)
+        Image.fromarray(np.rint(shaded).clip(0, 255).astype(np.uint8), "RGB").save(guide_dir / "shaded" / f"{f:03d}.png")
+        Image.fromarray(depth, "L").save(guide_dir / "depth" / f"{f:03d}.png")
+    if encode_video:
+        og._encode_lossless_mp4(guide_dir / "shaded", guide_dir / "shaded.mp4")
+        og._encode_lossless_mp4(guide_dir / "depth", guide_dir / "depth.mp4")
+    cam_doc["guide_shape"] = "proxy"
+    (guide_dir / "cameras.json").write_text(json.dumps(cam_doc, indent=2) + "\n")
+    return {"guide_dir": str(guide_dir), "frames": len(cam_doc["cameras"]), "fit": float(proxy.align_info.get("mean_iou", 0.0))}
+
+
+def refine_orbit_on_proxy(
+    char_dir: Path,
+    host: str | None,
+    *,
+    seed: int | None = None,
+    run_orbit: Any = None,
+) -> dict[str, Any]:
+    """The second pass: redraw the guide from the proxy, run the orbit again on it and cut a new bank.
+
+    The proxy is kept. The paintings are the ones replaced, so the figure may drift from its first
+    orbit; what it gains is paintings and mesh that agree. The first pass's bank, guide videos and
+    alignment are kept once in `orbit/pass1/` (`restore_first_pass` puts them back). `run_orbit` is
+    `orbit.run_orbit` unless a test passes its own."""
+    from . import orbit as orbit_mod
+    from .orbit import ORBIT_DIR
+    from .orbit_vdtm import VDTM_DIR, OrbitVDTMProxy
+
+    orbit_dir = char_dir / ORBIT_DIR
+    guide_dir, bank_dir, vdir = orbit_dir / "guide", orbit_dir / "bank", orbit_dir / VDTM_DIR
+    for need in (guide_dir / "cameras.json", bank_dir / "manifest.json", vdir / "proxy.glb"):
+        if not need.exists():
+            raise FileNotFoundError(f"{need} is missing: the second pass needs a first orbit, bank and proxy")
+    run_rec = json.loads((orbit_dir / "run.json").read_text()) if (orbit_dir / "run.json").exists() else {}
+
+    guide = render_proxy_guide(char_dir)
+    fit_before = guide["fit"]
+    pass1 = orbit_dir / "pass1"
+    if not pass1.exists():
+        (pass1 / "guide").mkdir(parents=True)
+        shutil.copytree(bank_dir, pass1 / "bank")
+        for name in ("run.json", "prompt.txt"):
+            if (orbit_dir / name).exists():
+                shutil.copy2(orbit_dir / name, pass1 / name)
+        for name in ("aligned_mesh.npz", "aligned_mesh.json"):
+            if (vdir / name).exists():
+                shutil.copy2(vdir / name, pass1 / name)
+
+    kwargs: dict[str, Any] = {"seed": int(seed if seed is not None else run_rec.get("seed", 610113050))}
+    if "depth_strength" in run_rec:
+        kwargs["depth_strength"] = float(run_rec["depth_strength"])
+    if run_rec.get("prompt"):
+        # Ask for exactly what the first pass asked for; only the guide's shape is new.
+        kwargs["prompt_text"] = str(run_rec["prompt"])
+    run = (run_orbit or orbit_mod.run_orbit)(char_dir, host, **kwargs)
+
+    cam_doc = json.loads((guide_dir / "cameras.json").read_text())
+    step = max(1, int(round((int(cam_doc["frames"]) - 1) / 24.0)))
+    if cam_doc.get("rig"):
+        build_cutout_bank(char_dir, step=step)
+    else:
+        orbit_mod.build_bank(char_dir, step=step)
+
+    # The proxy is placed against the paintings, so it is placed again on the new ones.
+    for name in ("aligned_mesh.npz", "aligned_mesh.json"):
+        (vdir / name).unlink(missing_ok=True)
+    proxy = OrbitVDTMProxy(bank_dir, vdir / "proxy.glb", tex_res=256, depth_res=256, cache_align=vdir / "aligned_mesh.npz")
+    rec = {
+        "status": "ok",
+        "pass": 2,
+        "guide_shape": "proxy",
+        "seed": kwargs["seed"],
+        "fit_before": round(float(fit_before), 4),
+        "fit_after": round(float(proxy.align_info.get("mean_iou", 0.0)), 4),
+        "orbit_seconds": run.get("seconds") if isinstance(run, dict) else None,
+        "first_pass_kept_in": str(pass1),
+    }
+    (orbit_dir / "refine.json").write_text(json.dumps(rec, indent=2) + "\n")
+    return rec
+
+
+def restore_first_pass(char_dir: Path) -> dict[str, Any]:
+    """Put back the first pass's bank and alignment that `refine_orbit_on_proxy` set aside.
+
+    The capsule guide itself is not kept; the orbit-guide stage draws it again."""
+    from .orbit import ORBIT_DIR
+    from .orbit_vdtm import VDTM_DIR
+
+    orbit_dir = char_dir / ORBIT_DIR
+    pass1 = orbit_dir / "pass1"
+    if not (pass1 / "bank" / "manifest.json").exists():
+        raise FileNotFoundError(f"{pass1} holds no first pass to restore")
+    shutil.rmtree(orbit_dir / "bank", ignore_errors=True)
+    shutil.move(str(pass1 / "bank"), str(orbit_dir / "bank"))
+    for name in ("run.json", "prompt.txt"):
+        if (pass1 / name).exists():
+            shutil.move(str(pass1 / name), str(orbit_dir / name))
+    for name in ("aligned_mesh.npz", "aligned_mesh.json"):
+        (orbit_dir / VDTM_DIR / name).unlink(missing_ok=True)
+        if (pass1 / name).exists():
+            shutil.move(str(pass1 / name), str(orbit_dir / VDTM_DIR / name))
+    shutil.rmtree(pass1, ignore_errors=True)
+    (orbit_dir / "refine.json").unlink(missing_ok=True)
+    return {"status": "ok", "restored": "first pass", "bank_dir": str(orbit_dir / "bank")}
+

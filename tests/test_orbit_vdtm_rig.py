@@ -432,6 +432,43 @@ class TestQuadrupedPipeline(unittest.TestCase):
             self.assertEqual({a["name"] for a in doc["animations"]}, {"idle", "walk", "attack", "recoil"})
             self.assertEqual(doc["nodes"][1 + bones.index("chest")]["children"][0], 1 + bones.index("neck"))
 
+            # Second pass: the guide is redrawn from the proxy, the orbit runs again on it (here a
+            # stand-in that hands the guide's own frames back as the video) and the bank is cut again.
+            first_bank = sorted(p.name for p in (char_dir / "orbit" / "bank" / "cutouts").iterdir())
+            first_cutout = (char_dir / "orbit" / "bank" / "cutouts" / first_bank[0]).read_bytes()
+            calls = []
+
+            def stand_in_orbit(cdir: Path, host: str | None, **kwargs: object) -> dict[str, object]:
+                calls.append((host, kwargs))
+                shutil.rmtree(cdir / "orbit" / "frames")
+                (cdir / "orbit" / "frames").mkdir()
+                for f in range(17):
+                    shutil.copy2(cdir / "orbit" / "guide" / "shaded" / f"{f:03d}.png", cdir / "orbit" / "frames" / f"frame_{f + 1:05d}_.png")
+                return {"seconds": 0.0}
+
+            (char_dir / "orbit" / "run.json").write_text(json.dumps({"seed": 3, "depth_strength": 0.4, "prompt": "a grey hound, as first asked"}))
+            rec = rigs.refine_orbit_on_proxy(char_dir, None, seed=7, run_orbit=stand_in_orbit)
+            # The second orbit asks for what the first did, with the same settings; only the seed was overridden.
+            self.assertEqual(calls, [(None, {"seed": 7, "depth_strength": 0.4, "prompt_text": "a grey hound, as first asked"})])
+            self.assertEqual(json.loads((char_dir / "orbit" / "guide" / "cameras.json").read_text())["guide_shape"], "proxy")
+            self.assertEqual(json.loads((char_dir / "orbit" / "refine.json").read_text()), rec)
+            # Paintings made on the proxy's own shape fit it far better than ones made on the mannequin.
+            self.assertGreater(rec["fit_after"], 0.9)
+            self.assertGreater(rec["fit_after"], rec["fit_before"] + 0.1)
+            pass1 = char_dir / "orbit" / "pass1"
+            self.assertEqual((pass1 / "bank" / "cutouts" / first_bank[0]).read_bytes(), first_cutout)
+            self.assertNotEqual((char_dir / "orbit" / "bank" / "cutouts" / first_bank[0]).read_bytes(), first_cutout)
+            # A second refine keeps the original first pass, not the refined one.
+            rigs.refine_orbit_on_proxy(char_dir, None, run_orbit=stand_in_orbit)
+            self.assertEqual((pass1 / "bank" / "cutouts" / first_bank[0]).read_bytes(), first_cutout)
+
+            rigs.restore_first_pass(char_dir)
+            self.assertEqual((char_dir / "orbit" / "bank" / "cutouts" / first_bank[0]).read_bytes(), first_cutout)
+            self.assertFalse(pass1.exists())
+            self.assertFalse((char_dir / "orbit" / "refine.json").exists())
+            with self.assertRaises(FileNotFoundError):
+                rigs.restore_first_pass(char_dir)
+
     def test_fit_humanoid_joints_snaps_neck_and_preserves_robed_legs(self) -> None:
         # Synthetic upright humanoid mesh whose real neck sits 8cm higher than a rough guide mannequin.
         pts = []

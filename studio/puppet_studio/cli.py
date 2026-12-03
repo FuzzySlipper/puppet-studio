@@ -269,6 +269,10 @@ def main(argv: list[str] | None = None) -> int:
     o_vp.add_argument("--voxel-div", type=float, default=160.0, help="Voxel remesh divisor h/voxel_div (default 160 ≈ 1.1 cm; higher preserves finer clearances)")
     o_vp.add_argument("--thicken", type=float, default=1.0, help="Thicken the raw surface by this many voxels before the remesh so thin cloaks and hems are not left full of holes (0 turns it off)")
     o_vp.add_argument("--remesh-only", action="store_true", help="Remesh the kept proxy_raw.glb again with --voxel-div/--thicken/--tris; no GPU or --comfy needed")
+    o_vp.add_argument("--refine", action="store_true", help="After the proxy is built, run a second pass: redraw the orbit guide from the proxy's own shape, run the orbit again on it and cut a new bank, so the paintings fit the mesh. The proxy is kept; the first pass is set aside in orbit/pass1/")
+    o_vp.add_argument("--refine-only", action="store_true", help="Run that second pass on the proxy that is already there, without building a new one")
+    o_vp.add_argument("--refine-seed", type=int, default=None, help="Orbit seed for the second pass (the first pass's seed when omitted)")
+    o_vp.add_argument("--restore-first-pass", action="store_true", help="Put back the first pass's bank and alignment that a second pass set aside; no GPU needed")
     o_vp.add_argument("--no-pitch-correct", action="store_true", help="Disable 1/cos(pitch) vertical un-foreshortening on conditioning cutouts")
     o_vp.add_argument("--two-view", action="store_true", help="Use front+back only instead of all 4 cardinal orbit cutouts")
 
@@ -743,9 +747,17 @@ def main(argv: list[str] | None = None) -> int:
             elif args.orbit_cmd == "vdtm-proxy":
                 from . import orbit_vdtm
 
-                if not args.comfy and not args.remesh_only:
-                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY), or --remesh-only")
                 from . import orbit_vdtm_rig
+
+                if args.restore_first_pass:
+                    print(json.dumps(orbit_vdtm_rig.restore_first_pass(args.char_dir), indent=2))
+                    return 0
+                if not args.comfy and (args.refine or args.refine_only or not args.remesh_only):
+                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY), or --remesh-only")
+                if args.refine_only:
+                    rep = orbit_vdtm_rig.refine_orbit_on_proxy(args.char_dir, args.comfy, seed=args.refine_seed)
+                    print(json.dumps(rep, indent=2))
+                    return 0
 
                 prev_json = args.char_dir / "orbit" / "vdtm" / "proxy.json"
                 keep_rig = args.rig or (json.loads(prev_json.read_text()).get("rig") if prev_json.exists() else None)
@@ -764,6 +776,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if keep_rig:
                     rep["rig"] = orbit_vdtm_rig.set_proxy_rig(args.char_dir, keep_rig)["rig"]
+                if args.refine:
+                    rep["refine"] = orbit_vdtm_rig.refine_orbit_on_proxy(args.char_dir, args.comfy, seed=args.refine_seed)
             elif args.orbit_cmd == "reference":
                 from . import orbit_vdtm_rig
 

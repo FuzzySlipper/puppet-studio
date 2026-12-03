@@ -26,6 +26,7 @@ func TestAdoptVDTMAndStalenessDetection(t *testing.T) {
 	mustWrite("orbit/bank/manifest.json", `{"frames":[{"frame":0},{"frame":1}]}`)
 	mustWrite("orbit/vdtm/proxy.json", `{"voxel_div":160,"thicken":1,"rig":"humanoid","mesh_seconds":12.5}`)
 	mustWrite("orbit/vdtm/aligned_mesh.json", `{"mean_iou":0.79}`)
+	mustWrite("orbit/refine.json", `{"pass":2,"fit_before":0.71,"fit_after":0.79}`)
 	mustWrite("orbit/vdtm/proxy.glb", "glb-bytes-v1")
 	mustWrite("orbit/vdtm/cloth.json", `{"pieces":["robe_skirt","cape"]}`)
 	mustWrite("build/vdtm.rvdtm", "rvdtm-bytes")
@@ -45,6 +46,9 @@ func TestAdoptVDTMAndStalenessDetection(t *testing.T) {
 	}
 	if m.Stages["proxy-mesh"].Gate != "pass" {
 		t.Fatalf("expected proxy-mesh gate pass, got %q", m.Stages["proxy-mesh"].Gate)
+	}
+	if before, _ := m.Stages["proxy-mesh"].Metrics["fit_before_refine"].(float64); before != 0.71 || m.Stages["proxy-mesh"].Metrics["refined"] != true {
+		t.Fatalf("expected proxy-mesh to record the second pass, got %v", m.Stages["proxy-mesh"].Metrics)
 	}
 	if th, _ := m.Stages["proxy-mesh"].Metrics["thicken"].(float64); th != 1 {
 		t.Fatalf("expected proxy-mesh thicken metric 1, got %v", m.Stages["proxy-mesh"].Metrics["thicken"])

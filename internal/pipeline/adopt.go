@@ -519,6 +519,13 @@ func Adopt(charDir string) (*Manifest, error) {
 			proxySt.Args["thicken"] = th
 			proxySt.Metrics["thicken"] = th
 		}
+		// A second pass repainted the orbit on the proxy's own shape (`proxy-mesh -- --refine`).
+		if rdoc, ok := readJSONMap(filepath.Join(absDir, "orbit/refine.json")); ok {
+			proxySt.Metrics["refined"] = true
+			if before, ok := floatVal(rdoc, "fit_before"); ok {
+				proxySt.Metrics["fit_before_refine"] = before
+			}
+		}
 		if rig := strVal(pdoc, "rig"); rig != "" {
 			m.Concept.Rig = rig
 			proxySt.Args["rig"] = rig
