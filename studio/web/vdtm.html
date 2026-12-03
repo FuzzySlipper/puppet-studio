@@ -242,6 +242,22 @@
         </div>
       </div>
 
+      <div class="card" id="card-props">
+        <h3>Equipment (3D Socket Props)</h3>
+        <label class="field">
+          <span>Right Hand (weapon_r)</span>
+          <select id="sel-prop-r"><option value="">— Empty —</option></select>
+        </label>
+        <label class="field">
+          <span>Left Hand (weapon_l)</span>
+          <select id="sel-prop-l"><option value="">— Empty —</option></select>
+        </label>
+        <label class="field">
+          <span>Headgear (head_attach)</span>
+          <select id="sel-prop-head"><option value="">— None —</option></select>
+        </label>
+      </div>
+
       <div class="card">
         <h3>Shader &amp; Stage</h3>
         <div class="btn-row">
@@ -347,13 +363,39 @@
       const topPill = document.getElementById('top-asset-pill');
 
       let items = [];
+      let props = [];
       try {
         const res = await fetch('api/vdtm/list');
         const data = await res.json();
         items = (data.items || []).map((it) => ({ ...it, url: typeof it.url === 'string' ? it.url.replace(/^\//, '') : it.url }));
+        props = (data.props || []).map((pr) => ({ ...pr, url: typeof pr.url === 'string' ? pr.url.replace(/^\//, '') : pr.url }));
       } catch (e) {
         console.error(e);
       }
+
+      const selPropR = document.getElementById('sel-prop-r');
+      const selPropL = document.getElementById('sel-prop-l');
+      const selPropHead = document.getElementById('sel-prop-head');
+      const propMap = new Map();
+      for (const pr of props) {
+        propMap.set(pr.id, pr);
+        propMap.set(pr.url, pr);
+        const opt = document.createElement('option');
+        opt.value = pr.id;
+        opt.textContent = pr.label || pr.id;
+        if (pr.socket === 'weapon_l') selPropL.appendChild(opt);
+        else if (pr.socket === 'head_attach') selPropHead.appendChild(opt);
+        else selPropR.appendChild(opt);
+      }
+
+      async function applyProp(socketName, propId) {
+        if (!propId) { vp.clearProp(socketName); return; }
+        const pr = propMap.get(propId);
+        if (pr) await vp.loadPropUrl(socketName, pr.url, pr);
+      }
+      selPropR.onchange = () => applyProp('weapon_r', selPropR.value);
+      selPropL.onchange = () => applyProp('weapon_l', selPropL.value);
+      selPropHead.onchange = () => applyProp('head_attach', selPropHead.value);
 
       if (!items.length) {
         document.getElementById('empty-msg').classList.remove('hidden');
@@ -603,6 +645,18 @@
       const initial = (reqFile && items.find((i) => i.rel === reqFile || i.name === reqFile || i.url === reqFile || i.label === reqFile || (i.rel && i.rel.startsWith(reqFile + '/')))) || items[0];
       selBody.value = initial.url;
       await loadSelectedBody(initial.url, qs.get('preset') || (qs.get('face') === '1' ? 'bust' : null));
+      const reqHead = qs.get('head');
+      if (reqHead) {
+        const headIt = items.find((i) => i.rel === reqHead || i.name === reqHead || i.url === reqHead || i.label === reqHead || (i.rel && i.rel.startsWith(reqHead + '/')));
+        if (headIt) {
+          selHead.value = headIt.url;
+          const hp = await vp.loadHeadUrl(headIt.url);
+          rebuildFaceButtons((hp && hp.face) || (vp.body && vp.body.parsed.face));
+        }
+      }
+      if (qs.get('prop_r')) { selPropR.value = qs.get('prop_r'); await applyProp('weapon_r', qs.get('prop_r')); }
+      if (qs.get('prop_l')) { selPropL.value = qs.get('prop_l'); await applyProp('weapon_l', qs.get('prop_l')); }
+      if (qs.get('prop_head')) { selPropHead.value = qs.get('prop_head'); await applyProp('head_attach', qs.get('prop_head')); }
       if (qs.get('clip')) {
         const wantClip = qs.get('clip');
         if ([...selClip.options].some((o) => o.value === wantClip)) {

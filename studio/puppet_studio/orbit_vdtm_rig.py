@@ -256,11 +256,16 @@ class HumanoidRig:
         bones = self.bones
         l_grip = joints["l_wrist"] + 0.30 * (joints["l_wrist"] - joints["l_elbow"])
         r_grip = joints["r_wrist"] + 0.30 * (joints["r_wrist"] - joints["r_elbow"])
+        pelvis = 0.5 * (joints["r_hip"] + joints["l_hip"])
+        back_pos = pelvis + 0.72 * (joints["neck"] - pelvis) + np.array([0.0, 0.0, -0.115], dtype=np.float64)
         up = [0.0, 1.0, 0.0]
         return [
             {"name": "weapon_l", "bone_index": bones.index("forearm_l"), "rest_pos": [float(x) for x in l_grip], "rest_dir": up},
             {"name": "weapon_r", "bone_index": bones.index("forearm_r"), "rest_pos": [float(x) for x in r_grip], "rest_dir": up},
             {"name": "head_attach", "bone_index": bones.index("head"), "rest_pos": [float(x) for x in joints["head"]], "rest_dir": up},
+            {"name": "shoulder_r", "bone_index": bones.index("upperarm_r"), "rest_pos": [float(x) for x in joints["r_shoulder"]], "rest_dir": up},
+            {"name": "shoulder_l", "bone_index": bones.index("upperarm_l"), "rest_pos": [float(x) for x in joints["l_shoulder"]], "rest_dir": up},
+            {"name": "back_attach", "bone_index": bones.index("spine2"), "rest_pos": [float(x) for x in back_pos], "rest_dir": up},
         ]
 
     def align_height(self, joints: dict[str, np.ndarray]) -> float:

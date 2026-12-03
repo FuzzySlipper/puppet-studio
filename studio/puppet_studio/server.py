@@ -260,6 +260,39 @@ def _discover_vdtm_files(root: Path) -> tuple[Path, list[dict[str, Any]]]:
     return base, items
 
 
+def _discover_prop_files(target: Path) -> list[dict[str, Any]]:
+    base = target.resolve()
+    if base.is_file():
+        base = base.parent
+    props: list[dict[str, Any]] = []
+    for sub_name in ("_props", "props"):
+        pdir = base / sub_name
+        if not pdir.is_dir():
+            continue
+        for p in sorted(pdir.glob("*.glb")):
+            rel = p.relative_to(base).as_posix()
+            item: dict[str, Any] = {
+                "id": p.stem,
+                "label": p.stem,
+                "socket": "weapon_r",
+                "file": rel,
+                "path": str(p),
+                "url": f"/api/vdtm/file/{rel}",
+                "scale": 1.0,
+            }
+            meta_p = p.with_suffix(".prop.json")
+            if meta_p.exists():
+                try:
+                    m = json.loads(meta_p.read_text())
+                    for k in ("label", "socket", "offset", "rot_deg", "scale", "hand_pose"):
+                        if k in m:
+                            item[k] = m[k]
+                except Exception:
+                    pass
+            props.append(item)
+    return props
+
+
 def make_handler(workspace_dir: Path):
     ws_input = workspace_dir.resolve()
     ws = ws_input.parent if ws_input.is_file() else ws_input
@@ -392,8 +425,10 @@ def make_handler(workspace_dir: Path):
 
             if path == "/api/vdtm/list":
                 _, items = _discover_vdtm_files(ws_input)
+                props = _discover_prop_files(ws_input)
                 pub = [{k: v for k, v in it.items() if k != "path"} for it in items]
-                self._send_json({"root": str(ws_input), "items": pub})
+                pub_props = [{k: v for k, v in it.items() if k != "path"} for it in props]
+                self._send_json({"root": str(ws_input), "items": pub, "props": pub_props})
                 return
 
             if path.startswith("/api/vdtm/file/"):
@@ -401,6 +436,11 @@ def make_handler(workspace_dir: Path):
                 _, items = _discover_vdtm_files(ws_input)
                 match = next((it for it in items if it["rel"] == rel), None)
                 if match is None:
+                    props = _discover_prop_files(ws_input)
+                    pmatch = next((it for it in props if it["file"] == rel), None)
+                    if pmatch is not None:
+                        self._send_file(Path(pmatch["path"]))
+                        return
                     self._send_json({"error": "invalid rvdtm file"}, 404)
                     return
                 self._send_file(Path(match["path"]))

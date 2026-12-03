@@ -3616,6 +3616,21 @@ def export_rvdtm_engine(
         meta["skin_palette"] = skin_palette
     if fallback_name is not None:
         meta["fallback"] = fallback_name
+    if isinstance(hdr.get("rest_joints"), dict) and "neck" in hdr["rest_joints"]:
+        meta["neck_pos"] = [round(float(x), 6) for x in hdr["rest_joints"]["neck"]]
+    if isinstance(hdr.get("sockets"), list) and hdr["sockets"]:
+        bones_list = list(hdr.get("bones") or VDTM_BONES)
+        sock_out: list[dict[str, Any]] = []
+        for s in hdr["sockets"]:
+            bi = int(s.get("bone_index", 0))
+            sock_out.append({
+                "name": str(s["name"]),
+                "bone_index": bi,
+                "bone": bones_list[bi] if 0 <= bi < len(bones_list) else "",
+                "rest_pos": [round(float(x), 6) for x in s["rest_pos"]],
+                "rest_dir": [round(float(x), 6) for x in s.get("rest_dir", [0.0, 1.0, 0.0])],
+            })
+        meta["sockets"] = sock_out
     if wardrobe:
         meta["wardrobe"] = wardrobe
 

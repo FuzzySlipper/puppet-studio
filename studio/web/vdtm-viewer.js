@@ -827,6 +827,175 @@ void main() {
     return { vToCam: [vx, vy, vz], mat };
   }
 
+  const PROP_VS_SRC = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec3 a_pos;
+  layout(location = 1) in vec3 a_norm;
+  layout(location = 2) in vec2 a_uv;
+
+  uniform mat4 u_view_proj;
+  uniform vec4 u_qr;
+  uniform vec4 u_qd;
+  uniform vec4 u_local_rot;
+  uniform vec4 u_socket_scale; // xyz = rest_pos + offset, w = uniform scale
+
+  out vec3 v_norm;
+  out vec2 v_uv;
+
+  vec3 qrot(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.yzw, v);
+    return v + q.x * t + cross(q.yzw, t);
+  }
+  vec3 dq_trans(vec4 qr, vec4 qd) {
+    return 2.0 * (qr.x * qd.yzw - qd.x * qr.yzw + cross(qr.yzw, qd.yzw));
+  }
+
+  void main() {
+    vec3 lp = qrot(u_local_rot, a_pos * u_socket_scale.w) + u_socket_scale.xyz;
+    vec3 ln = normalize(qrot(u_local_rot, a_norm));
+    vec3 wp = qrot(u_qr, lp) + dq_trans(u_qr, u_qd);
+    vec3 wn = normalize(qrot(u_qr, ln));
+    v_norm = wn;
+    v_uv = a_uv;
+    gl_Position = u_view_proj * vec4(wp, 1.0);
+  }`;
+
+  const PROP_FS_SRC = `#version 300 es
+  precision highp float;
+  in vec3 v_norm;
+  in vec2 v_uv;
+
+  uniform sampler2D u_base_tex;
+  uniform vec4 u_base_color;
+  uniform vec3 u_cam_dir;
+  uniform float u_has_tex;
+
+  out vec4 out_color;
+
+  void main() {
+    vec4 tex = u_has_tex > 0.5 ? texture(u_base_tex, v_uv) : vec4(1.0);
+    if (tex.a * u_base_color.a < 0.25) discard;
+    vec3 albedo = tex.rgb * u_base_color.rgb;
+    vec3 n = normalize(v_norm);
+    vec3 v = normalize(u_cam_dir);
+    if (dot(n, v) < 0.0) n = -n;
+    vec3 l_top = normalize(vec3(0.22, 0.88, 0.42));
+    vec3 l_fill = normalize(vec3(-0.45, 0.20, 0.85));
+    float ndl = max(dot(n, l_top), 0.0);
+    float fill = max(dot(n, l_fill), 0.0);
+    float shade = 0.66 + 0.30 * ndl + 0.10 * fill;
+    float spec = pow(max(dot(reflect(-l_top, n), v), 0.0), 18.0) * 0.14;
+    vec3 col = clamp(albedo * shade + vec3(spec), 0.0, 1.0);
+    out_color = vec4(col, 1.0);
+  }`;
+
+  async function parseGlbProp(buf) {
+    const dv = new DataView(buf);
+    if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('Invalid GLB magic');
+    let off = 12;
+    let jsonObj = null;
+    let binSlice = null;
+    while (off + 8 <= buf.byteLength) {
+      const len = dv.getUint32(off, true);
+      const typ = dv.getUint32(off + 4, true);
+      off += 8;
+      if (typ === 0x4E4F534A) {
+        jsonObj = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, off, len)));
+      } else if (typ === 0x004E4942) {
+        binSlice = new Uint8Array(buf, off, len);
+      }
+      off += (len + 3) & ~3;
+    }
+    if (!jsonObj || !binSlice) throw new Error('GLB missing JSON or BIN chunk');
+    const bvs = jsonObj.bufferViews || [];
+    const accs = jsonObj.accessors || [];
+
+    function readAccessor(idx) {
+      const a = accs[idx];
+      const bv = bvs[a.bufferView];
+      const start = (bv.byteOffset || 0) + (a.byteOffset || 0);
+      const comps = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type] || 1;
+      const count = a.count * comps;
+      const stride = bv.byteStride || 0;
+      const Ctor = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array }[a.componentType];
+      if (!Ctor) throw new Error('Unsupported GLB componentType ' + a.componentType);
+      const bpe = Ctor.BYTES_PER_ELEMENT;
+      if (!stride || stride === comps * bpe) {
+        return new Ctor(binSlice.buffer.slice(binSlice.byteOffset + start, binSlice.byteOffset + start + count * bpe));
+      }
+      const out = new Ctor(count);
+      const srcDv = new DataView(binSlice.buffer, binSlice.byteOffset);
+      for (let i = 0; i < a.count; i++) {
+        const base = start + i * stride;
+        for (let c = 0; c < comps; c++) {
+          const p = base + c * bpe;
+          out[i * comps + c] = a.componentType === 5126 ? srcDv.getFloat32(p, true)
+            : a.componentType === 5125 ? srcDv.getUint32(p, true)
+            : a.componentType === 5123 ? srcDv.getUint16(p, true)
+            : srcDv.getUint8(p);
+        }
+      }
+      return out;
+    }
+
+    const decodedImages = [];
+    for (const img of (jsonObj.images || [])) {
+      if (img.bufferView != null) {
+        const bv = bvs[img.bufferView];
+        const bytes = binSlice.slice(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength);
+        const blob = new Blob([bytes], { type: img.mimeType || 'image/png' });
+        const bmp = await createImageBitmap(blob);
+        decodedImages.push(bmp);
+      } else {
+        decodedImages.push(null);
+      }
+    }
+
+    const prims = [];
+    for (const mesh of (jsonObj.meshes || [])) {
+      for (const prim of (mesh.primitives || [])) {
+        if (prim.attributes.POSITION == null) continue;
+        const pos = readAccessor(prim.attributes.POSITION);
+        const nVerts = pos.length / 3;
+        const norm = prim.attributes.NORMAL != null ? readAccessor(prim.attributes.NORMAL) : new Float32Array(nVerts * 3);
+        const uv = prim.attributes.TEXCOORD_0 != null ? readAccessor(prim.attributes.TEXCOORD_0) : new Float32Array(nVerts * 2);
+        let indices = prim.indices != null ? readAccessor(prim.indices) : null;
+        if (!indices) {
+          indices = new Uint32Array(nVerts);
+          for (let i = 0; i < nVerts; i++) indices[i] = i;
+        }
+        // Compute flat/smooth normals if missing
+        if (prim.attributes.NORMAL == null) {
+          for (let i = 0; i + 2 < indices.length; i += 3) {
+            const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+            const e1x = pos[b] - pos[a], e1y = pos[b + 1] - pos[a + 1], e1z = pos[b + 2] - pos[a + 2];
+            const e2x = pos[c] - pos[a], e2y = pos[c + 1] - pos[a + 1], e2z = pos[c + 2] - pos[a + 2];
+            const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+            for (const vi of [a, b, c]) { norm[vi] += nx; norm[vi + 1] += ny; norm[vi + 2] += nz; }
+          }
+          for (let i = 0; i < nVerts; i++) {
+            const l = Math.hypot(norm[i * 3], norm[i * 3 + 1], norm[i * 3 + 2]) || 1;
+            norm[i * 3] /= l; norm[i * 3 + 1] /= l; norm[i * 3 + 2] /= l;
+          }
+        }
+        let baseColor = [1, 1, 1, 1];
+        let image = null;
+        if (prim.material != null && jsonObj.materials && jsonObj.materials[prim.material]) {
+          const pbr = jsonObj.materials[prim.material].pbrMetallicRoughness || {};
+          if (Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length === 4) {
+            baseColor = pbr.baseColorFactor;
+          }
+          if (pbr.baseColorTexture != null && jsonObj.textures) {
+            const texDef = jsonObj.textures[pbr.baseColorTexture.index];
+            if (texDef && texDef.source != null) image = decodedImages[texDef.source] || null;
+          }
+        }
+        prims.push({ pos, norm, uv, indices, baseColor, image });
+      }
+    }
+    return { prims };
+  }
+
   const HAND_PART_VS_SRC = `#version 300 es
   precision highp float;
   layout(location = 0) in vec3 a_pos;
@@ -916,7 +1085,7 @@ void main() {
     pale: { shadow: [0.48, 0.34, 0.29], mid: [0.78, 0.61, 0.52], lit: [0.92, 0.78, 0.69] },
     deep: { shadow: [0.16, 0.09, 0.07], mid: [0.35, 0.21, 0.15], lit: [0.54, 0.36, 0.26] },
     leather: { shadow: [0.15, 0.09, 0.06], mid: [0.34, 0.21, 0.14], lit: [0.52, 0.34, 0.22] },
-    steel: { shadow: [0.26, 0.29, 0.35], mid: [0.54, 0.58, 0.65], lit: [0.80, 0.85, 0.92] },
+    steel: { shadow: [0.12, 0.15, 0.20], mid: [0.28, 0.34, 0.42], lit: [0.52, 0.60, 0.70] },
   };
 
   class VdtmViewport {
@@ -985,9 +1154,32 @@ void main() {
         isGlove: gl.getUniformLocation(hprog, 'u_is_glove'),
       };
 
+      const pvs = compileShader(gl, gl.VERTEX_SHADER, PROP_VS_SRC);
+      const pfs = compileShader(gl, gl.FRAGMENT_SHADER, PROP_FS_SRC);
+      const pprog = gl.createProgram();
+      gl.attachShader(pprog, pvs);
+      gl.attachShader(pprog, pfs);
+      gl.linkProgram(pprog);
+      if (!gl.getProgramParameter(pprog, gl.LINK_STATUS)) {
+        throw new Error('Prop shader link failed: ' + gl.getProgramInfoLog(pprog));
+      }
+      this.propProg = pprog;
+      this.pu = {
+        viewProj: gl.getUniformLocation(pprog, 'u_view_proj'),
+        qr: gl.getUniformLocation(pprog, 'u_qr'),
+        qd: gl.getUniformLocation(pprog, 'u_qd'),
+        localRot: gl.getUniformLocation(pprog, 'u_local_rot'),
+        socketScale: gl.getUniformLocation(pprog, 'u_socket_scale'),
+        baseTex: gl.getUniformLocation(pprog, 'u_base_tex'),
+        baseColor: gl.getUniformLocation(pprog, 'u_base_color'),
+        camDir: gl.getUniformLocation(pprog, 'u_cam_dir'),
+        hasTex: gl.getUniformLocation(pprog, 'u_has_tex'),
+      };
+
       // State
       this.body = null;
       this.head = null;
+      this.props = {}; // socketName -> { url, meta, prims: [{vao, vboPos, vboNorm, vboUv, ibo, count, idxType, tex, baseColor}] }
       this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0, headSharpness: HEAD_SHARPNESS, lockBody: 0.0, trim: 1.0 };
       // false = bilinear colour (smooth when zoomed in), true = nearest (each texel a hard square).
       this.pixelTexels = false;
@@ -1335,7 +1527,77 @@ void main() {
       return parsed;
     }
 
-    /** Sample the view paintings & face fusion atlas unfiltered (hard texels, a pixel-art read) or bilinear (smooth). */
+    /** Attach a 3D glTF .glb prop to a named socket (weapon_r, weapon_l, head_attach, shoulder_r, shoulder_l, back_attach). */
+    async loadPropUrl(socketName, url, meta = {}) {
+      this.clearProp(socketName);
+      if (!url) return null;
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} loading prop ${url}`);
+      const parsed = await parseGlbProp(await resp.arrayBuffer());
+      const gl = this.gl;
+      const filter = this.pixelTexels ? gl.NEAREST : gl.LINEAR;
+      const gpuPrims = [];
+      for (const pr of parsed.prims) {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        const vboPos = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+        gl.bufferData(gl.ARRAY_BUFFER, pr.pos, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+        const vboNorm = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm);
+        gl.bufferData(gl.ARRAY_BUFFER, pr.norm, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+
+        const vboUv = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vboUv);
+        gl.bufferData(gl.ARRAY_BUFFER, pr.uv, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+
+        const ibo = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pr.indices, gl.STATIC_DRAW);
+        gl.bindVertexArray(null);
+
+        let tex = null;
+        if (pr.image) {
+          tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, pr.image);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+        const idxType = pr.indices instanceof Uint32Array ? gl.UNSIGNED_INT
+          : pr.indices instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE;
+        gpuPrims.push({ vao, vboPos, vboNorm, vboUv, ibo, count: pr.indices.length, idxType, tex, baseColor: pr.baseColor });
+      }
+      this.props[socketName] = { url, meta: meta || {}, prims: gpuPrims };
+      return this.props[socketName];
+    }
+
+    clearProp(socketName) {
+      const existing = this.props[socketName];
+      if (!existing) return;
+      const gl = this.gl;
+      for (const pr of existing.prims) {
+        gl.deleteVertexArray(pr.vao);
+        gl.deleteBuffer(pr.vboPos);
+        gl.deleteBuffer(pr.vboNorm);
+        gl.deleteBuffer(pr.vboUv);
+        gl.deleteBuffer(pr.ibo);
+        if (pr.tex) gl.deleteTexture(pr.tex);
+      }
+      delete this.props[socketName];
+    }
+
+    /** Sample the view paintings, face fusion atlas, and prop textures unfiltered (hard texels) or bilinear. */
     setPixelTexels(on) {
       this.pixelTexels = !!on;
       const gl = this.gl;
@@ -1349,6 +1611,14 @@ void main() {
         }
         if (asset.faceTex) {
           gl.bindTexture(gl.TEXTURE_2D, asset.faceTex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        }
+      }
+      for (const prop of Object.values(this.props)) {
+        for (const pr of prop.prims) {
+          if (!pr.tex) continue;
+          gl.bindTexture(gl.TEXTURE_2D, pr.tex);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
         }
@@ -1502,8 +1772,12 @@ void main() {
       const bi = Math.max(0, Math.min(MAX_BONES - 1, p.bone || 0));
       const o = bi * 4;
       const preset = HAND_TINT_PRESETS[this.hands.tintPreset];
-      const sp = (gpu.handSlots && gpu.handSlots.skin_palette) ? gpu.handSlots.skin_palette : null;
-      const fallbackMid = (gpu.handSlots && gpu.handSlots.skin_tint) ? gpu.handSlots.skin_tint : [0.62, 0.41, 0.32];
+      const headSp = (this.head && this.head.handSlots && this.head.handSlots.skin_palette) ? this.head.handSlots.skin_palette : null;
+      const bodySp = (gpu.handSlots && gpu.handSlots.skin_palette) ? gpu.handSlots.skin_palette : null;
+      const sp = headSp || bodySp;
+      const fallbackMid = (this.head && this.head.handSlots && this.head.handSlots.skin_tint)
+        ? this.head.handSlots.skin_tint
+        : ((gpu.handSlots && gpu.handSlots.skin_tint) ? gpu.handSlots.skin_tint : [0.62, 0.41, 0.32]);
       const pal = preset || sp || {
         shadow: [fallbackMid[0] * 0.56, fallbackMid[1] * 0.47, fallbackMid[2] * 0.45],
         mid: fallbackMid,
@@ -1531,14 +1805,128 @@ void main() {
     _activeHandModes(clip) {
       let right = this.hands.right || 'baked';
       let left = this.hands.left || 'baked';
+      // When a modular head is active with bare skin tint, auto-swap baked outfit hands to
+      // sculpted open hands so the swapped character's own skin palette drives the hands.
+      if (this.head && this.hands.tintPreset === 'skin') {
+        if (right === 'baked') right = 'open';
+        if (left === 'baked') left = 'open';
+      }
+      // When holding a weapon/shield prop on a hand socket, auto-close that hand into a fist.
+      if (this.props.weapon_r && (right === 'baked' || right === 'open')) {
+        right = (this.props.weapon_r.meta && this.props.weapon_r.meta.hand_pose) || 'fist';
+      }
+      if (this.props.weapon_l && (left === 'baked' || left === 'open')) {
+        left = (this.props.weapon_l.meta && this.props.weapon_l.meta.hand_pose) || 'fist';
+      }
       if (this.hands.attackAutoFist && clip && this.anim.clip === 'attack') {
         const dur = clip.frameCount / Math.max(clip.fps, 1);
         const phase = dur > 0 ? (((this.anim.time % dur) + dur) % dur) / dur : 0;
         const strike = phase >= 0.14 && phase <= 0.72;
-        right = strike ? 'fist' : 'baked';
-        left = strike ? 'fist' : 'baked';
+        if (!this.props.weapon_r) right = strike ? 'fist' : right;
+        if (!this.props.weapon_l) left = strike ? 'fist' : left;
       }
       return { right, left };
+    }
+
+    _resolveSocket(socketName) {
+      const src = (socketName === 'head_attach' && this.head) ? this.head : this.body;
+      if (!src || !src.parsed || !src.parsed.header) return null;
+      const hdr = src.parsed.header;
+      const socks = Array.isArray(hdr.sockets) ? hdr.sockets : [];
+      const found = socks.find((s) => s.name === socketName);
+      if (found) return found;
+      // Fallback for older .rvdtm assets before shoulder/back sockets were added
+      const rj = hdr.rest_joints || {};
+      const bones = hdr.bones || [];
+      if (socketName === 'shoulder_r' && rj.r_shoulder) {
+        return { name: socketName, bone_index: Math.max(0, bones.indexOf('upperarm_r')), rest_pos: rj.r_shoulder };
+      }
+      if (socketName === 'shoulder_l' && rj.l_shoulder) {
+        return { name: socketName, bone_index: Math.max(0, bones.indexOf('upperarm_l')), rest_pos: rj.l_shoulder };
+      }
+      if (socketName === 'back_attach' && rj.neck && rj.r_hip && rj.l_hip) {
+        const px = 0.5 * (rj.r_hip[0] + rj.l_hip[0]);
+        const py = 0.5 * (rj.r_hip[1] + rj.l_hip[1]) + 0.72 * (rj.neck[1] - 0.5 * (rj.r_hip[1] + rj.l_hip[1]));
+        const pz = 0.5 * (rj.r_hip[2] + rj.l_hip[2]) - 0.115;
+        return { name: socketName, bone_index: Math.max(0, bones.indexOf('spine2')), rest_pos: [px, py, pz] };
+      }
+      return null;
+    }
+
+    _buildAlignedHeadBones(bones) {
+      if (!this.head || !this.body) return bones;
+      const bNeck = this.body.parsed && this.body.parsed.header && this.body.parsed.header.rest_joints && this.body.parsed.header.rest_joints.neck;
+      const hNeck = this.head.parsed && this.head.parsed.header && this.head.parsed.header.rest_joints && this.head.parsed.header.rest_joints.neck;
+      if (!bNeck || !hNeck) return bones;
+      const headBi = 3;
+      const bLive = this._dqTransformPoint(bones, headBi, bNeck);
+      const hLive = this._dqTransformPoint(bones, headBi, hNeck);
+      // Tuck swapped head neck 8 mm down into the outfit's collar so there is never an air gap
+      const dw = [bLive[0] - hLive[0], bLive[1] - hLive[1] - 0.008, bLive[2] - hLive[2]];
+      if (Math.hypot(dw[0], dw[1], dw[2]) < 1e-5) return bones;
+      const qr = new Float32Array(bones.qr);
+      const qd = new Float32Array(bones.qd);
+      for (let bi = 0; bi < MAX_BONES; bi++) {
+        const o = bi * 4;
+        const r0 = qr[o], r1 = qr[o + 1], r2 = qr[o + 2], r3 = qr[o + 3];
+        // Add world translation dw to dual quaternion: qd' = qd + 0.5 * (0, dw) * qr
+        qd[o]     += 0.5 * (-dw[0] * r1 - dw[1] * r2 - dw[2] * r3);
+        qd[o + 1] += 0.5 * ( dw[0] * r0 + dw[1] * r3 - dw[2] * r2);
+        qd[o + 2] += 0.5 * (-dw[0] * r3 + dw[1] * r0 + dw[2] * r1);
+        qd[o + 3] += 0.5 * ( dw[0] * r2 - dw[1] * r1 + dw[2] * r0);
+      }
+      return { qr, qd };
+    }
+
+    _drawProps(bones, headBones, cam) {
+      const entries = Object.entries(this.props);
+      if (!entries.length) return;
+      const gl = this.gl;
+      gl.useProgram(this.propProg);
+      gl.uniformMatrix4fv(this.pu.viewProj, false, cam.mat);
+      gl.uniform3f(this.pu.camDir, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2]);
+      gl.disable(gl.CULL_FACE);
+
+      for (const [sockName, prop] of entries) {
+        const sock = this._resolveSocket(sockName);
+        if (!sock || !sock.rest_pos) continue;
+        const useBones = (sockName === 'head_attach' && this.head) ? headBones : bones;
+        const bi = Math.max(0, Math.min(MAX_BONES - 1, sock.bone_index || 0));
+        const o = bi * 4;
+        const m = prop.meta || {};
+        const off = Array.isArray(m.offset) && m.offset.length === 3 ? m.offset : [0, 0, 0];
+        const rot = Array.isArray(m.rot_deg) && m.rot_deg.length === 3 ? m.rot_deg : [0, 0, 0];
+        const sc = typeof m.scale === 'number' && m.scale > 0 ? m.scale : 1.0;
+        const lq = quatFromEulerYXZ(rot[1], rot[0], rot[2]);
+
+        gl.uniform4f(this.pu.qr, useBones.qr[o], useBones.qr[o + 1], useBones.qr[o + 2], useBones.qr[o + 3]);
+        gl.uniform4f(this.pu.qd, useBones.qd[o], useBones.qd[o + 1], useBones.qd[o + 2], useBones.qd[o + 3]);
+        gl.uniform4f(this.pu.localRot, lq[0], lq[1], lq[2], lq[3]);
+        gl.uniform4f(
+          this.pu.socketScale,
+          sock.rest_pos[0] + off[0],
+          sock.rest_pos[1] + off[1],
+          sock.rest_pos[2] + off[2],
+          sc
+        );
+
+        for (const pr of prop.prims) {
+          gl.uniform4f(this.pu.baseColor, pr.baseColor[0], pr.baseColor[1], pr.baseColor[2], pr.baseColor[3]);
+          if (pr.tex) {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, pr.tex);
+            gl.uniform1i(this.pu.baseTex, 0);
+            gl.uniform1f(this.pu.hasTex, 1.0);
+          } else {
+            gl.uniform1f(this.pu.hasTex, 0.0);
+          }
+          gl.bindVertexArray(pr.vao);
+          gl.drawElements(gl.TRIANGLES, pr.count, pr.idxType, 0);
+          gl.bindVertexArray(null);
+        }
+      }
+      gl.enable(gl.CULL_FACE);
+      gl.useProgram(this.prog);
     }
 
     _drawBodyWithHands(gpu, endIdx, handModes) {
@@ -1618,9 +2006,16 @@ void main() {
       );
 
       const handModes = this._activeHandModes(clip);
+      const headBones = this.head ? this._buildAlignedHeadBones(bones) : bones;
       if (this.head) {
-        this._drawBodyWithHands(this.body, this.body.collarEndIndex, handModes);
+        // Draw body strictly up to bodyOnlyIndices (stopping cleanly at the collar / neck cut,
+        // without the armor model's original chin/neck collar overlap band).
+        this._drawBodyWithHands(this.body, this.body.bodyOnlyIndices, handModes);
+        gl.uniform4fv(this.u.boneQr, headBones.qr);
+        gl.uniform4fv(this.u.boneQd, headBones.qd);
         this._drawAssetSlice(this.head, this.head.bodyOnlyIndices, this.head.indexCount - this.head.bodyOnlyIndices);
+        gl.uniform4fv(this.u.boneQr, bones.qr);
+        gl.uniform4fv(this.u.boneQd, bones.qd);
       } else {
         this._drawBodyWithHands(this.body, this.body.indexCount, handModes);
       }
@@ -1630,6 +2025,7 @@ void main() {
       if (handModes.left === 'fist' || handModes.left === 'open') {
         this._drawHandPart(this.body, `${handModes.left}_l`, bones, cam);
       }
+      this._drawProps(bones, headBones, cam);
 
       this._renderBoneOverlay(bones, cam);
     }

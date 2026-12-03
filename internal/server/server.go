@@ -750,7 +750,19 @@ func (s *Server) handleVdtmList(w http.ResponseWriter, _ *http.Request) {
 		SizeBytes int64   `json:"size_bytes"`
 		SizeMB    float64 `json:"size_mb"`
 	}
+	type propItem struct {
+		ID       string    `json:"id"`
+		Label    string    `json:"label"`
+		Socket   string    `json:"socket"`
+		File     string    `json:"file"`
+		URL      string    `json:"url"`
+		Offset   []float64 `json:"offset,omitempty"`
+		RotDeg   []float64 `json:"rot_deg,omitempty"`
+		Scale    float64   `json:"scale,omitempty"`
+		HandPose string    `json:"hand_pose,omitempty"`
+	}
 	var items []vdtmItem
+	var props []propItem
 	_ = filepath.WalkDir(s.WorkspaceDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -759,14 +771,65 @@ func (s *Server) handleVdtmList(w http.ResponseWriter, _ *http.Request) {
 		if d.IsDir() && strings.HasPrefix(name, ".") {
 			return filepath.SkipDir
 		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".rvdtm") {
+		if d.IsDir() {
 			return nil
 		}
+		low := strings.ToLower(name)
 		rel, err := filepath.Rel(s.WorkspaceDir, path)
 		if err != nil {
 			return nil
 		}
 		slash := filepath.ToSlash(rel)
+		if strings.HasSuffix(low, ".glb") {
+			dirBase := filepath.Base(filepath.Dir(path))
+			if dirBase == "props" || dirBase == "_props" {
+				stem := strings.TrimSuffix(name, filepath.Ext(name))
+				pi := propItem{
+					ID:     stem,
+					Label:  stem,
+					Socket: "weapon_r",
+					File:   slash,
+					URL:    "api/vdtm/file/" + encodePathSegments(slash),
+					Scale:  1.0,
+				}
+				metaPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".prop.json"
+				if raw, merr := os.ReadFile(metaPath); merr == nil {
+					var m struct {
+						Label    string    `json:"label"`
+						Socket   string    `json:"socket"`
+						Offset   []float64 `json:"offset"`
+						RotDeg   []float64 `json:"rot_deg"`
+						Scale    float64   `json:"scale"`
+						HandPose string    `json:"hand_pose"`
+					}
+					if json.Unmarshal(raw, &m) == nil {
+						if m.Label != "" {
+							pi.Label = m.Label
+						}
+						if m.Socket != "" {
+							pi.Socket = m.Socket
+						}
+						if len(m.Offset) == 3 {
+							pi.Offset = m.Offset
+						}
+						if len(m.RotDeg) == 3 {
+							pi.RotDeg = m.RotDeg
+						}
+						if m.Scale > 0 {
+							pi.Scale = m.Scale
+						}
+						if m.HandPose != "" {
+							pi.HandPose = m.HandPose
+						}
+					}
+				}
+				props = append(props, pi)
+			}
+			return nil
+		}
+		if !strings.HasSuffix(low, ".rvdtm") {
+			return nil
+		}
 		info, _ := d.Info()
 		var sz int64
 		if info != nil {
@@ -786,11 +849,16 @@ func (s *Server) handleVdtmList(w http.ResponseWriter, _ *http.Request) {
 		return nil
 	})
 	sort.Slice(items, func(i, j int) bool { return items[i].File < items[j].File })
+	sort.Slice(props, func(i, j int) bool { return props[i].ID < props[j].ID })
+	if props == nil {
+		props = []propItem{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"root":      s.WorkspaceDir,
 		"workspace": s.WorkspaceDir,
 		"items":     items,
 		"assets":    items,
+		"props":     props,
 	})
 }
 
