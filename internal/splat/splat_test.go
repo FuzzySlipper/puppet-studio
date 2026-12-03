@@ -136,16 +136,48 @@ func TestCreatureRouteShippedAndHybrid(t *testing.T) {
 		t.Fatalf("expected shipped with no next step, got shipped=%v next=%q", rep.Shipped, rep.NextNormalStep)
 	}
 	for _, st := range rep.Steps {
-		if st.ID == "hybrid" && (st.Done || !strings.Contains(st.Note, "stale")) {
-			t.Fatalf("expected a stale hybrid, got %+v", st)
+		if st.ID == "hybrid" {
+			t.Fatalf("the hybrid is for humanoid-route characters (it needs Meshy's rigged remesh), not %s", rep.ID)
 		}
 	}
-	t.Setenv("ASSET_PIPELINE", t.TempDir())
-	plan, err := PlanRun(t.TempDir(), charDir, "hybrid", RunOptions{Python: "python3"})
-	if err != nil {
-		t.Fatalf("PlanRun hybrid: %v", err)
+	if _, err := PlanRun(t.TempDir(), charDir, "hybrid", RunOptions{Python: "python3"}); err == nil {
+		t.Fatalf("expected PlanRun to refuse hybrid on a creature")
 	}
-	if plan.Env["HOST"] != "den-nimo" || !strings.HasSuffix(plan.Command[1], "build_hybrid.sh") {
-		t.Fatalf("unexpected hybrid plan: %+v", plan)
+}
+
+func TestHybridStaleOnShippedWalker(t *testing.T) {
+	charDir := filepath.Join(t.TempDir(), "npc-902")
+	for rel, body := range map[string]string{"00-brief/npc.json": `{"walker":true,"cpu_host":"den-nimo"}`, "09-game/bound/final/npc-902.glb": "glb"} {
+		full := filepath.Join(charDir, rel)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hyb := t.TempDir()
+	t.Setenv("SPLAT_HYBRID_OUT", hyb)
+	t.Setenv("ASSET_PIPELINE", t.TempDir())
+	old := time.Now().Add(-time.Hour)
+	_ = os.WriteFile(filepath.Join(hyb, "npc-902-hyb.glb"), []byte("old"), 0o644)
+	_ = os.Chtimes(filepath.Join(hyb, "npc-902-hyb.glb"), old, old)
+	rep, err := InspectStatus(charDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, st := range rep.Steps {
+		if st.ID == "hybrid" {
+			found = true
+			if st.Done || !strings.Contains(st.Note, "stale") {
+				t.Fatalf("expected a stale hybrid, got %+v", st)
+			}
+		}
+	}
+	if !found || !rep.Shipped || rep.NextNormalStep != "" {
+		t.Fatalf("expected shipped walker with a hybrid row, got %+v", rep)
+	}
+	plan, err := PlanRun(t.TempDir(), charDir, "hybrid", RunOptions{Python: "python3"})
+	if err != nil || plan.Env["HOST"] != "den-nimo" || !strings.HasSuffix(plan.Command[1], "build_hybrid.sh") {
+		t.Fatalf("unexpected hybrid plan: %+v %v", plan, err)
 	}
 }

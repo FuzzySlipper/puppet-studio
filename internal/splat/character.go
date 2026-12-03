@@ -273,7 +273,6 @@ func InspectStatus(charDir string) (*StatusReport, error) {
 			{"creature-playable", KindNormal, "Creature Playable & Publish", playOut, playDone, "", false},
 			{"ship", KindNormal, "Ship Engine GLB & CMS Link", relSlash(abs, finalGLB), fileExists(finalGLB), "", false},
 			{"csize", KindOptional, "Distil Creature Runtime Size", "09-game/bound/final/creature_size.json", fileExists(filepath.Join(abs, "09-game/bound/final/creature_size.json")), "", false},
-			{"hybrid", KindOptional, "Hybrid Base Mesh (experiment)", hybPath, hybDone, hybNote, !fileExists(finalGLB)},
 		}
 	} else {
 		checks = []checkDef{
