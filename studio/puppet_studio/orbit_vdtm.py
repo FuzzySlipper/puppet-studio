@@ -2528,7 +2528,13 @@ def export_rvdtm(
         )
         hand_parts_chunk = _append_chunk(parts_bin)
         anchors_ser = {
-            s: {"center": [round(float(x), 5) for x in a["center"]], "rx": round(float(a["rx"]), 5), "rz": round(float(a["rz"]), 5)}
+            s: {
+                "center": [round(float(x), 5) for x in a["center"]],
+                "rx": round(float(a["rx"]), 5),
+                "rz": round(float(a["rz"]), 5),
+                "hand_len": round(float(a.get("hand_len", 0.165)), 5),
+                "hand_width": round(float(a.get("hand_width", 0.105)), 5),
+            }
             for s, a in wrist_anchors.items()
         }
         hand_slots_meta = {
@@ -3159,7 +3165,13 @@ def export_rvdtm_engine(
             skin_palette = hs["skin_palette"]
         if isinstance(hs.get("wrist_anchors"), dict):
             wrist_anchors = {
-                s: {"center": np.asarray(a["center"], dtype=np.float64), "rx": float(a["rx"]), "rz": float(a["rz"])}
+                s: {
+                    "center": np.asarray(a["center"], dtype=np.float64),
+                    "rx": float(a["rx"]),
+                    "rz": float(a["rz"]),
+                    "hand_len": float(a.get("hand_len", 0.165)),
+                    "hand_width": float(a.get("hand_width", 0.105)),
+                }
                 for s, a in hs["wrist_anchors"].items()
             }
         h_turn = float(hs.get("hand_turn_deg", 0.0))

@@ -62,7 +62,7 @@ def split_hand_triangles(
     rest_joints: dict[str, Any],
     bone_names: tuple[str, ...] | list[str],
     *,
-    wrist_margin_m: float = -0.064,
+    wrist_margin_m: float = -0.056,
     max_radius_m: float = 0.115,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
     """Classify triangles distal to `r_wrist` / `l_wrist` into `(hand_r_mask, hand_l_mask)`."""
@@ -147,12 +147,30 @@ def compute_wrist_anchors(
         # Measure 90th-percentile half-width (thumb-to-pinky, eX) and half-depth (palm-to-back, eZ)
         rx = float(np.percentile(np.abs(rel @ eX), 90))
         rz = float(np.percentile(np.abs(rel @ eZ), 90))
+
+        # Also measure the character's actual baked hand breadth & reach so brutes get meaty
+        # hands and slender elves get slender hands automatically.
+        rel_h = V_rest[h_verts] - center[None, :]
+        h_along = rel_h @ along
+        h_x = rel_h @ eX
+        hand_len = float(np.percentile(h_along, 98)) if len(h_verts) >= 6 else 0.165
+        hand_width = float(np.percentile(h_x, 95) - np.percentile(h_x, 5)) if len(h_verts) >= 6 else 0.105
         anchors[side] = {
             "center": center,
             "rx": float(np.clip(rx, 0.018, 0.055)),
             "rz": float(np.clip(rz, 0.015, 0.048)),
+            "hand_len": float(np.clip(hand_len, 0.08, 0.30)),
+            "hand_width": float(np.clip(hand_width, 0.05, 0.22)),
             "ring_verts": ring_v,
         }
+
+    # Bilateral symmetry for hand_scale so left and right swapped hands match each other identically
+    if "r" in anchors and "l" in anchors:
+        mean_w = 0.5 * (anchors["r"]["hand_width"] + anchors["l"]["hand_width"])
+        mean_l = 0.5 * (anchors["r"]["hand_len"] + anchors["l"]["hand_len"])
+        for s in ("r", "l"):
+            anchors[s]["hand_width"] = mean_w
+            anchors[s]["hand_len"] = mean_l
     return anchors
 
 
@@ -343,7 +361,14 @@ def build_hand_mesh(
 
     side_sign = 1.0 if side == "l" else -1.0
     along, inward, fwd = wrist_frame(elbow, wrist, side_sign, hand_turn_deg=hand_turn_deg)
-    sc = (float(height_m) / 1.72) * 1.04
+    sc_height = (float(height_m) / 1.72) * 1.04
+    if anchor is not None and "hand_width" in anchor and "hand_len" in anchor:
+        # Auto-fit hand scale to the character's actual baked hand breadth & reach (canonical heroic open = 104mm x 165mm)
+        sc_w = float(anchor["hand_width"]) / 0.102
+        sc_l = float(anchor["hand_len"]) / 0.162
+        sc = float(np.clip(0.55 * sc_w + 0.45 * sc_l, sc_height * 0.85, sc_height * 1.28))
+    else:
+        sc = sc_height
 
     eX = fwd if side == "l" else -fwd
     eY = along
@@ -351,7 +376,6 @@ def build_hand_mesh(
     R = np.stack([eX, eY, eZ], axis=1)
 
     V_adj = V_loc.copy()
-    # Center the parametric hand's own wrist ring at local X=0, Z=0 before mounting
     w_mask_loc = V_adj[:, 1] < 0.014
     w_cx = float(V_adj[w_mask_loc, 0].mean()) if bool(w_mask_loc.any()) else 0.0
     w_cz = float(V_adj[w_mask_loc, 2].mean()) if bool(w_mask_loc.any()) else 0.0
@@ -359,20 +383,21 @@ def build_hand_mesh(
     V_adj[:, 2] -= w_cz
 
     if anchor is not None and "center" in anchor:
-        # Seat the wrist collar dead-center on the actual proxy cut ring and extend a 2.6 cm plug
-        # smoothly into the forearm/sleeve cuff matching its measured `(rx, rz)` cross-section!
-        origin = np.asarray(anchor["center"], dtype=np.float64) - (0.004 * sc) * along
-        base_rx = max(float(np.percentile(np.abs(V_adj[w_mask_loc, 0]), 90)) * sc, 0.015)
+        # Seat the wrist collar dead-center on the actual proxy cut ring and taper smoothly
+        # into the sleeve/forearm cuff cross-section (`rx`, `rz`) with full depth expansion so
+        # the wrist never looks pinched inside thick cuffs.
+        origin = np.asarray(anchor["center"], dtype=np.float64) - (0.005 * sc) * along
+        base_rx = max(float(np.percentile(np.abs(V_adj[w_mask_loc, 0]), 90)) * sc, 0.016)
         base_rz = max(float(np.percentile(np.abs(V_adj[w_mask_loc, 2]), 90)) * sc, 0.012)
-        sx = float(np.clip((float(anchor["rx"]) * 0.96) / base_rx, 0.80, 1.32))
-        sz = float(np.clip((float(anchor["rz"]) * 0.96) / base_rz, 0.80, 1.38))
+        sx = float(np.clip((float(anchor["rx"]) * 0.94) / base_rx, 0.85, 1.55))
+        sz = float(np.clip((float(anchor["rz"]) * 0.92) / base_rz, 0.90, 1.95))
 
-        # Smoothly blend cross-section fit over the proximal 3.4 cm of the wrist so palm/fingers keep exact proportions
-        blend_w = np.clip(1.0 - V_adj[:, 1] / 0.034, 0.0, 1.0) ** 1.4
+        # Smooth transition from cuff cross-section up into the palm over 3.8 cm
+        blend_w = np.clip(1.0 - V_adj[:, 1] / 0.038, 0.0, 1.0) ** 1.25
         V_adj[:, 0] *= (1.0 + (sx - 1.0) * blend_w)
         V_adj[:, 2] *= (1.0 + (sz - 1.0) * blend_w)
 
-        # Extend the proximal wrist ring 2.6 cm inside the sleeve/forearm cuff to eliminate any hollow gap
+        # Extend the proximal wrist ring 2.6 cm inside the sleeve/forearm cuff
         plug_w = np.clip(1.0 - V_adj[:, 1] / 0.016, 0.0, 1.0)
         V_adj[:, 1] -= 0.026 * plug_w
     else:

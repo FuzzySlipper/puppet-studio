@@ -28,7 +28,21 @@ const { buildHands, poseHands, defaults, digits } = handMod;
 
 const baseRecipe = recipePath
   ? (JSON.parse(fs.readFileSync(recipePath, 'utf8')).handRecipe || JSON.parse(fs.readFileSync(recipePath, 'utf8')))
-  : structuredClone(defaults);
+  : {
+      ...structuredClone(defaults),
+      // Heroic fantasy adventurer baseline (meatier palm, knuckles, wrist & digit girth than slender default)
+      palmLength: 98,
+      palmWidth: 92,
+      palmDepth: 34,
+      wristWidth: 64,
+      girth: {
+        thumb: 23.5,
+        index: 20.8,
+        middle: 21.4,
+        ring: 19.6,
+        little: 17.0,
+      },
+    };
 
 function bakeSkinnedMesh(mesh) {
   mesh.updateMatrixWorld(true);
