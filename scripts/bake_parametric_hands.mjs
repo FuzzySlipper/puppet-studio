@@ -24,13 +24,12 @@ const outPath = path.resolve(getArg('--out', '/tmp/parametric_hands_raw.json'));
 const threeMod = await import(pathToFileURL(path.join(srcDir, 'node_modules/three/build/three.module.js')).href);
 const handMod = await import(pathToFileURL(path.join(srcDir, 'hand.js')).href);
 const T = threeMod;
-const { buildHands, poseHands, defaults } = handMod;
+const { buildHands, poseHands, defaults, digits } = handMod;
 
 const baseRecipe = recipePath
   ? (JSON.parse(fs.readFileSync(recipePath, 'utf8')).handRecipe || JSON.parse(fs.readFileSync(recipePath, 'utf8')))
   : structuredClone(defaults);
 
-// Evaluate exact linear-blend-skinned world positions for a posed Three.js SkinnedMesh
 function bakeSkinnedMesh(mesh) {
   mesh.updateMatrixWorld(true);
   mesh.skeleton.update();
@@ -43,7 +42,6 @@ function bakeSkinnedMesh(mesh) {
   const index = geom.getIndex();
   const n = posAttr.count;
 
-  // Build bone matrices = bone.matrixWorld * boneInverses[i]
   const skel = mesh.skeleton;
   const mats = skel.bones.map((b, i) => new T.Matrix4().multiplyMatrices(b.matrixWorld, skel.boneInverses[i]));
 
@@ -66,21 +64,18 @@ function bakeSkinnedMesh(mesh) {
     outPos[i * 3 + 2] = acc.z;
   }
 
-  // Recompute smooth vertex normals on the posed surface
   const baked = new T.BufferGeometry();
   baked.setAttribute('position', new T.BufferAttribute(outPos, 3));
   baked.setIndex(index.clone());
   baked.computeVertexNormals();
   const normAttr = baked.getAttribute('normal');
 
-  // Map each vertex to its primary material group (0=skin/back, 1=nail, 2=freeEdge, 3=palm)
   const matId = new Uint8Array(n);
   const idxArr = index.array;
   for (const g of geom.groups) {
     const end = g.start + g.count;
     for (let t = g.start; t < end; t++) {
       const vi = idxArr[t];
-      // Prioritize nail/freeEdge over skin/palm on shared cuticle border vertices
       if (g.materialIndex === 1 || g.materialIndex === 2 || matId[vi] === 0) {
         matId[vi] = g.materialIndex;
       }
@@ -97,13 +92,60 @@ function bakeSkinnedMesh(mesh) {
   };
 }
 
-// Pose presets tuned for RPG modular character hands:
-//   - fist: tight closed fist / weapon grip (spread 0.06, curl 1.05, slightly tighter thumb tuck)
-//   - open: relaxed palm-inward hanging hand (spread 0.18, curl 0.26)
-const configs = [
-  { key: 'fist', spread: 0.06, thumbAngle: 36, curl: 1.06, thumbExtra: 0.18 },
-  { key: 'open', spread: 0.18, thumbAngle: 38, curl: 0.26, thumbExtra: 0.0 },
-];
+/**
+ * Pose a genuinely clenched anatomical fist matching real hand mechanics:
+ *   - All 4 fingers flex ~88-96 deg at MCP, ~106-114 deg at PIP, ~70-78 deg at DIP
+ *     so the fingertips tuck solidly into the palm with zero hollow C-gap.
+ *   - Fingers adduct tightly together (no inter-finger gaps).
+ *   - Thumb opposes strongly across the palm and presses cleanly over the index & middle phalanges.
+ */
+function poseTightFist(hands) {
+  const rad = T.MathUtils.degToRad;
+  const qYaw = new T.Quaternion();
+  const qRoll = new T.Quaternion();
+  // [MCP, PIP, DIP] degrees per finger (index, middle, ring, little)
+  const fingerAngles = [
+    [96, 118, 82], // index
+    [98, 120, 82], // middle
+    [100, 120, 82], // ring
+    [102, 118, 78], // little
+  ];
+  const fingerAdduct = [-6.5, -1.5, 4.0, 12.0];
+
+  for (const rig of hands.rigs) {
+    const s = rig.side; // +1 right, -1 left
+    for (let fi = 0; fi < 4; fi++) {
+      const b0 = 4 + fi * 3;
+      const [a0, a1, a2] = fingerAngles[fi];
+      [a0, a1, a2].forEach((deg, j) => {
+        const bone = rig.bones[b0 + j];
+        bone.quaternion.setFromAxisAngle(rig.axes[b0 + j], -rad(deg));
+        if (j === 0) {
+          qYaw.setFromAxisAngle(new T.Vector3(0, 0, s), rad(fingerAdduct[fi]));
+          bone.quaternion.premultiply(qYaw);
+        }
+      });
+    }
+
+    // Thumb (bones 1=CMC, 2=MCP, 3=IP):
+    // Keep CMC raised up along index side, roll gently forward (-Z) over the curled fingers,
+    // and lay MCP/IP flush across the index & middle middle-phalanges (matching reference photo).
+    rig.bones[1].quaternion.setFromAxisAngle(rig.axes[1], -rad(8));
+    qRoll.setFromAxisAngle(new T.Vector3(0, 1, 0), -s * rad(34));
+    rig.bones[1].quaternion.premultiply(qRoll);
+    qYaw.setFromAxisAngle(new T.Vector3(0, 0, s), -rad(28));
+    rig.bones[1].quaternion.premultiply(qYaw);
+
+    // MCP: lay smoothly across the folded index finger toward the middle finger
+    rig.bones[2].quaternion.setFromAxisAngle(rig.axes[2], -rad(22));
+    qYaw.setFromAxisAngle(new T.Vector3(0, 0, s), -rad(34));
+    rig.bones[2].quaternion.premultiply(qYaw);
+
+    // IP: gentle press flush onto the middle finger (no downward hook!)
+    rig.bones[3].quaternion.setFromAxisAngle(rig.axes[3], -rad(14));
+  }
+  hands.group.updateMatrixWorld(true);
+}
 
 const payload = {
   source: 'asset-pipeline/tools/parametric-hands',
@@ -112,28 +154,29 @@ const payload = {
   parts: {},
 };
 
-for (const cfg of configs) {
+// 1. Tight clenched fist
+{
   const rec = structuredClone(baseRecipe);
-  rec.spread = cfg.spread;
-  rec.thumbAngle = cfg.thumbAngle;
+  rec.spread = 0.02;
+  rec.thumbAngle = 36;
   for (const sideName of ['right', 'left']) {
     const hands = buildHands(rec, sideName, null);
-    poseHands(hands, cfg.curl);
-    // For closed fist, tuck the thumb slightly further across the curled index/middle fingers
-    if (cfg.thumbExtra > 0) {
-      const rig = hands.rigs[0];
-      const q = new T.Quaternion();
-      q.setFromAxisAngle(rig.axes[1], -T.MathUtils.degToRad(18) * cfg.thumbExtra);
-      rig.bones[1].quaternion.multiply(q);
-      q.setFromAxisAngle(new T.Vector3(0, 0, rig.side), -T.MathUtils.degToRad(24) * cfg.thumbExtra);
-      rig.bones[1].quaternion.premultiply(q);
-      q.setFromAxisAngle(rig.axes[2], -T.MathUtils.degToRad(22) * cfg.thumbExtra);
-      rig.bones[2].quaternion.multiply(q);
-      hands.group.updateMatrixWorld(true);
-    }
-    const mesh = hands.rigs[0].mesh;
+    poseTightFist(hands);
     const shortSide = sideName === 'right' ? 'r' : 'l';
-    payload.parts[`${cfg.key}_${shortSide}`] = bakeSkinnedMesh(mesh);
+    payload.parts[`fist_${shortSide}`] = bakeSkinnedMesh(hands.rigs[0].mesh);
+  }
+}
+
+// 2. Relaxed palm-inward open hand
+{
+  const rec = structuredClone(baseRecipe);
+  rec.spread = 0.16;
+  rec.thumbAngle = 38;
+  for (const sideName of ['right', 'left']) {
+    const hands = buildHands(rec, sideName, null);
+    poseHands(hands, 0.28);
+    const shortSide = sideName === 'right' ? 'r' : 'l';
+    payload.parts[`open_${shortSide}`] = bakeSkinnedMesh(hands.rigs[0].mesh);
   }
 }
 

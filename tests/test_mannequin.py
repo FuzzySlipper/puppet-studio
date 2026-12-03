@@ -294,7 +294,14 @@ def test_hand_parts_split_skin_sample_and_sculpted_meshes():
     assert list(hl_m) == [False, False, True]
     assert hbones == {"bone_r": 5, "bone_l": 7}
 
-    # Skin sampling falls back cleanly on sparse meshes and stays in valid [0.08, 0.96] RGB range
+    # Skin palette sampling falls back cleanly on sparse meshes and yields valid 3-stop shadow/mid/lit RGB
+    from puppet_studio.hand_parts import compute_wrist_anchors, sample_skin_palette
+
     fb = np.full((9, 3), [180.0, 125.0, 95.0], dtype=np.float32)
     tint = sample_skin_tint(V_syn, fb, bids, bw, joints, bone_names)
     assert len(tint) == 3 and all(0.08 <= c <= 0.96 for c in tint)
+    pal = sample_skin_palette(V_syn, fb, bids, bw, joints, bone_names)
+    assert set(pal.keys()) == {"shadow", "mid", "lit"}
+    assert sum(pal["shadow"]) < sum(pal["mid"]) < sum(pal["lit"])
+    anchors = compute_wrist_anchors(V_syn, F_syn, (~hr_m) & (~hl_m), hr_m, hl_m, joints)
+    assert "r" in anchors and "l" in anchors and anchors["r"]["rx"] > 0.01

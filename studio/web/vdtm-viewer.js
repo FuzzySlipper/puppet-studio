@@ -859,7 +859,9 @@ void main() {
   in vec3 v_rgb;
   in float v_mat;
   uniform vec3 u_cam_dir;
-  uniform vec3 u_tint;
+  uniform vec3 u_skin_shadow;
+  uniform vec3 u_skin_mid;
+  uniform vec3 u_skin_lit;
   uniform float u_metallic;
   uniform float u_is_glove;
   out vec4 out_color;
@@ -867,21 +869,27 @@ void main() {
   void main() {
     vec3 n = normalize(v_norm);
     vec3 v = normalize(u_cam_dir);
-    // Warm paperback-pulp matte gouache lighting matching the studio orbit rig
-    vec3 keyDir = normalize(vec3(0.28, 0.84, 0.46));
-    vec3 fillDir = normalize(vec3(-0.55, 0.25, -0.50));
+    // Studio overhead key + warm side bounce matching the calibrated orbit lighting
+    vec3 keyDir = normalize(vec3(0.24, 0.86, 0.44));
+    vec3 fillDir = normalize(vec3(-0.52, 0.22, -0.55));
     float ndl = dot(n, keyDir) * 0.5 + 0.5;
     float fill = dot(n, fillDir) * 0.5 + 0.5;
     float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
-    // Neutralize rosy nail-bed color when rendering leather gloves or steel gauntlets
+
+    // Neutralize rosy nail coloration when rendering leather gloves or steel gauntlets
     float isNail = step(0.5, v_mat) * step(v_mat, 2.5);
     float luma = dot(v_rgb, vec3(0.299, 0.587, 0.114));
     vec3 detailMul = mix(v_rgb, vec3(mix(luma, 0.96, isNail)), u_is_glove);
-    vec3 base = u_tint * detailMul;
-    vec3 shadowCol = base * vec3(0.56, 0.48, 0.46);
-    vec3 litCol = base * vec3(1.12, 1.06, 1.01);
-    vec3 col = mix(shadowCol, litCol, smoothstep(0.16, 0.88, ndl));
-    col += base * (0.14 * fill);
+
+    // 3-stop procedural painted skin gradient sampled directly from the character's orbit cutouts:
+    //   shadow (painted umber/sienna) -> mid (flesh midtone) -> lit (warm gouache highlight)
+    float tone = clamp(ndl * 0.78 + fill * 0.14 + (luma - 0.94) * 0.55, 0.0, 1.0);
+    vec3 rampLo = mix(u_skin_shadow, u_skin_mid, smoothstep(0.14, 0.56, tone));
+    vec3 rampCol = mix(rampLo, u_skin_lit, smoothstep(0.54, 0.92, tone));
+    // Re-apply hue-preserving crease / flush / nail shifts around neutral luma
+    vec3 chromaShift = detailMul / max(luma, 0.12);
+    vec3 col = rampCol * mix(vec3(1.0), chromaShift, 0.85) * clamp(0.60 + 0.45 * luma, 0.55, 1.15);
+
     if (u_metallic > 0.5) {
       vec3 h = normalize(keyDir + v);
       float spec = pow(max(dot(n, h), 0.0), 22.0);
@@ -891,18 +899,18 @@ void main() {
       float nspec = pow(max(dot(n, h), 0.0), 28.0);
       col += vec3(0.14, 0.12, 0.11) * nspec;
     }
-    // Subtle soft painted dark-umber edge contour matching the VDTM gouache look
+    // Soft dark-umber painted edge contour matching the VDTM gouache finish
     float edge = smoothstep(0.05, 0.30, ndv);
-    col *= mix(0.66, 1.0, edge);
+    col = mix(u_skin_shadow * 0.65, col, edge);
     out_color = vec4(clamp(col, 0.0, 1.0), 1.0);
   }`;
 
   const HAND_TINT_PRESETS = {
     skin: null,
-    pale: [0.80, 0.64, 0.54],
-    deep: [0.36, 0.22, 0.16],
-    leather: [0.34, 0.21, 0.14],
-    steel: [0.56, 0.60, 0.66],
+    pale: { shadow: [0.48, 0.34, 0.29], mid: [0.78, 0.61, 0.52], lit: [0.92, 0.78, 0.69] },
+    deep: { shadow: [0.16, 0.09, 0.07], mid: [0.35, 0.21, 0.15], lit: [0.54, 0.36, 0.26] },
+    leather: { shadow: [0.15, 0.09, 0.06], mid: [0.34, 0.21, 0.14], lit: [0.52, 0.34, 0.22] },
+    steel: { shadow: [0.26, 0.29, 0.35], mid: [0.54, 0.58, 0.65], lit: [0.80, 0.85, 0.92] },
   };
 
   class VdtmViewport {
@@ -964,7 +972,9 @@ void main() {
         qd: gl.getUniformLocation(hprog, 'u_qd'),
         rgbScale: gl.getUniformLocation(hprog, 'u_rgb_scale'),
         camDir: gl.getUniformLocation(hprog, 'u_cam_dir'),
-        tint: gl.getUniformLocation(hprog, 'u_tint'),
+        skinShadow: gl.getUniformLocation(hprog, 'u_skin_shadow'),
+        skinMid: gl.getUniformLocation(hprog, 'u_skin_mid'),
+        skinLit: gl.getUniformLocation(hprog, 'u_skin_lit'),
         metallic: gl.getUniformLocation(hprog, 'u_metallic'),
         isGlove: gl.getUniformLocation(hprog, 'u_is_glove'),
       };
@@ -1462,8 +1472,13 @@ void main() {
       const bi = Math.max(0, Math.min(MAX_BONES - 1, p.bone || 0));
       const o = bi * 4;
       const preset = HAND_TINT_PRESETS[this.hands.tintPreset];
-      const skin = (gpu.handSlots && gpu.handSlots.skin_tint) ? gpu.handSlots.skin_tint : [0.64, 0.46, 0.37];
-      const tint = preset || skin;
+      const sp = (gpu.handSlots && gpu.handSlots.skin_palette) ? gpu.handSlots.skin_palette : null;
+      const fallbackMid = (gpu.handSlots && gpu.handSlots.skin_tint) ? gpu.handSlots.skin_tint : [0.62, 0.41, 0.32];
+      const pal = preset || sp || {
+        shadow: [fallbackMid[0] * 0.56, fallbackMid[1] * 0.47, fallbackMid[2] * 0.45],
+        mid: fallbackMid,
+        lit: [Math.min(0.96, fallbackMid[0] * 1.24), Math.min(0.96, fallbackMid[1] * 1.19), Math.min(0.96, fallbackMid[2] * 1.14)],
+      };
 
       gl.useProgram(this.handProg);
       gl.uniformMatrix4fv(this.hu.viewProj, false, cam.mat);
@@ -1471,7 +1486,9 @@ void main() {
       gl.uniform4f(this.hu.qd, bones.qd[o], bones.qd[o + 1], bones.qd[o + 2], bones.qd[o + 3]);
       gl.uniform1f(this.hu.rgbScale, p.rgbScale || 1.5);
       gl.uniform3f(this.hu.camDir, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2]);
-      gl.uniform3f(this.hu.tint, tint[0], tint[1], tint[2]);
+      gl.uniform3f(this.hu.skinShadow, pal.shadow[0], pal.shadow[1], pal.shadow[2]);
+      gl.uniform3f(this.hu.skinMid, pal.mid[0], pal.mid[1], pal.mid[2]);
+      gl.uniform3f(this.hu.skinLit, pal.lit[0], pal.lit[1], pal.lit[2]);
       gl.uniform1f(this.hu.metallic, this.hands.tintPreset === 'steel' ? 1.0 : 0.0);
       gl.uniform1f(this.hu.isGlove, (this.hands.tintPreset === 'leather' || this.hands.tintPreset === 'steel') ? 1.0 : 0.0);
 

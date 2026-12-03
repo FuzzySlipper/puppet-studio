@@ -2252,7 +2252,7 @@ def export_rvdtm(
     #   [body_only_indices..collar_end)  collar overlap
     #   [collar_end..index_count)        head
     # `0..body_only_indices` remains identical for legacy Full/BodyOnly/HeadOnly callers.
-    from .hand_parts import pack_hand_parts_binary, sample_skin_tint, split_hand_triangles
+    from .hand_parts import compute_wrist_anchors, pack_hand_parts_binary, sample_skin_palette, split_hand_triangles
 
     body_only_m = proxy.body_tri_mask & (~proxy.head_tri_mask)
     collar_m = proxy.body_tri_mask & proxy.head_tri_mask
@@ -2497,17 +2497,23 @@ def export_rvdtm(
     # (`fist` & `open`) into `blob` so the Studio WebGL2 viewer can toggle hand poses live at 0 ms.
     hand_slots_meta: dict[str, Any] | None = None
     if hand_bones and (hand_r_count > 0 or hand_l_count > 0):
-        front_rgb = np.asarray(full_ims[0].convert("RGB"), dtype=np.float32) if full_ims else None
-        front_alpha = (np.asarray(full_ims[0])[..., 3] / 255.0) if full_ims else None
-        front_cam = views_meta[0] if views_meta else None
-        skin_tint = sample_skin_tint(
+        # Sample the painting's true 3-stop skin gradient across front + 3/4 + side calibrated cutouts
+        sample_idxs = sorted({i for i in (0, len(full_ims) // 8, len(full_ims) // 4, (3 * len(full_ims)) // 4, (7 * len(full_ims)) // 8) if 0 <= i < len(full_ims)})
+        v_rgbs = [np.asarray(full_ims[i].convert("RGB"), dtype=np.float32) for i in sample_idxs]
+        v_alphas = [(np.asarray(full_ims[i])[..., 3] / 255.0) for i in sample_idxs]
+        v_cams = [views_meta[i] for i in sample_idxs]
+        skin_palette = sample_skin_palette(
             proxy.V_rest, proxy.fallback_rgb, proxy.bone_ids, proxy.bone_w, rj, proxy.bone_names,
-            view_rgb=front_rgb, view_alpha=front_alpha, view_cam=front_cam,
+            view_rgbs=v_rgbs, view_alphas=v_alphas, view_cams=v_cams,
         )
+        skin_tint = skin_palette["mid"]
         m_path = char_dir / ORBIT_DIR / "guide" / "mannequin.json"
         m_doc = json.loads(m_path.read_text()) if m_path.is_file() else {}
         h_turn = float(m_doc.get("hand_turn_deg", 0.0))
         h_m = float(proxy.V_rest[:, 1].max() - proxy.V_rest[:, 1].min()) if len(proxy.V_rest) else 1.72
+        wrist_anchors = compute_wrist_anchors(
+            proxy.V_rest, proxy.F, body_core_m, hand_r_m, hand_l_m, rj, hand_turn_deg=h_turn,
+        )
         parts_bin, parts_meta = pack_hand_parts_binary(
             [
                 ("fist", "r", hand_bones["bone_r"]),
@@ -2518,8 +2524,13 @@ def export_rvdtm(
             rest_joints=rj,
             height_m=h_m,
             hand_turn_deg=h_turn,
+            anchors=wrist_anchors,
         )
         hand_parts_chunk = _append_chunk(parts_bin)
+        anchors_ser = {
+            s: {"center": [round(float(x), 5) for x in a["center"]], "rx": round(float(a["rx"]), 5), "rz": round(float(a["rz"]), 5)}
+            for s, a in wrist_anchors.items()
+        }
         hand_slots_meta = {
             "body_core_end": body_core_end,
             "hand_r_start": body_core_end,
@@ -2529,6 +2540,8 @@ def export_rvdtm(
             "bone_r": int(hand_bones["bone_r"]),
             "bone_l": int(hand_bones["bone_l"]),
             "skin_tint": skin_tint,
+            "skin_palette": skin_palette,
+            "wrist_anchors": anchors_ser,
             "hand_turn_deg": round(h_turn, 2),
             "parts_format": "bin28-v1",
             "parts_meta": parts_meta,
@@ -3116,13 +3129,15 @@ def export_rvdtm_engine(
 
     # Partition body indices into body_core + optional hand_r / hand_l slots, and attach
     # skin-tinted sculpted `fist_r`/`fist_l` (+ `open_r`/`open_l`) parts bound to `forearm_r`/`forearm_l`.
-    from .hand_parts import build_hand_mesh, sample_skin_tint, split_hand_triangles
+    from .hand_parts import build_hand_mesh, compute_wrist_anchors, sample_skin_palette, split_hand_triangles
 
     indices_body_core = indices_body
     indices_hand_r: np.ndarray | None = None
     indices_hand_l: np.ndarray | None = None
     extra_parts: list[dict[str, Any]] = []
     skin_tint: list[float] | None = None
+    skin_palette: dict[str, list[float]] | None = None
+    wrist_anchors: dict[str, dict[str, Any]] = {}
 
     rj_hdr = hdr.get("rest_joints") or {}
     hs = hdr.get("hand_slots")
@@ -3139,10 +3154,16 @@ def export_rvdtm_engine(
         indices_hand_l = indices[hl_s : hl_s + hl_n]
         bone_r = int(hs["bone_r"])
         bone_l = int(hs["bone_l"])
-        skin_tint = [float(c) for c in hs.get("skin_tint", [0.76, 0.55, 0.43])]
+        skin_tint = [float(c) for c in hs.get("skin_tint", [0.62, 0.41, 0.32])]
+        if isinstance(hs.get("skin_palette"), dict):
+            skin_palette = hs["skin_palette"]
+        if isinstance(hs.get("wrist_anchors"), dict):
+            wrist_anchors = {
+                s: {"center": np.asarray(a["center"], dtype=np.float64), "rx": float(a["rx"]), "rz": float(a["rz"])}
+                for s, a in hs["wrist_anchors"].items()
+            }
         h_turn = float(hs.get("hand_turn_deg", 0.0))
     elif all(k in rj_hdr for k in ("r_elbow", "r_wrist", "l_elbow", "l_wrist")):
-        # Legacy .rvdtm fallback: split body_only triangles on the fly during vdtm-export.
         bo_end = int(hdr.get("body_only_indices", collar_end))
         F_bo = indices[:bo_end].reshape((-1, 3))
         hr_m, hl_m, h_bones = split_hand_triangles(V_rest, F_bo, bone_ids, bone_weights, rj_hdr, raw_bone_names)
@@ -3153,10 +3174,12 @@ def export_rvdtm_engine(
             indices_hand_l = F_bo[hl_m].reshape(-1)
             bone_r = int(h_bones["bone_r"])
             bone_l = int(h_bones["bone_l"])
-            skin_tint = sample_skin_tint(V_rest, fallback_rgb, bone_ids, bone_weights, rj_hdr, raw_bone_names)
+            skin_palette = sample_skin_palette(V_rest, fallback_rgb, bone_ids, bone_weights, rj_hdr, raw_bone_names)
+            skin_tint = skin_palette["mid"]
+            wrist_anchors = compute_wrist_anchors(V_rest, F_bo, bc_m, hr_m, hl_m, rj_hdr, hand_turn_deg=h_turn)
 
     if bone_r is not None and bone_l is not None and all(k in rj_hdr for k in ("r_elbow", "r_wrist", "l_elbow", "l_wrist")):
-        skin_rgba = [*(skin_tint or [0.76, 0.55, 0.43]), 1.0]
+        skin_rgba = [*(skin_tint or [0.62, 0.41, 0.32]), 1.0]
         for kind in ("fist", "open"):
             for side, bi in (("r", bone_r), ("l", bone_l)):
                 pv, pn, pf, prgb, _ = build_hand_mesh(
@@ -3166,6 +3189,7 @@ def export_rvdtm_engine(
                     side=side,
                     height_m=height_m,
                     hand_turn_deg=h_turn,
+                    anchor=wrist_anchors.get(side),
                 )
                 extra_parts.append({
                     "name": f"{kind}_{side}",
@@ -3277,6 +3301,8 @@ def export_rvdtm_engine(
     }
     if skin_tint is not None:
         meta["skin_tint"] = [round(float(c), 4) for c in skin_tint]
+    if skin_palette is not None:
+        meta["skin_palette"] = skin_palette
     if fallback_name is not None:
         meta["fallback"] = fallback_name
     if wardrobe:
