@@ -1286,9 +1286,9 @@ def _carry_paint_outward(
     """Carry a cutout's colour outward past its edge: `(rgb, covers)` for an RGBA float array.
 
     A proxy is a little larger than its paintings in places, so surface just outside a painting's
-    figure needs that painting's edge colour. The cutout's outermost rim is tinted by the green
-    backdrop, so the colour carried out is taken from a few pixels inside the edge, and rim
-    texels that have gone greener than their red and blue are pulled back to them.
+    figure needs paint from that painting. Its outermost ring is chroma-key residue and is
+    replaced from just inside, and the painting is then continued past its outline by mirroring it
+    about its own edge.
 
     `covers` is 0 except on the margin texels where that carried colour may stand in for paint,
     where it is how far out the texel lies, from just above 0 at the outline to 1 at the margin's
@@ -1305,7 +1305,18 @@ def _carry_paint_outward(
     covers = np.zeros(fg.shape, dtype=np.float32)
     if not fg.any() or fg.all():
         return rgb, covers
-    # Far enough in to be past the backdrop's tint and the dark outline most paintings end on.
+    # The cutout's outermost ring is chroma-key residue: paler or greener than the paint beside it.
+    # At the figure's outline nobody sees it, but where the proxy is larger than the painting the
+    # ring sits inside the figure as a pale line. It takes the colour of the paint just inside it.
+    ring_px = max(1, int(round(margin_px / 12.0)))
+    solid = binary_erosion(fg, iterations=ring_px)
+    if not solid.any():
+        solid = fg
+    _, idx_solid = distance_transform_edt(~solid, return_indices=True)
+    ring = fg & ~solid
+    rgb[ring] = arr[idx_solid[0][ring], idx_solid[1][ring], :3]
+
+    # Far enough in to be past the dark outline most paintings end on.
     inset = max(1, int(round(margin_px / 3.0)))
     core = binary_erosion(fg, iterations=inset)
     if not core.any():
@@ -1316,14 +1327,21 @@ def _carry_paint_outward(
     rim = fg & ~core
     spill = rim & (rgb[..., 1] > np.maximum(rgb[..., 0], rgb[..., 2]))
     rgb[spill, 1] = np.maximum(rgb[spill, 0], rgb[spill, 2])
-    rgb[margin] = arr[idx[0][margin], idx[1][margin], :3]
-    # Each margin texel copied its one nearest source, which leaves streaks and flat blocks where a
-    # stretch of margin is seen face on. Soften the margin among itself and the inner paint.
+    # Past the outline, the painting is continued by mirroring it about its own edge: each margin
+    # texel takes the paint as far inside the edge as it lies outside. That keeps the texels crisp
+    # and the brushwork going, where a flat colour reads as a patch. Where the mirror image falls
+    # off the paint (a part narrower than the margin), it takes a softened colour from inside.
     known = (core | margin).astype(np.float32)
+    flat = rgb.copy()
+    flat[margin] = arr[idx[0][margin], idx[1][margin], :3]
     sigma = max(1.5, margin_px / 4.0)
     weight = np.maximum(gaussian_filter(known, sigma), 1e-6)
-    soft = np.stack([gaussian_filter(rgb[..., c] * known, sigma) for c in range(3)], axis=-1) / weight[..., None]
-    rgb[margin] = soft[margin]
+    soft = np.stack([gaussian_filter(flat[..., c] * known, sigma) for c in range(3)], axis=-1) / weight[..., None]
+    ys, xs = np.nonzero(margin)
+    my = np.clip(2 * idx_solid[0][ys, xs] - ys, 0, fg.shape[0] - 1)
+    mx = np.clip(2 * idx_solid[1][ys, xs] - xs, 0, fg.shape[1] - 1)
+    mirrored = solid[my, mx]
+    rgb[ys, xs] = np.where(mirrored[:, None], rgb[my, mx], soft[ys, xs])
     if depth is not None and region is not None:
         here = depth[margin]
         source = depth[idx[0][margin], idx[1][margin]]

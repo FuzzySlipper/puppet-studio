@@ -108,6 +108,7 @@ class TestVdtmQualityReport(unittest.TestCase):
         ring[16:48, 16:48] = True
         ring[17:47, 17:47] = False
         arr[ring, :3] = (150.0, 230.0, 120.0)
+        arr[17:47, 20, :3] = (90.0, 60.0, 40.0)          # a dark brush stroke three texels inside the left edge
         # The proxy overshoots the square on every side. Left of it the surface is the same part at
         # the same depth; right of it the same part far behind; above it another part.
         depth = np.full((64, 64), 1.0, dtype=np.float32)
@@ -122,6 +123,10 @@ class TestVdtmQualityReport(unittest.TestCase):
         np.testing.assert_allclose(rgb[30, 10], (200.0, 180.0, 150.0), atol=0.5)
         self.assertLessEqual(float(rgb[30, 16, 1]), float(max(rgb[30, 16, 0], rgb[30, 16, 2])))
         np.testing.assert_allclose(rgb[30, 30], (200.0, 180.0, 150.0))
+        # Past the outline the painting is mirrored about its edge, not smeared: the stroke three
+        # texels inside the solid paint reappears three texels outside it, crisp.
+        np.testing.assert_allclose(rgb[30, 14], (90.0, 60.0, 40.0))
+        np.testing.assert_allclose(rgb[30, 13], (200.0, 180.0, 150.0))
         self.assertTrue(bool(covers[30, 10]))        # same part, same depth
         self.assertFalse(bool(covers[30, 52]))       # same part, far behind
         self.assertFalse(bool(covers[10, 30]))       # another part
