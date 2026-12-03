@@ -306,8 +306,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             0.5 - rel.y / asset.face_center_ortho.w,
         );
         if fuv.x > 0.002 && fuv.x < 0.998 && fuv.y > 0.002 && fuv.y < 0.998 {
-            let front_view = normalize(vec3<f32>(0.0, 0.18, 0.984));
-            let view_w = smoothstep(frame.face_angles.x, frame.face_angles.y, dot(d_local, front_view));
+            let yaw_cos = d_local.z / max(length(d_local.xz), 1e-4);
+            let pitch_w = smoothstep(-0.38, -0.18, d_local.y) * (1.0 - smoothstep(0.46, 0.68, d_local.y));
+            let view_w = smoothstep(frame.face_angles.x, frame.face_angles.y, yaw_cos) * pitch_w;
             let surf_w = smoothstep(frame.face_angles.z, frame.face_angles.w, dot(n_rest, vec3<f32>(0.0, 0.0, 1.0)));
             let head_mask = smoothstep(0.25, 0.75, in.head_weight);
 

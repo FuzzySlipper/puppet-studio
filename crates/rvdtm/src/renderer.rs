@@ -162,10 +162,10 @@ impl Default for FaceControl {
             mouth_cell_a: 0.0,
             mouth_cell_b: 0.0,
             mouth_blend_t: 0.0,
-            view_fade_lo_deg: 46.0,
-            view_fade_hi_deg: 18.0,
-            norm_fade_lo: 0.28,
-            norm_fade_hi: 0.62,
+            view_fade_lo_deg: 17.0,
+            view_fade_hi_deg: 9.0,
+            norm_fade_lo: 0.42,
+            norm_fade_hi: 0.72,
         }
     }
 }

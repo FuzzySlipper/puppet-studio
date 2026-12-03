@@ -335,8 +335,12 @@ void main() {
       0.5 - rel.y / u_face_center_ortho.w
     );
     if (fuv.x > 0.002 && fuv.x < 0.998 && fuv.y > 0.002 && fuv.y < 0.998) {
-      vec3 front_view = normalize(vec3(0.0, 0.18, 0.984));
-      float view_w = smoothstep(u_face_angles.x, u_face_angles.y, dot(d_local, front_view));
+      // Separate horizontal yaw cone from vertical pitch tolerance so frontal face fusion holds
+      // cleanly from eye-level/low-angle close-ups up to the 25° orbit elevation while fading out
+      // smoothly before 3/4 views (±15°..±30°) so turned cheeks never ghost.
+      float yaw_cos = d_local.z / max(length(d_local.xz), 1e-4);
+      float pitch_w = smoothstep(-0.38, -0.18, d_local.y) * (1.0 - smoothstep(0.46, 0.68, d_local.y));
+      float view_w = smoothstep(u_face_angles.x, u_face_angles.y, yaw_cos) * pitch_w;
       float surf_w = smoothstep(u_face_angles.z, u_face_angles.w, dot(n_rest, vec3(0.0, 0.0, 1.0)));
       float head_mask = smoothstep(0.25, 0.75, v_head_weight);
 
@@ -1001,10 +1005,10 @@ void main() {
         eye: 0,
         mouth: 0,
         autoTalk: false,
-        viewLoDeg: 46.0,
-        viewHiDeg: 18.0,
-        normLo: 0.28,
-        normHi: 0.62,
+        viewLoDeg: 17.0,
+        viewHiDeg: 9.0,
+        normLo: 0.42,
+        normHi: 0.72,
         debugMode: 0,
       };
       this.overlay = {

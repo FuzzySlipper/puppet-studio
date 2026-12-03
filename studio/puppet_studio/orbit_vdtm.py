@@ -3670,49 +3670,110 @@ FACE_CELLS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _interior_face_alpha(res: int, *, feather_sigma: float = 14.0) -> np.ndarray:
-    """Smooth interior-face oval alpha strictly inside painted jaw/ear/hairline ink contours."""
+def _measure_face_feature_bounds(cells_rgb: list[np.ndarray]) -> dict[str, float] | None:
+    """Measure empirical eye & mouth UV extents from expression-vs-neutral pixel diffs."""
+    if len(cells_rgb) < 2:
+        return None
+    neu = cells_rgb[0].astype(np.float32)
+    h, w = neu.shape[:2]
+    eye_diff = np.zeros((h, w), dtype=np.float32)
+    mouth_diff = np.zeros((h, w), dtype=np.float32)
+    for idx, cell in enumerate(cells_rgb[1:], start=1):
+        d = np.abs(cell.astype(np.float32) - neu).mean(axis=2)
+        mask_kind = FACE_CELLS[idx][1] if idx < len(FACE_CELLS) else "both"
+        if mask_kind == "eyes":
+            eye_diff = np.maximum(eye_diff, d)
+        elif mask_kind == "mouth":
+            mouth_diff = np.maximum(mouth_diff, d)
+        else:
+            # Split combined cells (smile, angry, surprised) around mid-nose (~0.47)
+            mid = int(round(0.47 * h))
+            eye_diff[:mid] = np.maximum(eye_diff[:mid], d[:mid])
+            mouth_diff[mid:] = np.maximum(mouth_diff[mid:], d[mid:])
+
+    # Ignore fringe noise outside the central portrait area
+    ey_m = eye_diff > 15.0
+    ey_m[: int(0.15 * h), :] = False
+    ey_m[int(0.52 * h) :, :] = False
+    ey_m[:, : int(0.25 * w)] = False
+    ey_m[:, int(0.75 * w) :] = False
+
+    mo_m = mouth_diff > 16.0
+    mo_m[: int(0.44 * h), :] = False
+    mo_m[int(0.80 * h) :, :] = False
+    mo_m[:, : int(0.30 * w)] = False
+    mo_m[:, int(0.70 * w) :] = False
+
+    if not np.any(ey_m) or not np.any(mo_m):
+        return None
+    ey, ex = np.nonzero(ey_m)
+    my, mx = np.nonzero(mo_m)
+    eye_v0, eye_v1 = float(ey.min()) / h, float(ey.max()) / h
+    eye_u0, eye_u1 = float(ex.min()) / w, float(ex.max()) / w
+    mouth_v0, mouth_v1 = float(my.min()) / h, float(my.max()) / h
+    mouth_u0, mouth_u1 = float(mx.min()) / w, float(mx.max()) / w
+    split_v = float(np.clip(0.5 * (eye_v1 + mouth_v0), 0.44, 0.54))
+    return {
+        "eye_v0": eye_v0,
+        "eye_v1": eye_v1,
+        "eye_u0": eye_u0,
+        "eye_u1": eye_u1,
+        "mouth_v0": mouth_v0,
+        "mouth_v1": mouth_v1,
+        "mouth_u0": mouth_u0,
+        "mouth_u1": mouth_u1,
+        "split_v": split_v,
+    }
+
+
+def _interior_face_alpha(
+    res: int,
+    *,
+    feather_sigma: float = 14.0,
+    bounds: dict[str, float] | None = None,
+) -> np.ndarray:
+    """Smooth interior-face oval alpha strictly inside painted jaw/ear/hairline ink contours,
+    automatically expanding vertically/horizontally when expression cells extend past defaults
+    so open mouths (`talk_ah`, `talk_oh`, `surprised`) and raised brows are never clipped."""
     from PIL import ImageDraw
     from scipy.ndimage import gaussian_filter
 
-    poly_uv = [
-        (0.500, 0.215),
-        (0.592, 0.238),
-        (0.630, 0.298),
-        (0.642, 0.375),
-        (0.625, 0.455),
-        (0.592, 0.532),
-        (0.548, 0.588),
-        (0.500, 0.606),
-        (0.452, 0.588),
-        (0.408, 0.532),
-        (0.375, 0.455),
-        (0.358, 0.375),
-        (0.370, 0.298),
-        (0.408, 0.238),
-    ]
+    v_top = 0.215
+    v_bot = 0.606
+    u_half = 0.142
+    if bounds is not None:
+        v_top = min(v_top, max(0.165, bounds["eye_v0"] - 0.055))
+        v_bot = max(v_bot, min(0.745, bounds["mouth_v1"] + 0.058))
+        req_u = max(0.5 - bounds["eye_u0"], bounds["eye_u1"] - 0.5, 0.5 - bounds["mouth_u0"], bounds["mouth_u1"] - 0.5)
+        u_half = max(u_half, min(0.185, req_u + 0.012))
+
+    # Build symmetric face oval scaled smoothly from [v_top .. v_bot] and width 2*u_half
+    span_v = v_bot - v_top
+    def _oval(vt: float, vb: float, uh: float) -> list[tuple[float, float]]:
+        sv = vb - vt
+        # Normalized face-shield profile (narrower toward chin, widest at temples/cheeks)
+        prof = [
+            (0.000, 0.000),
+            (0.648, 0.059),
+            (0.915, 0.212),
+            (1.000, 0.409),
+            (0.880, 0.614),
+            (0.648, 0.811),
+            (0.352, 0.954),
+            (0.000, 1.000),
+        ]
+        pts = [(0.5 + xu * uh, vt + yv * sv) for xu, yv in prof]
+        pts += [(0.5 - xu * uh, vt + yv * sv) for xu, yv in reversed(prof[1:-1])]
+        return pts
+
+    poly_uv = _oval(v_top, v_bot, u_half)
     mask_im = Image.new("L", (res, res), 0)
     ImageDraw.Draw(mask_im).polygon([(u * res, v * res) for u, v in poly_uv], fill=255)
     sigma_scaled = feather_sigma * (res / 512.0)
     alpha_f = gaussian_filter(np.asarray(mask_im, dtype=np.float32) / 255.0, sigma=sigma_scaled)
     alpha_f = np.clip(alpha_f * 1.32, 0.0, 1.0)
 
-    clip_poly = [
-        (0.500, 0.185),
-        (0.612, 0.212),
-        (0.655, 0.285),
-        (0.668, 0.375),
-        (0.646, 0.470),
-        (0.610, 0.552),
-        (0.556, 0.612),
-        (0.500, 0.624),
-        (0.444, 0.612),
-        (0.390, 0.552),
-        (0.354, 0.470),
-        (0.332, 0.375),
-        (0.345, 0.285),
-        (0.388, 0.212),
-    ]
+    clip_poly = _oval(max(0.145, v_top - 0.030), min(0.780, v_bot + 0.026), min(0.210, u_half + 0.024))
     clip_im = Image.new("L", (res, res), 0)
     ImageDraw.Draw(clip_im).polygon([(u * res, v * res) for u, v in clip_poly], fill=255)
     clip_f = gaussian_filter(np.asarray(clip_im, dtype=np.float32) / 255.0, sigma=3.5 * (res / 512.0))
@@ -3781,7 +3842,8 @@ def _harmonize_face_cells(
     # Subtle painterly contrast blending (keeps eyes/lips crisp while easing harsh cheek-to-ink contrast)
     contrast_keep = 1.0 - 0.14 * dm
 
-    alpha_f = _interior_face_alpha(res, feather_sigma=feather_sigma)
+    feat_bounds = _measure_face_feature_bounds(cells_rgb)
+    alpha_f = _interior_face_alpha(res, feather_sigma=feather_sigma, bounds=feat_bounds)
     alpha_u8 = np.clip(np.round(alpha_f * 255.0), 0, 255).astype(np.uint8)
 
     cols, rows = 4, 2
@@ -4065,6 +4127,10 @@ def generate_vdtm_face(
         im = Image.open(p).convert("RGB")
         cells_512.append(np.asarray(im.resize((gen_res, gen_res), Image.LANCZOS), dtype=np.uint8))
         cells_out.append(np.asarray(im.resize((cell_res, cell_res), Image.LANCZOS), dtype=np.uint8))
+
+    feat_bounds_512 = _measure_face_feature_bounds(cells_512)
+    if feat_bounds_512 is not None:
+        split_v = round(float(feat_bounds_512["split_v"]), 3)
 
     if auto_register:
         fitted_center, fitted_ortho, reg_corr = _fit_face_registration(
