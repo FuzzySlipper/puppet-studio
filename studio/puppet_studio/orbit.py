@@ -141,11 +141,11 @@ def compose_orbit_prompt(
         if lighting == "even"
         else "fixed soft studio lighting"
     )
-    hand_phrase = (
-        "clenched empty hands"
-        if hands == "fists"
-        else "relaxed open empty hands"
-    )
+    hand_phrase = {
+        "fists": "clenched empty hands",
+        "relaxed": "empty hands hanging relaxed at the sides exactly as in <Video 1>, palms turned in toward the thighs, "
+                   "thumbs forward, fingers slightly curled",
+    }.get(hands, "relaxed open empty hands")
     back_phrase = (
         " <Picture 2> is the approved back appearance."
         if has_back

@@ -92,6 +92,8 @@ func Registry() []StageSpec {
 				{Flag: "--prompt", Type: "string", Description: "Subject description prompt"},
 				{Flag: "--style", Type: "string", Default: "retro-dark-fantasy", Description: "Style preset id"},
 				{Flag: "--seeds", Type: "int", Default: "3", Description: "Number of draft seeds to paint"},
+				{Flag: "--over-mannequin", Type: "bool", Default: "false", Description: "Paint the drafts over the character's own 3D mannequin (orbit/guide/mannequin.json) seen from the front, so pose and hands in the painting match the guide the orbit will use"},
+				{Flag: "--pick-source", Type: "int", Description: "Make this draft seed the source painting (copies it to source.png); no GPU host needed"},
 			},
 		},
 		"mannequin": {
@@ -103,8 +105,9 @@ func Registry() []StageSpec {
 				{Flag: "--template", Type: "string", Description: "Import from template ID under templates/"},
 				{Flag: "--from-scaffold", Type: "path", Description: "Import skeleton joints + crown/antler clearance from rig/scaffold.glb"},
 				{Flag: "--pitch", Type: "float", Default: "25", Description: "Orbit camera elevation pitch in degrees"},
-				{Flag: "--hands", Type: "string", Default: "fists", Description: "Hand silhouette mode (fists | open)"},
+				{Flag: "--hands", Type: "string", Default: "fists", Description: "Hand mode (fists | open | relaxed: five-fingered hands hanging palms to the body, to pair with `reference -- --over-mannequin`)"},
 				{Flag: "--spread-arms", Type: "float", Default: "0", Description: "Outward arm spread adjustment in degrees"},
+				{Flag: "--hand-turn", Type: "float", Default: "0", Description: "Relaxed hands: degrees the hand is turned about the forearm, palm toward the back; set to what the reference painting shows"},
 			},
 		},
 		"orbit-guide": {

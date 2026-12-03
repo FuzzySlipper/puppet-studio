@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import threading
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,71 @@ def weapon_silhouette(kind: str, colours: dict[str, str] | None = None) -> tuple
     return img, grip, spec
 
 
+def render_mannequin_3d(char_dir: Path, template: dict[str, Any], colours: dict[str, Any] | None = None) -> Image.Image:
+    """The character's own 3D mannequin (`orbit/guide/mannequin.json`) seen from the front at eye
+    level, in the template's region colours on its canvas, with the hands in skin colour.
+
+    A draft painted over this has its limbs and hands where the orbit guide will have them, so
+    the orbit only has to keep what the painting and the guide already agree on."""
+    import numpy as np
+
+    from .mannequin import mannequin_to_primitives
+    from .orbit_guide import DEFAULT_BACKDROP, make_ortho_camera, render_frame_analytic
+
+    doc = json.loads((char_dir / "orbit" / "guide" / "mannequin.json").read_text())
+    _, prims = mannequin_to_primitives(doc)
+    width, height = (int(v) for v in template.get("size", (768, 1024)))
+    top_m = max(float(p["center"][1] + p["radii"][1]) if p["kind"] == "ellipsoid"
+                else max(float(p["a"][1]) + p["r0"], float(p["b"][1]) + p["r1"]) for p in prims)
+    # Head just under the top margin and feet near the bottom, as the template's own mannequin sits.
+    px_per_m = 0.84 * height / max(top_m, 1e-3)
+    ground_row = 0.92 * height
+    target = np.array([0.0, (ground_row - 0.5 * height) / px_per_m, 0.0])
+    cam = make_ortho_camera(0.0, 0.0, target, height / px_per_m)
+
+    shaded, depth, part_id, alpha = render_frame_analytic(prims, cam, height, lighting="even")
+    palette = dict(template.get("colours", {}))
+    palette.update(colours or {})
+    from .orbit import ORBIT_PART_ID
+
+    def rgb(key: str) -> np.ndarray:
+        return np.array(parse_colour(palette.get(key, "#b0a090")), dtype=np.float32)[:3]
+
+    part_colour = {
+        "head": rgb("head"), "torso": rgb("torso"),
+        **{f"{part}_{side}": rgb(part) for part in ("upperarm", "forearm", "thigh", "shin") for side in ("l", "r")},
+    }
+    canvas = np.tile(np.array(DEFAULT_BACKDROP, dtype=np.float32), (height, height, 1))
+    light = shaded[..., 0].astype(np.float32) / 255.0
+    for name, pid in ORBIT_PART_ID.items():
+        if name in part_colour:
+            where = part_id == pid
+            canvas[where] = part_colour[name] * (0.55 + 0.45 * light[where, None])
+    hands = [p for p in prims if p.get("hand")]
+    if hands:
+        _, hand_depth, hand_id, _ = render_frame_analytic(hands, cam, height, lighting="even")
+        where = (hand_id > 0) & (hand_depth.astype(np.int16) >= depth.astype(np.int16) - 1)
+        canvas[where] = rgb("skin") * (0.55 + 0.45 * light[where, None])
+    x0 = (height - width) // 2
+    return Image.fromarray(canvas.clip(0, 255).astype(np.uint8), "RGB").crop((x0, 0, x0 + width, height))
+
+
+def pick_source(char_dir: Path, seed: int) -> dict[str, Any]:
+    """Make one draft the character's source painting: `source.png`, and `picked_seed` in generation.json.
+
+    For a character whose painting feeds the orbit and never becomes a 2D rig; `pick_character`
+    is the pick that also measures and builds one."""
+    record_path = char_dir / "generation.json"
+    record = json.loads(record_path.read_text())
+    rel = record.get("candidates", {}).get(str(seed))
+    if rel is None or not (char_dir / rel).exists():
+        raise ValueError(f"{char_dir.name} has no draft painted with seed {seed}")
+    shutil.copy2(char_dir / rel, char_dir / "source.png")
+    record["picked_seed"] = int(seed)
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    return {"status": "ok", "picked_seed": int(seed), "source": str(char_dir / "source.png")}
+
+
 def generate_character(
     char_dir: Path,
     template_id: str,
@@ -92,10 +158,12 @@ def generate_character(
     strength: float | None = None,
     note: str | None = None,
     preview: bool = False,
+    over_mannequin: bool = False,
 ) -> dict[str, Any]:
     """Paint one round of drafts, one per seed (and per weapon seed), and record it in generation.json.
 
-    The first round paints over the template's mannequin. A round `made_from` a draft paints over
+    The first round paints over the template's mannequin, or with `over_mannequin` over the
+    character's own 3D mannequin seen from the front (`render_mannequin_3d`). A round `made_from` a draft paints over
     that draft's painting at `strength` (how far it may move away: 0.3 keeps it close, 0.7 loosely),
     which is how a round follows the draft Patch picked on the review page.
     """
@@ -103,7 +171,7 @@ def generate_character(
     template = load_template(template_id)
     style = load_style(style_name)
     mannequin = char_dir / "mannequin.png"
-    render_mannequin(template, colours).save(mannequin)
+    (render_mannequin_3d(char_dir, template, colours) if over_mannequin else render_mannequin(template, colours)).save(mannequin)
 
     record_path = char_dir / "generation.json"
     record = json.loads(record_path.read_text()) if record_path.exists() else {}
@@ -130,6 +198,8 @@ def generate_character(
         "prompt": prompt,
         "seeds": list(seeds),
         "note": note or "",
+        # What the round was painted over: the template's flat mannequin, or the character's own 3D one.
+        "over": "mannequin-3d" if over_mannequin else "template",
     }
     record.update({
         "spec": "puppet-generation/1",

@@ -96,3 +96,36 @@ def test_build_orbit_guide_from_mannequin_and_cli(tmp_path: Path):
     assert cams["archetype"] == "winged_biped"
     assert (char_dir / "orbit/guide/shaded/000.png").is_file()
     assert (char_dir / "orbit/guide/depth/000.png").is_file()
+
+
+def test_relaxed_hands_are_mirror_images_and_curl_toward_the_body(tmp_path: Path):
+    import numpy as np
+
+    from puppet_studio.mannequin import mannequin_to_primitives
+    from puppet_studio.orbit_guide import relaxed_hand_capsules
+
+    elbow, wrist = np.array([0.30, 1.10, -0.02]), np.array([0.38, 0.85, 0.03])
+    flip = np.array([-1.0, 1.0, 1.0])
+    for turn in (0.0, 45.0):
+        left = relaxed_hand_capsules(elbow, wrist, 1.0, 1.0, turn)
+        right = relaxed_hand_capsules(elbow * flip, wrist * flip, -1.0, 1.0, turn)
+        assert len(left) == len(right) == 15                      # 4 fingers x (metacarpal + 2 joints) + 3 for the thumb
+        for (a, b, r0, r1), (ra, rb, rr0, rr1) in zip(left, right):
+            np.testing.assert_allclose(a * flip, ra, atol=1e-12)
+            np.testing.assert_allclose(b * flip, rb, atol=1e-12)
+            assert (r0, r1) == (rr0, rr1)
+    # Palm to the body: the fingertips curl in toward it, and the thumb points forward.
+    left = relaxed_hand_capsules(elbow, wrist, 1.0)
+    knuckle, fingertip, thumb_tip = left[1][0], left[2][1], left[-1][1]
+    assert fingertip[0] < knuckle[0]
+    assert thumb_tip[2] > wrist[2] + 0.04
+    assert fingertip[1] < wrist[1] - 0.12                          # a hand's length below the wrist
+
+    doc = validate_mannequin(mannequin_from_template("modular-base-front", hands="relaxed"))
+    assert doc["hands"] == "relaxed" and doc["hand_turn_deg"] == 0.0
+    _, prims = mannequin_to_primitives(doc)
+    assert sum(1 for p in prims if p.get("hand")) == 30
+    doc["hand_turn_deg"] = 45
+    assert validate_mannequin(doc)["hand_turn_deg"] == 45.0
+    gate = render_mannequin_gate(doc, tmp_path / "check.png", tmp_path / "gate.json")
+    assert gate["gate"] == "pass"

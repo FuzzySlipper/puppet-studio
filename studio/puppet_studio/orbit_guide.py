@@ -42,7 +42,65 @@ ORBIT_PART_ID = {name: i + 1 for i, name in enumerate(ORBIT_PARTS)}
 
 LIGHTING_PRESETS = ("even", "top-soft", "keyfill", "flat")
 CAMERA_PATHS = ("level", "rise2")
-HAND_MODES = ("fists", "open")
+HAND_MODES = ("fists", "open", "relaxed")
+
+
+def relaxed_hand_capsules(
+    elbow: np.ndarray,
+    wrist: np.ndarray,
+    side_sign: float,
+    scale: float = 1.0,
+    turn_deg: float = 0.0,
+) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
+    """A five-fingered hand hanging relaxed from the wrist, as `(a, b, r0, r1)` tapered capsules.
+
+    The palm faces the body and the thumb points forward, fingers a little splayed and curled:
+    the pose a hand takes at rest, and one that animates without turning the forearm. A guide's
+    hands are only followed when they agree with the reference painting, so the painting is made
+    over this same mannequin. `side_sign` is +1 for the figure's left hand (+X) and -1 for its
+    right; `scale` is the figure's height over 1.72 m. `turn_deg` turns the hand about the
+    forearm so the palm faces further backward (most hands at rest sit 20 to 40 degrees round, and
+    painters draw them so); set it to what the reference painting shows.
+    `studio/web/mannequin-editor/editor.js` mirrors this function line for line."""
+    def unit(v: np.ndarray) -> np.ndarray:
+        return v / max(float(np.linalg.norm(v)), 1e-9)
+
+    def turn(v: np.ndarray, axis: np.ndarray, deg: float) -> np.ndarray:
+        a = math.radians(deg)
+        k = unit(axis)
+        return v * math.cos(a) + np.cross(k, v) * math.sin(a) + k * float(k @ v) * (1.0 - math.cos(a))
+
+    wrist = np.asarray(wrist, dtype=np.float64)
+    d = unit(wrist - np.asarray(elbow, dtype=np.float64))        # along the fingers
+    n = np.array([-side_sign, 0.0, 0.0])                         # the palm faces the body
+    n = unit(n - d * float(n @ d))
+    c = np.cross(n, d)                                           # across the palm toward the thumb,
+    # which points forward. Left and right hands are mirror images, so for one of them this axis is
+    # flipped, and every turn about it or about the palm normal has to flip with it: `mirror` is
+    # +1 or -1 accordingly. Without it one hand curls its fingers away from the body.
+    mirror = 1.0 if c[2] >= 0.0 else -1.0
+    c = unit(c * mirror)
+    if turn_deg:
+        # Same turn seen from above for both hands: thumbs swing in toward the body, palms back.
+        n = turn(n, d, turn_deg * side_sign)
+        c = turn(c, d, turn_deg * side_sign)
+    caps: list[tuple[np.ndarray, np.ndarray, float, float]] = []
+    palm = 0.092 * scale
+    # (offset across the palm, finger length, splay in degrees): index, middle, ring, little
+    for off, length, splay in ((0.030, 0.074, 5.0), (0.010, 0.082, 1.5), (-0.010, 0.076, -2.5), (-0.028, 0.060, -7.0)):
+        knuckle = wrist + d * palm + c * off * scale
+        caps.append((wrist + c * off * 0.45 * scale + d * 0.012 * scale, knuckle, 0.0155 * scale, 0.0125 * scale))
+        fd = turn(turn(d, n, splay * mirror), c, -14.0 * mirror)      # splayed a little, curled toward the palm
+        mid = knuckle + fd * length * 0.55 * scale
+        caps.append((knuckle, mid, 0.0098 * scale, 0.0086 * scale))
+        caps.append((mid, mid + turn(fd, c, -18.0 * mirror) * length * 0.45 * scale, 0.0086 * scale, 0.0072 * scale))
+    base = wrist + d * 0.028 * scale + c * 0.034 * scale
+    td = unit(d * 0.72 + c * 0.60 + n * 0.25)
+    tmid = base + td * 0.038 * scale
+    caps.append((wrist + c * 0.012 * scale, base, 0.016 * scale, 0.014 * scale))
+    caps.append((base, tmid, 0.0125 * scale, 0.011 * scale))
+    caps.append((tmid, tmid + turn(td, n, -12.0 * mirror) * 0.030 * scale, 0.011 * scale, 0.0092 * scale))
+    return caps
 
 DEFAULT_SIZE = 1088
 DEFAULT_FRAMES = 73
@@ -230,6 +288,9 @@ def build_primitives(
             # Compact clenched spherical fist seated cleanly at the end of the wrist
             fist_c = wr + fa_dir * (r_fist * 0.95)
             add_ell(f"forearm_{side}", fist_c, (r_fist, r_fist * 1.05, r_fist))
+        elif hands == "relaxed":
+            for a, b, r0, r1 in relaxed_hand_capsules(el, wr, 1.0 if side == "l" else -1.0):
+                add_cap(f"forearm_{side}", a, b, r0, r1)
         else:
             # Relaxed compact open hand aligned along the forearm axis (not dangling vertically!)
             palm_end = wr + fa_dir * 0.085

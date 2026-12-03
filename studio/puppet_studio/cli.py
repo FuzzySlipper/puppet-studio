@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
                        help=f"With --from: how far the round may move from that draft (0.3 close variations, 0.7 loose; default {0.5})")
     p_gen.add_argument("--note", default=None, help="What this round tries (shown above it on the review page), e.g. 'hood up, arms lower, per your note'")
     p_gen.add_argument("--no-preview", action="store_true", help="Skip rigging and animating each draft for the review page")
+    p_gen.add_argument("--over-mannequin", action="store_true", help="Paint the drafts over the character's own 3D mannequin (orbit/guide/mannequin.json) seen from the front, so pose and hands match the guide the orbit will use. Template, style, subject and colours default to the record's")
+    p_gen.add_argument("--pick-source", type=int, default=None, metavar="SEED", help="Make this draft the source painting (copies it to source.png and records picked_seed); for a character whose painting feeds the orbit. No GPU needed")
     p_gen.add_argument("--colour", action="append", default=[], metavar="REGION=#RRGGBB", help="Mannequin region colour hint (repeatable)")
     p_gen.add_argument("--name", default=None)
     p_gen.add_argument("--weapon-kind", default=None, help="sword, greatsword, staff or axe (templates/weapons.json)")
@@ -389,6 +391,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "generate":
         from .generate import generate_character
 
+        if args.pick_source is not None:
+            from .generate import pick_source
+
+            print(json.dumps(pick_source(args.char_dir, args.pick_source), indent=2))
+            return 0
         if not args.comfy:
             parser.error("generate needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY)")
         if args.from_record:
@@ -421,6 +428,17 @@ def main(argv: list[str] | None = None) -> int:
             args.style = style
         elif args.strength is not None:
             parser.error("--strength goes with --from")
+        if args.over_mannequin:
+            if made_from is not None:
+                parser.error("--over-mannequin paints over the mannequin; --from paints over a draft. Pass one")
+            if not (args.char_dir / "orbit" / "guide" / "mannequin.json").exists():
+                parser.error(f"--over-mannequin needs {args.char_dir}/orbit/guide/mannequin.json: run the mannequin stage first")
+            # The same character, repainted on its mannequin: keep the record's template, style and subject.
+            args.template = args.template or record.get("template", {}).get("id")
+            args.subject = args.subject or record.get("subject")
+            if not args.style and record.get("style"):
+                args.style = str(args.char_dir / ".style.json")
+                Path(args.style).write_text(json.dumps(record["style"]))
         if args.count is not None:
             if args.seeds:
                 parser.error("pass --seeds or --count, not both")
@@ -441,13 +459,14 @@ def main(argv: list[str] | None = None) -> int:
                 "colours": pairs(args.weapon_colour),
                 "seeds": [int(s) for s in args.weapon_seeds.split(",")] if args.weapon_seeds else seeds,
             }
-        colours = pairs(args.colour) if args.colour else (record.get("colours") if made_from is not None else {})
+        colours = pairs(args.colour) if args.colour else (record.get("colours") if made_from is not None or args.over_mannequin else {})
         try:
             record = generate_character(
                 args.char_dir, args.template, args.style, args.subject, seeds, args.comfy,
                 colours=colours, name=args.name, weapon=weapon,
                 made_from=made_from, strength=(args.strength if args.strength is not None else FROM_STRENGTH) if made_from is not None else None,
-                note=args.note, preview=not args.no_preview,
+                note=args.note, preview=not args.no_preview and not args.over_mannequin,
+                over_mannequin=args.over_mannequin,
             )
         finally:
             (args.char_dir / ".style.json").unlink(missing_ok=True)

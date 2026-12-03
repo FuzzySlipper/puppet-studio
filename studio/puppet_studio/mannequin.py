@@ -34,6 +34,7 @@ from .orbit_guide import (
     FIGURE_FILL_FRAC,
     FIGURE_HEIGHT_M,
     HAND_MODES,
+    relaxed_hand_capsules,
     LIGHTING_PRESETS,
     _encode_lossless_mp4,
     _norm,
@@ -503,6 +504,8 @@ def validate_mannequin(doc: dict[str, Any]) -> dict[str, Any]:
         "source": str(doc.get("source") or "manual"),
         "height_m": float(doc.get("height_m") or FIGURE_HEIGHT_M),
         "hands": str(doc.get("hands") or "fists"),
+        # Relaxed hands only: degrees the hand is turned about the forearm, palm toward the back.
+        "hand_turn_deg": max(-90.0, min(90.0, float(doc.get("hand_turn_deg") or 0.0))),
         "joints": {},
         "proportions": dict(DEFAULT_PROPORTIONS),
         "framing": dict(DEFAULT_FRAMING),
@@ -606,6 +609,14 @@ def mannequin_to_primitives(doc: dict[str, Any]) -> tuple[dict[str, np.ndarray],
         if hands == "fists" or is_quad:
             rf = p["fist"]
             add_ell(f"forearm_{side}", wr + fa_dir * (rf * 0.9), (rf, rf * 1.02, rf))
+        elif hands == "relaxed":
+            # Five-fingered hands, palms to the body. Marked so a reference painted over this
+            # mannequin can colour them as skin.
+            for a, b, r0, r1 in relaxed_hand_capsules(
+                el, wr, 1.0 if side == "l" else -1.0, float(d["height_m"]) / 1.72, float(d.get("hand_turn_deg", 0.0)),
+            ):
+                add_cap(f"forearm_{side}", a, b, r0, r1)
+                prims[-1]["hand"] = True
         else:
             add_cap(f"forearm_{side}", wr, wr + fa_dir * 0.085, p["forearm"] * 0.88, p["forearm"] * 0.65)
 
@@ -890,6 +901,7 @@ def main(argv: list[str] | None = None) -> int:
     p_b.add_argument("--pitch", type=float, default=DEFAULT_PITCH)
     p_b.add_argument("--hands", choices=HAND_MODES, default=None)
     p_b.add_argument("--spread-arms", type=float, default=0.0)
+    p_b.add_argument("--hand-turn", type=float, default=None, help="Relaxed hands: degrees the hand is turned about the forearm, palm toward the back (0 = palm flat to the thigh)")
 
     p_g = sub.add_parser("gate", help="Re-render mannequin_check.png & gate metrics from existing mannequin.json")
     p_g.add_argument("char_dir", type=Path)
@@ -942,6 +954,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             doc = mannequin_from_preset("humanoid-neutral", pitch_deg=args.pitch, hands=args.hands, spread_arms_deg=args.spread_arms)
 
+        if args.hand_turn is not None:
+            doc["hand_turn_deg"] = float(args.hand_turn)
+            doc = validate_mannequin(doc)
         m_path.parent.mkdir(parents=True, exist_ok=True)
         m_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
         gate = render_mannequin_gate(doc, check_path, gate_path)

@@ -183,6 +183,44 @@ function makeOrthoBasis(azDeg, elDeg) {
   return { right, up, vToCam };
 }
 
+// A five-fingered hand hanging relaxed from the wrist, palm to the body and thumb forward, as
+// [a, b, r0, r1] tapered capsules. Mirrors `relaxed_hand_capsules` in orbit_guide.py line for line.
+function relaxedHandCapsules(elbow, wrist, sideSign, scale = 1.0, turnDeg = 0.0) {
+  const turn = (v, axis, deg) => v.clone().applyAxisAngle(axis.clone().normalize(), (deg * Math.PI) / 180);
+  const d = wrist.clone().sub(elbow).normalize();
+  const n = new THREE.Vector3(-sideSign, 0, 0);
+  n.sub(d.clone().multiplyScalar(n.dot(d))).normalize();
+  const c = new THREE.Vector3().crossVectors(n, d);
+  // Left and right hands are mirror images, so for one of them this axis is flipped, and every
+  // turn about it or about the palm normal flips with it.
+  const mirror = c.z >= 0 ? 1 : -1;
+  c.multiplyScalar(mirror).normalize();
+  if (turnDeg) {
+    // Same turn seen from above for both hands: thumbs swing in toward the body, palms back.
+    n.applyAxisAngle(d, (turnDeg * sideSign * Math.PI) / 180);
+    c.applyAxisAngle(d, (turnDeg * sideSign * Math.PI) / 180);
+  }
+  const at = (along, across, out = 0) =>
+    wrist.clone().add(d.clone().multiplyScalar(along * scale)).add(c.clone().multiplyScalar(across * scale)).add(n.clone().multiplyScalar(out * scale));
+  const caps = [];
+  const palm = 0.092;
+  for (const [off, length, splay] of [[0.030, 0.074, 5.0], [0.010, 0.082, 1.5], [-0.010, 0.076, -2.5], [-0.028, 0.060, -7.0]]) {
+    const knuckle = at(palm, off);
+    caps.push([at(0.012, off * 0.45), knuckle, 0.0155 * scale, 0.0125 * scale]);
+    const fd = turn(turn(d, n, splay * mirror), c, -14.0 * mirror);
+    const mid = knuckle.clone().add(fd.clone().multiplyScalar(length * 0.55 * scale));
+    caps.push([knuckle, mid, 0.0098 * scale, 0.0086 * scale]);
+    caps.push([mid, mid.clone().add(turn(fd, c, -18.0 * mirror).multiplyScalar(length * 0.45 * scale)), 0.0086 * scale, 0.0072 * scale]);
+  }
+  const base = at(0.028, 0.034);
+  const td = d.clone().multiplyScalar(0.72).add(c.clone().multiplyScalar(0.60)).add(n.clone().multiplyScalar(0.25)).normalize();
+  const tmid = base.clone().add(td.clone().multiplyScalar(0.038 * scale));
+  caps.push([at(0, 0.012), base, 0.016 * scale, 0.014 * scale]);
+  caps.push([base, tmid, 0.0125 * scale, 0.011 * scale]);
+  caps.push([tmid, tmid.clone().add(turn(td, n, -12.0 * mirror).multiplyScalar(0.030 * scale)), 0.011 * scale, 0.0092 * scale]);
+  return caps;
+}
+
 function buildPrimitivesFromDoc(doc) {
   const j = {};
   for (const [k, v] of Object.entries(doc.joints || {})) j[k] = v3(v);
@@ -228,6 +266,10 @@ function buildPrimitivesFromDoc(doc) {
     if (hands === "fists" || isQuad) {
       const rf = p.fist;
       addEll(`forearm_${side}`, wr.clone().add(faDir.multiplyScalar(rf * 0.9)), [rf, rf * 1.02, rf]);
+    } else if (hands === "relaxed") {
+      for (const [a, b, r0, r1] of relaxedHandCapsules(el, wr, side === "l" ? 1 : -1, (doc.height_m || 1.72) / 1.72, doc.hand_turn_deg || 0)) {
+        addCap(`forearm_${side}`, a, b, r0, r1);
+      }
     } else {
       addCap(`forearm_${side}`, wr, wr.clone().add(faDir.multiplyScalar(0.085)), p.forearm * 0.88, p.forearm * 0.65);
     }
@@ -727,6 +769,7 @@ function syncSidebarFromDoc() {
   $("me-path").value = fr.path || "level";
   $("me-lighting").value = fr.lighting || "even";
   $("me-hands").value = state.doc.hands || "fists";
+  $("me-hand-turn").value = String(state.doc.hand_turn_deg || 0);
 
   const props = state.doc.proportions || {};
   for (const s of PROP_SLIDERS) {
@@ -932,6 +975,14 @@ for (const [id, field] of [["me-path", "path"], ["me-lighting", "lighting"]]) {
     syncJsonTextarea();
   };
 }
+$("me-hand-turn").onchange = (ev) => {
+  if (!state.doc) return;
+  pushUndo();
+  state.doc.hand_turn_deg = Math.max(-90, Math.min(90, parseFloat(ev.target.value) || 0));
+  markDirty();
+  rebuildMesh();
+  syncJsonTextarea();
+};
 $("me-hands").onchange = (ev) => {
   if (!state.doc) return;
   pushUndo();
