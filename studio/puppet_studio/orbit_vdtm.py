@@ -2252,20 +2252,42 @@ def export_rvdtm(
     #   [body_only_indices..collar_end)  collar overlap
     #   [collar_end..index_count)        head
     # `0..body_only_indices` remains identical for legacy Full/BodyOnly/HeadOnly callers.
-    from .hand_parts import compute_wrist_anchors, pack_hand_parts_binary, sample_skin_palette, split_hand_triangles
+    from .hand_parts import (
+        compute_wrist_anchors,
+        pack_hand_parts_binary,
+        sample_skin_palette,
+        slice_mesh_at_wrist_planes,
+        split_hand_triangles,
+    )
 
-    body_only_m = proxy.body_tri_mask & (~proxy.head_tri_mask)
-    collar_m = proxy.body_tri_mask & proxy.head_tri_mask
-    head_only_m = (~proxy.body_tri_mask) & proxy.head_tri_mask
+    # Planar-clip triangles straddling each wrist cut plane so the wrist boundary is a razor-clean
+    # circular loop (zero jagged sawtooth skin triangles) while keeping Baked Open 100% seamless.
+    V_pack, N_pack, F_pack, bids_pack, bw_pack, fb_pack, body_tm, head_tm = slice_mesh_at_wrist_planes(
+        proxy.V_rest,
+        proxy.N_rest,
+        proxy.F,
+        proxy.bone_ids,
+        proxy.bone_w,
+        proxy.fallback_rgb,
+        proxy.body_tri_mask,
+        proxy.head_tri_mask,
+        proxy.rest_joints,
+        proxy.bone_names,
+    )
+    n_v = len(V_pack)
+
+    body_only_m = body_tm & (~head_tm)
+    collar_m = body_tm & head_tm
+    head_only_m = (~body_tm) & head_tm
     hand_r_all, hand_l_all, hand_bones = split_hand_triangles(
-        proxy.V_rest, proxy.F, proxy.bone_ids, proxy.bone_w, proxy.rest_joints, proxy.bone_names,
+        V_pack, F_pack, bids_pack, bw_pack, proxy.rest_joints, proxy.bone_names,
     )
     hand_r_m = body_only_m & hand_r_all
     hand_l_m = body_only_m & hand_l_all
     body_core_m = body_only_m & (~hand_r_m) & (~hand_l_m)
 
     F_sorted = np.concatenate(
-        [proxy.F[body_core_m], proxy.F[hand_r_m], proxy.F[hand_l_m], proxy.F[collar_m], proxy.F[head_only_m]],
+        [F_pack[body_core_m], F_pack[hand_r_m], F_pack[hand_l_m], F_pack[collar_m], F_pack[head_only_m]],
         axis=0,
     ).astype("<u2")
     body_core_end = int(body_core_m.sum()) * 3
@@ -2276,8 +2298,8 @@ def export_rvdtm(
     index_count = int(len(F_sorted)) * 3
 
     # Pack 32-byte GPU vertices: pos_rest(3f), norm_rest(3f), bone_ids(4B), bone_weights(4B)
-    w_u8 = _quantize_weights_u8(proxy.bone_w)
-    b_u8 = np.clip(proxy.bone_ids, 0, 255).astype(np.uint8)
+    w_u8 = _quantize_weights_u8(bw_pack)
+    b_u8 = np.clip(bids_pack, 0, 255).astype(np.uint8)
     vtx_dtype = np.dtype([
         ("pos", "<f4", (3,)),
         ("norm", "<f4", (3,)),
@@ -2285,8 +2307,8 @@ def export_rvdtm(
         ("bw", "u1", (4,)),
     ])
     vtx_arr = np.empty(n_v, dtype=vtx_dtype)
-    vtx_arr["pos"] = proxy.V_rest.astype(np.float32)
-    vtx_arr["norm"] = proxy.N_rest.astype(np.float32)
+    vtx_arr["pos"] = V_pack.astype(np.float32)
+    vtx_arr["norm"] = N_pack.astype(np.float32)
     vtx_arr["bids"] = b_u8
     vtx_arr["bw"] = w_u8
     vtx_bytes = vtx_arr.tobytes()
@@ -2335,7 +2357,7 @@ def export_rvdtm(
     vertices_chunk = _append_chunk(vtx_bytes)
     indices_chunk = _append_chunk(idx_bytes)
     fb_rgba = np.full((n_v, 4), 255, dtype=np.uint8)
-    fb_rgba[:, :3] = np.clip(np.round(proxy.fallback_rgb), 0, 255).astype(np.uint8)
+    fb_rgba[:, :3] = np.clip(np.round(fb_pack), 0, 255).astype(np.uint8)
     fallback_rgb_bytes = fb_rgba.tobytes()
     fallback_rgb_chunk = _append_chunk(fallback_rgb_bytes)
 
@@ -2503,16 +2525,16 @@ def export_rvdtm(
         v_alphas = [(np.asarray(full_ims[i])[..., 3] / 255.0) for i in sample_idxs]
         v_cams = [views_meta[i] for i in sample_idxs]
         skin_palette = sample_skin_palette(
-            proxy.V_rest, proxy.fallback_rgb, proxy.bone_ids, proxy.bone_w, rj, proxy.bone_names,
+            V_pack, fb_pack, bids_pack, bw_pack, rj, proxy.bone_names,
             view_rgbs=v_rgbs, view_alphas=v_alphas, view_cams=v_cams,
         )
         skin_tint = skin_palette["mid"]
         m_path = char_dir / ORBIT_DIR / "guide" / "mannequin.json"
         m_doc = json.loads(m_path.read_text()) if m_path.is_file() else {}
         h_turn = float(m_doc.get("hand_turn_deg", 0.0))
-        h_m = float(proxy.V_rest[:, 1].max() - proxy.V_rest[:, 1].min()) if len(proxy.V_rest) else 1.72
+        h_m = float(V_pack[:, 1].max() - V_pack[:, 1].min()) if len(V_pack) else 1.72
         wrist_anchors = compute_wrist_anchors(
-            proxy.V_rest, proxy.F, body_core_m, hand_r_m, hand_l_m, rj, hand_turn_deg=h_turn,
+            V_pack, F_pack, body_core_m, hand_r_m, hand_l_m, rj, hand_turn_deg=h_turn,
         )
         parts_bin, parts_meta = pack_hand_parts_binary(
             [

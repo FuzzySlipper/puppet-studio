@@ -54,6 +54,146 @@ def wrist_frame(
     return along, inward, forward
 
 
+def slice_mesh_at_wrist_planes(
+    V: np.ndarray,
+    N: np.ndarray,
+    F: np.ndarray,
+    bone_ids: np.ndarray,
+    bone_weights: np.ndarray,
+    fallback_rgb: np.ndarray,
+    body_tri_mask: np.ndarray,
+    head_tri_mask: np.ndarray,
+    rest_joints: dict[str, Any],
+    bone_names: tuple[str, ...] | list[str],
+    *,
+    wrist_margin_m: float = -0.068,
+    max_radius_m: float = 0.115,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Subdivide only the triangles straddling each wrist cut plane so the wrist boundary
+    is a razor-clean circular loop instead of a jagged sawtooth of unclipped triangles.
+
+    Both sides of the split share the exact interpolated boundary vertices, so `Baked Open`
+    mode stays 100% seamless while `Fist` / `Swapped Open` / `Hidden` gets a clean cuff edge.
+    """
+    name_to_idx = {str(b): i for i, b in enumerate(bone_names)}
+    if (
+        "forearm_r" not in name_to_idx
+        or "forearm_l" not in name_to_idx
+        or not all(k in rest_joints for k in ("r_elbow", "r_wrist", "l_elbow", "l_wrist"))
+    ):
+        return V, N, F, bone_ids, bone_weights, fallback_rgb, body_tri_mask, head_tri_mask
+
+    V_cur = V.astype(np.float64, copy=True)
+    N_cur = N.astype(np.float64, copy=True)
+    F_cur = F.astype(np.int32, copy=True)
+    bids_cur = bone_ids.astype(np.uint8, copy=True)
+    bw_cur = bone_weights.astype(np.float64, copy=True)
+    fb_cur = fallback_rgb.astype(np.float32, copy=True)
+    bm_cur = body_tri_mask.astype(bool, copy=True)
+    hm_cur = head_tri_mask.astype(bool, copy=True)
+
+    for side in ("r", "l"):
+        bi = name_to_idx[f"forearm_{side}"]
+        el = np.asarray(rest_joints[f"{side}_elbow"], dtype=np.float64)
+        wr = np.asarray(rest_joints[f"{side}_wrist"], dtype=np.float64)
+        fa = _unit(wr - el)
+
+        rel = V_cur - wr[None, :]
+        signed_d = (rel @ fa) - float(wrist_margin_m)  # >= 0 is distal (hand), < 0 is proximal (forearm)
+        rad = np.linalg.norm(rel - (rel @ fa)[:, None] * fa[None, :], axis=1)
+        w_b = np.where(bids_cur == bi, bw_cur, 0.0).sum(axis=1)
+
+        tri_d = signed_d[F_cur]
+        tri_rad = rad[F_cur].mean(axis=1)
+        tri_wb = w_b[F_cur].mean(axis=1)
+        straddle = (
+            (tri_d.min(axis=1) < -1e-6)
+            & (tri_d.max(axis=1) > 1e-6)
+            & (tri_rad <= float(max_radius_m))
+            & (tri_wb >= 0.45)
+        )
+        straddle_idxs = np.nonzero(straddle)[0]
+        if len(straddle_idxs) == 0:
+            continue
+
+        new_V: list[np.ndarray] = []
+        new_N: list[np.ndarray] = []
+        new_bids: list[np.ndarray] = []
+        new_bw: list[np.ndarray] = []
+        new_fb: list[np.ndarray] = []
+        edge_cache: dict[tuple[int, int], int] = {}
+        base_nv = len(V_cur)
+
+        def interp_edge(ia: int, ib: int) -> int:
+            key = (ia, ib) if ia < ib else (ib, ia)
+            if key in edge_cache:
+                return edge_cache[key]
+            da, db = float(signed_d[ia]), float(signed_d[ib])
+            t = float(np.clip(da / (da - db), 0.0, 1.0)) if abs(da - db) > 1e-12 else 0.5
+            vp = (1.0 - t) * V_cur[ia] + t * V_cur[ib]
+            vn = (1.0 - t) * N_cur[ia] + t * N_cur[ib]
+            vn = vn / max(float(np.linalg.norm(vn)), 1e-8)
+            vf = (1.0 - t) * fb_cur[ia] + t * fb_cur[ib]
+            # Inherit skin weights from the endpoint closest along the edge (keeps 4-slot indices valid)
+            src_i = ia if t < 0.5 else ib
+            idx_new = base_nv + len(new_V)
+            new_V.append(vp)
+            new_N.append(vn)
+            new_bids.append(bids_cur[src_i])
+            new_bw.append(bw_cur[src_i])
+            new_fb.append(vf)
+            edge_cache[key] = idx_new
+            return idx_new
+
+        keep_mask = ~straddle
+        out_F = [F_cur[keep_mask]]
+        out_bm = [bm_cur[keep_mask]]
+        out_hm = [hm_cur[keep_mask]]
+        add_F: list[tuple[int, int, int]] = []
+        add_bm: list[bool] = []
+        add_hm: list[bool] = []
+
+        for ti in straddle_idxs:
+            i0, i1, i2 = int(F_cur[ti, 0]), int(F_cur[ti, 1]), int(F_cur[ti, 2])
+            d0, d1, d2 = float(signed_d[i0]), float(signed_d[i1]), float(signed_d[i2])
+            bm_v, hm_v = bool(bm_cur[ti]), bool(hm_cur[ti])
+            pos_flags = [d0 >= 0.0, d1 >= 0.0, d2 >= 0.0]
+            # Rotate triangle cyclically so the lone vertex (either only-positive or only-negative) is `a`,
+            # preserving original CCW winding (a, b, c).
+            n_pos = sum(pos_flags)
+            if n_pos == 1:
+                lone = pos_flags.index(True)
+            else:
+                lone = pos_flags.index(False)
+            verts_rot = [i0, i1, i2]
+            a = verts_rot[lone]
+            b = verts_rot[(lone + 1) % 3]
+            c = verts_rot[(lone + 2) % 3]
+            ab = interp_edge(a, b)
+            ac = interp_edge(a, c)
+            # 1 tri on lone side: (a, ab, ac); 2 tris on pair side: (ab, b, c) and (ab, c, ac)
+            add_F.append((a, ab, ac))
+            add_F.append((ab, b, c))
+            add_F.append((ab, c, ac))
+            add_bm.extend([bm_v, bm_v, bm_v])
+            add_hm.extend([hm_v, hm_v, hm_v])
+
+        if new_V and (base_nv + len(new_V)) <= 65535:
+            V_cur = np.concatenate([V_cur, np.asarray(new_V, dtype=np.float64)], axis=0)
+            N_cur = np.concatenate([N_cur, np.asarray(new_N, dtype=np.float64)], axis=0)
+            bids_cur = np.concatenate([bids_cur, np.asarray(new_bids, dtype=np.uint8)], axis=0)
+            bw_cur = np.concatenate([bw_cur, np.asarray(new_bw, dtype=np.float64)], axis=0)
+            fb_cur = np.concatenate([fb_cur, np.asarray(new_fb, dtype=np.float32)], axis=0)
+            out_F.append(np.asarray(add_F, dtype=np.int32))
+            out_bm.append(np.asarray(add_bm, dtype=bool))
+            out_hm.append(np.asarray(add_hm, dtype=bool))
+            F_cur = np.concatenate(out_F, axis=0)
+            bm_cur = np.concatenate(out_bm, axis=0)
+            hm_cur = np.concatenate(out_hm, axis=0)
+
+    return V_cur, N_cur, F_cur, bids_cur, bw_cur, fb_cur, bm_cur, hm_cur
+
+
 def split_hand_triangles(
     V_rest: np.ndarray,
     F: np.ndarray,
@@ -62,7 +202,7 @@ def split_hand_triangles(
     rest_joints: dict[str, Any],
     bone_names: tuple[str, ...] | list[str],
     *,
-    wrist_margin_m: float = -0.056,
+    wrist_margin_m: float = -0.068,
     max_radius_m: float = 0.115,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
     """Classify triangles distal to `r_wrist` / `l_wrist` into `(hand_r_mask, hand_l_mask)`."""
@@ -383,27 +523,35 @@ def build_hand_mesh(
     V_adj[:, 2] -= w_cz
 
     if anchor is not None and "center" in anchor:
-        # Seat the wrist collar dead-center on the actual proxy cut ring and taper smoothly
-        # into the sleeve/forearm cuff cross-section (`rx`, `rz`) with full depth expansion so
-        # the wrist never looks pinched inside thick cuffs.
-        origin = np.asarray(anchor["center"], dtype=np.float64) - (0.005 * sc) * along
+        # Seat the wrist collar dead-center on the planar-clipped cut ring centroid.
+        # Fit the visible wrist at y=0 snugly *inside* the cut opening (0.86*rx, 0.84*rz)
+        # and gently taper the 1.8 cm tucked plug (y < 0) *inward* (0.76x) so the wrist
+        # collar nests cleanly inside the sleeve cuff and NEVER bursts through its walls!
+        origin = np.asarray(anchor["center"], dtype=np.float64) - (0.002 * sc) * along
         base_rx = max(float(np.percentile(np.abs(V_adj[w_mask_loc, 0]), 90)) * sc, 0.016)
         base_rz = max(float(np.percentile(np.abs(V_adj[w_mask_loc, 2]), 90)) * sc, 0.012)
-        sx = float(np.clip((float(anchor["rx"]) * 0.94) / base_rx, 0.85, 1.55))
-        sz = float(np.clip((float(anchor["rz"]) * 0.92) / base_rz, 0.90, 1.95))
+        sx = float(np.clip((float(anchor["rx"]) * 0.86) / base_rx, 0.78, 1.28))
+        sz = float(np.clip((float(anchor["rz"]) * 0.84) / base_rz, 0.82, 1.50))
 
-        # Smooth transition from cuff cross-section up into the palm over 3.8 cm
-        blend_w = np.clip(1.0 - V_adj[:, 1] / 0.038, 0.0, 1.0) ** 1.25
+        # Smooth transition from cuff cross-section into natural palm over 3.2 cm
+        blend_w = np.clip(1.0 - V_adj[:, 1] / 0.032, 0.0, 1.0) ** 1.3
         V_adj[:, 0] *= (1.0 + (sx - 1.0) * blend_w)
         V_adj[:, 2] *= (1.0 + (sz - 1.0) * blend_w)
 
-        # Extend the proximal wrist ring 2.6 cm inside the sleeve/forearm cuff
-        plug_w = np.clip(1.0 - V_adj[:, 1] / 0.016, 0.0, 1.0)
-        V_adj[:, 1] -= 0.026 * plug_w
+        # Extend proximal wrist ring 1.8 cm into the sleeve cuff while tapering INWARD (0.76x)
+        # so the plug never protrudes out of the forearm/cuff sides!
+        plug_w = np.clip(1.0 - V_adj[:, 1] / 0.014, 0.0, 1.0)
+        V_adj[:, 1] -= 0.018 * plug_w
+        inward_taper = 1.0 - 0.24 * (plug_w ** 1.4)
+        V_adj[:, 0] *= inward_taper
+        V_adj[:, 2] *= inward_taper
     else:
-        origin = np.asarray(wrist, dtype=np.float64) - (0.066 * sc) * along
-        plug_w = np.clip(1.0 - V_adj[:, 1] / 0.016, 0.0, 1.0)
-        V_adj[:, 1] -= 0.022 * plug_w
+        origin = np.asarray(wrist, dtype=np.float64) - (0.068 * sc) * along
+        plug_w = np.clip(1.0 - V_adj[:, 1] / 0.014, 0.0, 1.0)
+        V_adj[:, 1] -= 0.018 * plug_w
+        inward_taper = 1.0 - 0.22 * (plug_w ** 1.4)
+        V_adj[:, 0] *= inward_taper
+        V_adj[:, 2] *= inward_taper
 
     # Add subtle anatomical warmth gradient (slight wrist cuff shadow -> warm ruddy knuckles/fingertips)
     # plus subtle deterministic gouache dry-brush grain so close-ups feel painted, not plastic.

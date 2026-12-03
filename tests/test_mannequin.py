@@ -305,3 +305,20 @@ def test_hand_parts_split_skin_sample_and_sculpted_meshes():
     assert sum(pal["shadow"]) < sum(pal["mid"]) < sum(pal["lit"])
     anchors = compute_wrist_anchors(V_syn, F_syn, (~hr_m) & (~hl_m), hr_m, hl_m, joints)
     assert "r" in anchors and "l" in anchors and anchors["r"]["rx"] > 0.01
+
+    # Planar wrist slicing cleanly splits a straddling triangle right onto the cut plane
+    from puppet_studio.hand_parts import slice_mesh_at_wrist_planes
+
+    V_str = np.array([
+        [-0.35, 0.96, 0.02], [-0.41, 0.80, 0.05], [-0.36, 0.95, 0.04],
+    ], dtype=np.float64)
+    N_str = np.tile([[0.0, 0.0, 1.0]], (3, 1))
+    F_str = np.array([[0, 1, 2]], dtype=np.int32)
+    b_str = np.zeros((3, 4), dtype=np.uint8); b_str[:, 0] = 5
+    w_str = np.zeros((3, 4), dtype=np.float64); w_str[:, 0] = 1.0
+    fb_str = np.full((3, 3), 160.0, dtype=np.float32)
+    bm_str = np.array([True]); hm_str = np.array([False])
+    V_s, N_s, F_s, _, _, _, _, _ = slice_mesh_at_wrist_planes(
+        V_str, N_str, F_str, b_str, w_str, fb_str, bm_str, hm_str, joints, bone_names,
+    )
+    assert len(V_s) == 5 and len(F_s) == 3  # 1 straddling tri split cleanly into 3 non-straddling tris
