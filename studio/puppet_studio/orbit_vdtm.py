@@ -3157,7 +3157,13 @@ def export_rvdtm_engine(
 
     # Partition body indices into body_core + optional hand_r / hand_l slots, and attach
     # skin-tinted sculpted `fist_r`/`fist_l` (+ `open_r`/`open_l`) parts bound to `forearm_r`/`forearm_l`.
-    from .hand_parts import build_hand_mesh, compute_wrist_anchors, sample_skin_palette, split_hand_triangles
+    from .hand_parts import (
+        bake_hand_vertex_gradient,
+        build_hand_mesh,
+        compute_wrist_anchors,
+        sample_skin_palette,
+        split_hand_triangles,
+    )
 
     indices_body_core = indices_body
     indices_hand_r: np.ndarray | None = None
@@ -3231,7 +3237,7 @@ def export_rvdtm_engine(
                     "V": pv,
                     "N": pn,
                     "F": pf,
-                    "shade": prgb,
+                    "shade": bake_hand_vertex_gradient(pn, prgb, skin_palette),
                     "base_color": skin_rgba,
                 })
 

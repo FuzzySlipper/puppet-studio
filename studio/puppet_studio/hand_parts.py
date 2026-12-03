@@ -571,6 +571,39 @@ def build_hand_mesh(
     return V_world, N_world, F, rgb_out, mat_ids
 
 
+def bake_hand_vertex_gradient(
+    N_world: np.ndarray,
+    shade_rgb: np.ndarray,
+    skin_palette: dict[str, list[float]] | None,
+) -> np.ndarray:
+    """Bake the 3-stop painted skin ramp (`shadow` -> `mid` -> `lit`) relative to `mid` into vertex colors.
+
+    In glTF PBR (`BaseColor * COLOR_0`), multiplying this normalized ramp by `skin_tint` (`mid`)
+    reproduces the exact studio-lit 3-stop gouache skin gradient inside engines using standard PBR
+    materials while staying clean if overridden by a glove/gauntlet tint.
+    """
+    shade = np.asarray(shade_rgb, dtype=np.float32)
+    if not isinstance(skin_palette, dict) or not all(k in skin_palette for k in ("shadow", "mid", "lit")):
+        return shade
+    c_sh = np.asarray(skin_palette["shadow"][:3], dtype=np.float32)
+    c_mid = np.asarray(skin_palette["mid"][:3], dtype=np.float32)
+    c_lit = np.asarray(skin_palette["lit"][:3], dtype=np.float32)
+    n = np.asarray(N_world, dtype=np.float32)
+    n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
+    # Match HAND_PART_FS_SRC key direction (upper-right-front studio gouache key)
+    key = np.array([0.28, 0.72, 0.64], dtype=np.float32)
+    key /= float(np.linalg.norm(key))
+    nd = n @ key
+    t = np.clip(nd * 0.5 + 0.5, 0.0, 1.0)
+    # Piecewise 3-stop blend: 0..0.55 shadow->mid, 0.55..1.0 mid->lit
+    lo = np.clip(t / 0.55, 0.0, 1.0)[:, None]
+    hi = np.clip((t - 0.55) / 0.45, 0.0, 1.0)[:, None]
+    grad = np.where((t < 0.55)[:, None], c_sh * (1.0 - lo) + c_mid * lo, c_mid * (1.0 - hi) + c_lit * hi)
+    # Normalize by midtone so Engine `BaseColor (mid) * COLOR_0` reproduces `grad * shade`
+    rel = grad / np.maximum(c_mid[None, :], 0.08)
+    return np.clip(shade * rel, 0.25, 1.35).astype(np.float32)
+
+
 def pack_hand_parts_binary(
     parts_spec: list[tuple[str, str, int]],
     *,
