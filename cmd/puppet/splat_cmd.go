@@ -22,6 +22,10 @@ Usage:
 
   puppet splat run <char-dir> <step> [--legacy-blender] [--dry-run] [--json] [-- <extra-args...>]
       Run a normal or optional splat pipeline step (uses Studio mannequin.json for 'mannequin' and 'guide').
+      Steps belong to a route: humanoid (walker, static) or creature (npc.json "creature": creature-rig,
+      creature-motion, creature-bind, creature-playable, then ship). A step done with one of several tools takes
+      the tool's file name first: puppet splat run CH creature-motion -- spider_gait.py RIG OUT.
+      hybrid (experiment, after ship): asset-pipeline build_hybrid.sh on npc.json cpu_host, into SPLAT_HYBRID_OUT.
 
   puppet splat check <char-dir> <check-id> [--dry-run] [--json] [-- <extra-args...>]
       Run a quantitative diagnostic check (status, mannequin-gate, bind-drift, bind-stretch, seethrough).
@@ -29,7 +33,7 @@ Usage:
   puppet splat fix <char-dir> <fix-id> [--dry-run] [--json] [-- <extra-args...>]
       Run a special-handling / repair tool (rigid-weapon, blade-patch, upper-refit, chest-bones,
       wrist-move, hip-blend, panel-weights, adopt-weights, leg-gap, leg-trench, joint-needles,
-      hand-islands, eye-mask, layer-clip).
+      hand-islands, eye-mask, layer-clip, garment-recolour).
 `)
 }
 
@@ -115,8 +119,12 @@ func cmdSplatStatus(args []string) error {
 	}
 	fmt.Printf("%s  [%s | run=%s | gpu=%s | cpu=%s]\n",
 		rep.ID, rep.Class, rep.RunID, rep.Config.GPUHost, rep.Config.CPUHost)
-	if rep.HasMannequin {
+	if rep.Class == "creature" {
+		fmt.Printf("  creature route: the clay mesh is its guide; its own rig, motion and playable (asset-pipeline docs/creature-splats.md)\n")
+	} else if rep.HasMannequin {
 		fmt.Printf("  studio mannequin: present (gate=%s)\n", rep.MannequinGate)
+	} else if rep.Shipped {
+		fmt.Printf("  studio mannequin: none (shipped on the legacy Blender guide)\n")
 	} else {
 		fmt.Printf("  studio mannequin: not yet built (`puppet splat run %s mannequin`)\n", pos[0])
 	}
@@ -133,7 +141,7 @@ func cmdSplatStatus(args []string) error {
 		if s.Note != "" {
 			note = " (" + s.Note + ")"
 		}
-		fmt.Printf("    [%s] %-10s  %-30s  %s%s\n", mark, s.ID, s.Label, s.Output, note)
+		fmt.Printf("    [%s] %-17s  %-30s  %s%s\n", mark, s.ID, s.Label, s.Output, note)
 	}
 	fmt.Println("\n  Optional Refinements:")
 	for _, s := range rep.Steps {
@@ -144,7 +152,14 @@ func cmdSplatStatus(args []string) error {
 		if s.Done {
 			mark = "DONE"
 		}
-		fmt.Printf("    [%s] %-10s  %-30s  %s\n", mark, s.ID, s.Label, s.Output)
+		note := ""
+		if s.Note != "" {
+			note = " (" + s.Note + ")"
+		}
+		fmt.Printf("    [%s] %-17s  %-30s  %s%s\n", mark, s.ID, s.Label, s.Output, note)
+	}
+	if rep.Shipped {
+		fmt.Printf("\n  Shipped: 09-game/bound/final/%s.glb\n", rep.ID)
 	}
 	if rep.NextNormalStep != "" {
 		fmt.Printf("\n  Next normal step: puppet splat run %s %s\n", pos[0], rep.NextNormalStep)

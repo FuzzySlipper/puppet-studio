@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCatalogSeparatesNormalFromFixAndChecks(t *testing.T) {
@@ -83,5 +84,68 @@ func TestInspectStatusAndStudioMannequinGuidePlan(t *testing.T) {
 	}
 	if got := strings.Join(chkPlan.Command, " "); !strings.Contains(got, "puppet_studio.mannequin gate") {
 		t.Fatalf("unexpected mannequin-gate command: %s", got)
+	}
+}
+
+func TestCreatureRouteShippedAndHybrid(t *testing.T) {
+	dir := t.TempDir()
+	charDir := filepath.Join(dir, "creature-901")
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(charDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("00-brief/npc.json", `{"creature":"spider","cpu_host":"den-nimo"}`)
+	mustWrite("01-concept/approved/front.png", "png")
+	mustWrite("work/c901/A/bake/r1-data/views.json", "{}")
+
+	// A humanoid step is refused on a non-humanoid creature, and a multi-tool step needs its tool named.
+	if _, err := PlanRun(t.TempDir(), charDir, "rig", RunOptions{Python: "python3"}); err == nil {
+		t.Fatalf("expected PlanRun to refuse the humanoid 'rig' step on a creature")
+	}
+	if _, err := PlanRun(t.TempDir(), charDir, "creature-motion", RunOptions{Python: "python3"}); err == nil {
+		t.Fatalf("expected creature-motion without a tool name to fail")
+	}
+	rep, err := InspectStatus(charDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Class != "creature" || rep.NextNormalStep != "r1" {
+		t.Fatalf("expected creature route with next step r1, got class %q next %q", rep.Class, rep.NextNormalStep)
+	}
+
+	// Shipped: no next step; a hybrid older than the final is stale.
+	hyb := t.TempDir()
+	t.Setenv("SPLAT_HYBRID_OUT", hyb)
+	if err := os.WriteFile(filepath.Join(hyb, "creature-901-hyb.glb"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(filepath.Join(hyb, "creature-901-hyb.glb"), old, old)
+	mustWrite("09-game/bound/final/creature-901.glb", "glb")
+	rep, err = InspectStatus(charDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Shipped || rep.NextNormalStep != "" {
+		t.Fatalf("expected shipped with no next step, got shipped=%v next=%q", rep.Shipped, rep.NextNormalStep)
+	}
+	for _, st := range rep.Steps {
+		if st.ID == "hybrid" && (st.Done || !strings.Contains(st.Note, "stale")) {
+			t.Fatalf("expected a stale hybrid, got %+v", st)
+		}
+	}
+	t.Setenv("ASSET_PIPELINE", t.TempDir())
+	plan, err := PlanRun(t.TempDir(), charDir, "hybrid", RunOptions{Python: "python3"})
+	if err != nil {
+		t.Fatalf("PlanRun hybrid: %v", err)
+	}
+	if plan.Env["HOST"] != "den-nimo" || !strings.HasSuffix(plan.Command[1], "build_hybrid.sh") {
+		t.Fatalf("unexpected hybrid plan: %+v", plan)
 	}
 }

@@ -14,13 +14,13 @@ import (
 
 // Plan describes a resolved OS command ready to run (or preview with --dry-run).
 type Plan struct {
-	Tool       ToolSpec          `json:"tool"`
-	CharID     string            `json:"char_id"`
-	CharDir    string            `json:"char_dir"`
-	WorkDir    string            `json:"work_dir"`
-	Command    []string          `json:"command"`
-	Env        map[string]string `json:"env,omitempty"`
-	UsingStudioMannequin bool    `json:"using_studio_mannequin,omitempty"`
+	Tool                 ToolSpec          `json:"tool"`
+	CharID               string            `json:"char_id"`
+	CharDir              string            `json:"char_dir"`
+	WorkDir              string            `json:"work_dir"`
+	Command              []string          `json:"command"`
+	Env                  map[string]string `json:"env,omitempty"`
+	UsingStudioMannequin bool              `json:"using_studio_mannequin,omitempty"`
 }
 
 // RunOptions configures how `puppet splat run|fix|check` builds or runs a command.
@@ -63,9 +63,31 @@ func PlanRun(puppetRoot, charDir, stepID string, opts RunOptions) (*Plan, error)
 	}
 	charID := filepath.Base(absChar)
 	cfg := LoadNpcConfig(absChar)
+	if !AppliesTo(spec, cfg) {
+		return nil, fmt.Errorf("'%s' is a %s step; %s is a %s (run `puppet splat steps` for its route)", stepID, spec.AppliesTo, charID, cfg.ArchetypeClass())
+	}
 	repos := LocateRepos(puppetRoot, absChar)
 	py := resolvePython(opts.Python)
 	studioEnv := map[string]string{"PYTHONPATH": filepath.Join(repos.PuppetStudio, "studio")}
+
+	// 0. The hybrid experiment: asset-pipeline's build_hybrid.sh ID OUT_ROOT on the character's CPU Halo
+	if stepID == "hybrid" {
+		if repos.AssetPipeline == "" {
+			return nil, fmt.Errorf("asset-pipeline checkout not found for step 'hybrid' (set ASSET_PIPELINE)")
+		}
+		cmd := []string{"bash", filepath.Join(repos.AssetPipeline, "tools", "splat-hybrid", "build_hybrid.sh"), charID, HybridOutRoot()}
+		cmd = append(cmd, opts.ExtraArgs...)
+		env := map[string]string{}
+		if cfg.CPUHost != "" && cfg.CPUHost != "local" {
+			env["HOST"] = cfg.CPUHost
+		}
+		return &Plan{Tool: spec, CharID: charID, CharDir: absChar, WorkDir: repos.AssetPipeline, Command: cmd, Env: env}, nil
+	}
+
+	// 0b. Creature-route steps run their asset-pipeline tool directly (one of spec.Tools, named by the first pass-through arg)
+	if strings.HasPrefix(spec.Script, "asset-pipeline:") {
+		return planScript(spec, charID, absChar, repos, py, opts.ExtraArgs)
+	}
 
 	// 1. Studio-native `mannequin` stage
 	if stepID == "mannequin" {
@@ -158,40 +180,79 @@ func PlanTool(puppetRoot, charDir, toolID string, expectedKind ToolKind, opts Ru
 		}, nil
 	}
 
-	// Resolve script path from spec.Script prefix (`asset-pipeline:` or `rusty-dagger:`)
-	var scriptAbs, workDir string
-	var prefixArgs []string
-	switch {
-	case strings.HasPrefix(spec.Script, "asset-pipeline:"):
-		if repos.AssetPipeline == "" {
-			return nil, fmt.Errorf("asset-pipeline checkout not found for tool '%s' (set ASSET_PIPELINE)", toolID)
-		}
-		parts := strings.Fields(strings.TrimPrefix(spec.Script, "asset-pipeline:"))
-		scriptAbs = filepath.Join(repos.AssetPipeline, filepath.FromSlash(parts[0]))
-		prefixArgs = parts[1:]
-		workDir = repos.AssetPipeline
-	case strings.HasPrefix(spec.Script, "rusty-dagger:"):
-		if repos.RustyDagger == "" {
-			return nil, fmt.Errorf("rusty-dagger checkout not found for tool '%s' (set RUSTY_DAGGER)", toolID)
-		}
-		parts := strings.Fields(strings.TrimPrefix(spec.Script, "rusty-dagger:"))
-		scriptAbs = filepath.Join(repos.RustyDagger, "authoring", "tools", "people", "splat", filepath.FromSlash(parts[0]))
-		prefixArgs = parts[1:]
-		workDir = repos.RustyDagger
-	default:
-		return nil, fmt.Errorf("tool '%s' is handled natively in Go (no external script)", toolID)
-	}
+	return planScript(spec, charID, absChar, repos, py, opts.ExtraArgs)
+}
 
+// AppliesTo reports whether a catalog entry belongs to this character's route.
+func AppliesTo(spec ToolSpec, cfg NpcConfig) bool {
+	class := cfg.ArchetypeClass()
+	switch spec.AppliesTo {
+	case "", "all":
+		return true
+	case "humanoid":
+		return class != "creature"
+	default:
+		return spec.AppliesTo == class
+	}
+}
+
+// HybridOutRoot is where build_hybrid.sh writes ID-hyb.glb (SPLAT_HYBRID_OUT, default /data/splat-polish/hyb).
+func HybridOutRoot() string {
+	if env := os.Getenv("SPLAT_HYBRID_OUT"); env != "" {
+		return env
+	}
+	return "/data/splat-polish/hyb"
+}
+
+// resolveScript turns "asset-pipeline:path args" or "rusty-dagger:path args" into an absolute script, its args and work dir.
+func resolveScript(ref string, repos RepoPaths) (string, []string, string, error) {
+	switch {
+	case strings.HasPrefix(ref, "asset-pipeline:"):
+		if repos.AssetPipeline == "" {
+			return "", nil, "", fmt.Errorf("asset-pipeline checkout not found (set ASSET_PIPELINE)")
+		}
+		parts := strings.Fields(strings.TrimPrefix(ref, "asset-pipeline:"))
+		return filepath.Join(repos.AssetPipeline, filepath.FromSlash(parts[0])), parts[1:], repos.AssetPipeline, nil
+	case strings.HasPrefix(ref, "rusty-dagger:"):
+		if repos.RustyDagger == "" {
+			return "", nil, "", fmt.Errorf("rusty-dagger checkout not found (set RUSTY_DAGGER)")
+		}
+		parts := strings.Fields(strings.TrimPrefix(ref, "rusty-dagger:"))
+		return filepath.Join(repos.RustyDagger, "authoring", "tools", "people", "splat", filepath.FromSlash(parts[0])), parts[1:], repos.RustyDagger, nil
+	}
+	return "", nil, "", fmt.Errorf("handled natively in Go (no external script)")
+}
+
+// planScript builds the command for a tool run directly. A step with several Tools takes the tool's file name as its first
+// pass-through argument (`puppet splat run CH creature-motion -- spider_gait.py RIG OUT`).
+func planScript(spec ToolSpec, charID, absChar string, repos RepoPaths, py string, extra []string) (*Plan, error) {
+	ref := spec.Script
+	if len(spec.Tools) > 1 {
+		names := make([]string, 0, len(spec.Tools))
+		ref = ""
+		for _, t := range spec.Tools {
+			f := strings.Fields(t)[0]
+			names = append(names, filepath.Base(f))
+			if len(extra) > 0 && filepath.Base(f) == extra[0] {
+				ref = t
+			}
+		}
+		if ref == "" {
+			return nil, fmt.Errorf("'%s' is done with one of %s: name it first (`-- %s ARGS...`)", spec.ID, strings.Join(names, ", "), names[0])
+		}
+		extra = extra[1:]
+	}
+	scriptAbs, prefixArgs, workDir, err := resolveScript(ref, repos)
+	if err != nil {
+		return nil, fmt.Errorf("tool '%s': %w", spec.ID, err)
+	}
 	cmd := []string{py, scriptAbs}
+	if strings.HasSuffix(scriptAbs, ".sh") {
+		cmd = []string{"bash", scriptAbs}
+	}
 	cmd = append(cmd, prefixArgs...)
-	cmd = append(cmd, opts.ExtraArgs...)
-	return &Plan{
-		Tool:    spec,
-		CharID:  charID,
-		CharDir: absChar,
-		WorkDir: workDir,
-		Command: cmd,
-	}, nil
+	cmd = append(cmd, extra...)
+	return &Plan{Tool: spec, CharID: charID, CharDir: absChar, WorkDir: workDir, Command: cmd}, nil
 }
 
 // Execute runs a resolved Plan, capturing logs under `<charDir>/runs/` and refreshing unified `pipeline.json`.

@@ -10,33 +10,33 @@ import (
 
 // NpcConfig mirrors rusty-dagger's `00-brief/npc.json` settings with canonical defaults.
 type NpcConfig struct {
-	Name          string   `json:"name,omitempty"`
-	CMS           string   `json:"cms,omitempty"`
-	CMSURL        string   `json:"cms_url,omitempty"`
-	Walker        bool     `json:"walker,omitempty"`
-	Creature      string   `json:"creature,omitempty"`
-	FrontOnly     bool     `json:"front_only,omitempty"`
-	Side          string   `json:"side,omitempty"`
-	Sides         []string `json:"sides,omitempty"`
-	SideGuide     bool     `json:"side_guide,omitempty"`
-	Size          int      `json:"size,omitempty"`
-	FitHeight     int      `json:"fit_height,omitempty"`
-	Sizes         []int    `json:"sizes,omitempty"`
-	Mesher        string   `json:"mesher,omitempty"`
-	Rigger        string   `json:"rigger,omitempty"`
-	Cutter        string   `json:"cutter,omitempty"`
-	BakeTo        string   `json:"bake_to,omitempty"`
-	CPUHost       string   `json:"cpu_host,omitempty"`
-	GPUHost       string   `json:"gpu_host,omitempty"`
-	Backdrop      string   `json:"backdrop,omitempty"`
-	Skirt         bool     `json:"skirt,omitempty"`
-	SkirtBones    int      `json:"skirt_bones,omitempty"`
-	RigidProp     string   `json:"rigid_prop,omitempty"`
-	ClipsDir      string   `json:"clips_dir,omitempty"`
-	NoRings       bool     `json:"no_rings,omitempty"`
-	CoreTris      *int     `json:"core_tris,omitempty"`
-	UseMannequin  *bool    `json:"use_mannequin,omitempty"` // default true for non-creatures
-	Raw           map[string]any `json:"-"`
+	Name         string         `json:"name,omitempty"`
+	CMS          string         `json:"cms,omitempty"`
+	CMSURL       string         `json:"cms_url,omitempty"`
+	Walker       bool           `json:"walker,omitempty"`
+	Creature     string         `json:"creature,omitempty"`
+	FrontOnly    bool           `json:"front_only,omitempty"`
+	Side         string         `json:"side,omitempty"`
+	Sides        []string       `json:"sides,omitempty"`
+	SideGuide    bool           `json:"side_guide,omitempty"`
+	Size         int            `json:"size,omitempty"`
+	FitHeight    int            `json:"fit_height,omitempty"`
+	Sizes        []int          `json:"sizes,omitempty"`
+	Mesher       string         `json:"mesher,omitempty"`
+	Rigger       string         `json:"rigger,omitempty"`
+	Cutter       string         `json:"cutter,omitempty"`
+	BakeTo       string         `json:"bake_to,omitempty"`
+	CPUHost      string         `json:"cpu_host,omitempty"`
+	GPUHost      string         `json:"gpu_host,omitempty"`
+	Backdrop     string         `json:"backdrop,omitempty"`
+	Skirt        bool           `json:"skirt,omitempty"`
+	SkirtBones   int            `json:"skirt_bones,omitempty"`
+	RigidProp    string         `json:"rigid_prop,omitempty"`
+	ClipsDir     string         `json:"clips_dir,omitempty"`
+	NoRings      bool           `json:"no_rings,omitempty"`
+	CoreTris     *int           `json:"core_tris,omitempty"`
+	UseMannequin *bool          `json:"use_mannequin,omitempty"` // default true for non-creatures
+	Raw          map[string]any `json:"-"`
 }
 
 // ArchetypeClass returns "creature", "walker", or "static".
@@ -108,26 +108,27 @@ func LoadNpcConfig(charDir string) NpcConfig {
 
 // StepStatus captures disk verification for one splat pipeline step.
 type StepStatus struct {
-	ID       string   `json:"id"`
-	Kind     ToolKind `json:"kind"`
-	Label    string   `json:"label"`
-	Done     bool     `json:"done"`
-	Output   string   `json:"output"`
-	Note     string   `json:"note,omitempty"`
+	ID     string   `json:"id"`
+	Kind   ToolKind `json:"kind"`
+	Label  string   `json:"label"`
+	Done   bool     `json:"done"`
+	Output string   `json:"output"`
+	Note   string   `json:"note,omitempty"`
 }
 
 // StatusReport is the structured result of `puppet splat status <char-dir>`.
 type StatusReport struct {
-	ID              string       `json:"id"`
-	RunID           string       `json:"run_id"`
-	CharDir         string       `json:"char_dir"`
-	Class           string       `json:"class"` // static | walker | creature
-	IsDaggerLayout  bool         `json:"is_dagger_layout"`
-	Config          NpcConfig    `json:"config"`
-	HasMannequin    bool         `json:"has_mannequin"`
-	MannequinGate   string       `json:"mannequin_gate,omitempty"`
-	NextNormalStep  string       `json:"next_normal_step,omitempty"`
-	Steps           []StepStatus `json:"steps"`
+	ID             string       `json:"id"`
+	RunID          string       `json:"run_id"`
+	CharDir        string       `json:"char_dir"`
+	Class          string       `json:"class"` // static | walker | creature
+	IsDaggerLayout bool         `json:"is_dagger_layout"`
+	Config         NpcConfig    `json:"config"`
+	HasMannequin   bool         `json:"has_mannequin"`
+	MannequinGate  string       `json:"mannequin_gate,omitempty"`
+	NextNormalStep string       `json:"next_normal_step,omitempty"`
+	Shipped        bool         `json:"shipped"`
+	Steps          []StepStatus `json:"steps"`
 }
 
 func fileExists(p string) bool {
@@ -198,37 +199,107 @@ func InspectStatus(charDir string) (*StatusReport, error) {
 	}
 
 	type checkDef struct {
-		id     string
-		kind   ToolKind
-		label  string
-		path   string
-		done   bool
-		note   string
-		skip   bool
+		id    string
+		kind  ToolKind
+		label string
+		path  string
+		done  bool
+		note  string
+		skip  bool
 	}
-	checks := []checkDef{
-		{"init", KindNormal, "Init Brief & Concepts", "01-concept/approved/front.png", fileExists(filepath.Join(abs, "01-concept/approved/front.png")), "", false},
-		{"keys", KindNormal, "Cutouts & Keyframes", "01-concept/wip/keys-1920/front.png", fileExists(filepath.Join(abs, "01-concept/wip/keys-1920/front.png")), "", false},
-		{"clay", KindNormal, "Clay Turnaround Views", "02-guide/wip/clay/front.png", fileExists(filepath.Join(abs, "02-guide/wip/clay/front.png")), "", false},
-		{"mesh", KindNormal, "Clay Proxy Mesh", "02-guide/wip/mesh-clay/model.glb", fileExists(filepath.Join(abs, "02-guide/wip/mesh-clay/model.glb")), "", false},
-		{"rig", KindNormal, "Scaffold Rig", relSlash(abs, rigPath), fileExists(rigPath), "", false},
-		{"mannequin", KindNormal, "3D Mannequin & Framing", "orbit/guide/mannequin.json", hasMannequin, manGate, false},
-		{"guide", KindNormal, "Orbit Guide Videos", guidePath, guideDone, guideNote, false},
-		{"clip", KindNormal, "H3 REF2VA Orbit Clip", relSlash(abs, filepath.Join(kDir, "guided", "stick-"+sizeStr, "review.mp4")), fileExists(filepath.Join(kDir, "guided", "stick-"+sizeStr, "review.mp4")) || fileExists(filepath.Join(kDir, "guided", "stick-"+sizeStr, "frames")), "", false},
-		{"bake", KindNormal, "Orbit Cutouts, Cams & r1 Data", relSlash(abs, filepath.Join(kDir, "bake", "r1-data", "views.json")), fileExists(filepath.Join(kDir, "bake", "r1-data", "views.json")), "", false},
-		{"bound", KindNormal, "Bound 3DGS Bake & Distil", relSlash(abs, filepath.Join(kDir, "bound", "bound-cleaned", "splat.npz")), fileExists(filepath.Join(kDir, "bound", "bound-cleaned", "splat.npz")), "", false},
-		{"walk", KindNormal, "Walker Clips, Skirt & Tidy", walkOut, walkDone, "", !cfg.Walker},
-		{"preview", KindNormal, "Static Idle & Look Preview", relSlash(abs, filepath.Join(kDir, "bound", "idle", "renders")), fileExists(filepath.Join(kDir, "bound", "idle", "renders")), "", cfg.Walker || cfg.Creature != ""},
-		{"publish", KindNormal, "Publish Workbench Playable", "09-game/bound/playable/character.json", fileExists(filepath.Join(abs, "09-game/bound/playable/character.json")) || fileExists(filepath.Join(abs, "playable/character.json")), "", false},
-		{"ship", KindNormal, "Ship Engine GLB & CMS Link", fmt.Sprintf("09-game/bound/final/%s.glb", id), fileExists(filepath.Join(abs, "09-game/bound/final", id+".glb")), "", false},
-		// Optional refinements
-		{"r1", KindOptional, "Free Round-1 Fit", relSlash(abs, filepath.Join(kDir, "bake", "r1", "splat.npz")), fileExists(filepath.Join(kDir, "bake", "r1", "splat.npz")), "", false},
-		{"graft", KindOptional, "Graft Free Face & Hands", relSlash(abs, filepath.Join(kDir, "bound", "sizes", fmt.Sprintf("%dk-graft", primaryK), "splat.npz")), fileExists(filepath.Join(kDir, "bound", "sizes", fmt.Sprintf("%dk-graft", primaryK), "splat.npz")), "", false},
-		{"hands", KindOptional, "Re-Rest Open Hands", relSlash(abs, filepath.Join(kDir, "bound", "bound-cleaned", "turn.json")), fileExists(filepath.Join(kDir, "bound", "bound-cleaned", "turn.json")), "", !cfg.Walker},
+	creature := cfg.ArchetypeClass() == "creature"
+	finalGLB := filepath.Join(abs, "09-game/bound/final", id+".glb")
+	// A character guided before the Studio mannequin existed needs none: its Blender guide stands (Patch 2026-12-02: the
+	// mannequin is the new standard for new characters).
+	manDone, manNote := hasMannequin, manGate
+	if !hasMannequin && guideDone {
+		manDone, manNote = true, "not needed: guided by the legacy Blender guide"
+	}
+	// The non-humanoid creature route's outputs sit in work/cNNN/A/bound-ROUTE/ (one per rig tried).
+	shippedRoute := "" // 09-game's bound_final.route: the rig the shipped creature was filed from
+	if raw, err := os.ReadFile(filepath.Join(abs, "character.json")); err == nil {
+		var cj struct {
+			Stages map[string]struct {
+				BoundFinal struct {
+					Route string `json:"route"`
+				} `json:"bound_final"`
+			} `json:"stages"`
+		}
+		if json.Unmarshal(raw, &cj) == nil {
+			shippedRoute = cj.Stages["09-game"].BoundFinal.Route
+		}
+	}
+	anyRoute := func(rel string) (string, bool) {
+		if shippedRoute != "" && fileExists(filepath.Join(kDir, "bound-"+shippedRoute, rel)) {
+			return relSlash(abs, filepath.Join(kDir, "bound-"+shippedRoute, rel)), true
+		}
+		m, _ := filepath.Glob(filepath.Join(kDir, "bound-*", rel))
+		if len(m) == 0 {
+			return relSlash(abs, filepath.Join(kDir, "bound-ROUTE", rel)), false
+		}
+		return relSlash(abs, m[len(m)-1]), true
+	}
+	hybPath := filepath.Join(HybridOutRoot(), id+"-hyb.glb")
+	hybDone, hybNote := fileExists(hybPath), ""
+	if hybDone {
+		if hi, err := os.Stat(hybPath); err == nil {
+			if fi, err := os.Stat(finalGLB); err == nil && hi.ModTime().Before(fi.ModTime()) {
+				hybDone, hybNote = false, "stale: older than the shipped final, rebuild it"
+			}
+		}
+	}
+	var checks []checkDef
+	if creature {
+		rigOut, rigDone := anyRoute("rig.glb")
+		bindOut, bindDone := anyRoute("binding.npz")
+		playOut, playDone := anyRoute("playable/character.json")
+		meshOut := "02-guide/wip/mesh-clay/model.glb"
+		meshDone := fileExists(filepath.Join(abs, meshOut))
+		if !meshDone && fileExists(filepath.Join(abs, "02-guide/wip/mesh-tripo/model.glb")) {
+			meshOut, meshDone = "02-guide/wip/mesh-tripo/model.glb", true
+		}
+		checks = []checkDef{
+			{"init", KindNormal, "Init Brief & Concepts", "01-concept/approved/front.png", fileExists(filepath.Join(abs, "01-concept/approved/front.png")), "", false},
+			{"keys", KindNormal, "Cutouts & Keyframes", "01-concept/wip/keys-1920/front.png", fileExists(filepath.Join(abs, "01-concept/wip/keys-1920/front.png")), "", false},
+			{"clay", KindNormal, "Clay Turnaround Views", "02-guide/wip/clay/front.png", fileExists(filepath.Join(abs, "02-guide/wip/clay/front.png")), "", false},
+			{"mesh", KindNormal, "Clay Proxy Mesh", meshOut, meshDone, "", false},
+			{"guide", KindNormal, "Orbit Guide Videos", guidePath, guideDone, "the clay mesh as the figure", false},
+			{"clip", KindNormal, "H3 REF2VA Orbit Clip", relSlash(abs, filepath.Join(kDir, "guided", "stick-"+sizeStr, "review.mp4")), fileExists(filepath.Join(kDir, "guided", "stick-"+sizeStr, "review.mp4")) || fileExists(filepath.Join(kDir, "guided", "stick-"+sizeStr, "frames")), "", false},
+			{"bake", KindNormal, "Orbit Cutouts, Cams & r1 Data", relSlash(abs, filepath.Join(kDir, "bake", "r1-data", "views.json")), fileExists(filepath.Join(kDir, "bake", "r1-data", "views.json")), "", false},
+			{"r1", KindNormal, "Free Round-1 Fit", relSlash(abs, filepath.Join(kDir, "bake", "r1", "splat.npz")), fileExists(filepath.Join(kDir, "bake", "r1", "splat.npz")), "the creature's body", false},
+			{"creature-rig", KindNormal, "Creature Rig", rigOut, rigDone, "", false},
+			{"creature-motion", KindNormal, "Creature Motion", playOut, playDone, "the walking clip goes into the playable's scaffold.glb", false},
+			{"creature-bind", KindNormal, "Fit & Bind Round 1", bindOut, bindDone, "", false},
+			{"creature-playable", KindNormal, "Creature Playable & Publish", playOut, playDone, "", false},
+			{"ship", KindNormal, "Ship Engine GLB & CMS Link", relSlash(abs, finalGLB), fileExists(finalGLB), "", false},
+			{"csize", KindOptional, "Distil Creature Runtime Size", "09-game/bound/final/creature_size.json", fileExists(filepath.Join(abs, "09-game/bound/final/creature_size.json")), "", false},
+			{"hybrid", KindOptional, "Hybrid Base Mesh (experiment)", hybPath, hybDone, hybNote, !fileExists(finalGLB)},
+		}
+	} else {
+		checks = []checkDef{
+			{"init", KindNormal, "Init Brief & Concepts", "01-concept/approved/front.png", fileExists(filepath.Join(abs, "01-concept/approved/front.png")), "", false},
+			{"keys", KindNormal, "Cutouts & Keyframes", "01-concept/wip/keys-1920/front.png", fileExists(filepath.Join(abs, "01-concept/wip/keys-1920/front.png")), "", false},
+			{"clay", KindNormal, "Clay Turnaround Views", "02-guide/wip/clay/front.png", fileExists(filepath.Join(abs, "02-guide/wip/clay/front.png")), "", false},
+			{"mesh", KindNormal, "Clay Proxy Mesh", "02-guide/wip/mesh-clay/model.glb", fileExists(filepath.Join(abs, "02-guide/wip/mesh-clay/model.glb")), "", false},
+			{"rig", KindNormal, "Scaffold Rig", relSlash(abs, rigPath), fileExists(rigPath), "", false},
+			{"mannequin", KindNormal, "3D Mannequin & Framing", "orbit/guide/mannequin.json", manDone, manNote, false},
+			{"guide", KindNormal, "Orbit Guide Videos", guidePath, guideDone, guideNote, false},
+			{"clip", KindNormal, "H3 REF2VA Orbit Clip", relSlash(abs, filepath.Join(kDir, "guided", "stick-"+sizeStr, "review.mp4")), fileExists(filepath.Join(kDir, "guided", "stick-"+sizeStr, "review.mp4")) || fileExists(filepath.Join(kDir, "guided", "stick-"+sizeStr, "frames")), "", false},
+			{"bake", KindNormal, "Orbit Cutouts, Cams & r1 Data", relSlash(abs, filepath.Join(kDir, "bake", "r1-data", "views.json")), fileExists(filepath.Join(kDir, "bake", "r1-data", "views.json")), "", false},
+			{"bound", KindNormal, "Bound 3DGS Bake & Distil", relSlash(abs, filepath.Join(kDir, "bound", "bound-cleaned", "splat.npz")), fileExists(filepath.Join(kDir, "bound", "bound-cleaned", "splat.npz")), "", false},
+			{"walk", KindNormal, "Walker Clips, Skirt & Tidy", walkOut, walkDone, "", !cfg.Walker},
+			{"preview", KindNormal, "Static Idle & Look Preview", relSlash(abs, filepath.Join(kDir, "bound", "idle", "renders")), fileExists(filepath.Join(kDir, "bound", "idle", "renders")), "", cfg.Walker || cfg.Creature != ""},
+			{"publish", KindNormal, "Publish Workbench Playable", "09-game/bound/playable/character.json", fileExists(filepath.Join(abs, "09-game/bound/playable/character.json")) || fileExists(filepath.Join(abs, "playable/character.json")), "", false},
+			{"ship", KindNormal, "Ship Engine GLB & CMS Link", fmt.Sprintf("09-game/bound/final/%s.glb", id), fileExists(filepath.Join(abs, "09-game/bound/final", id+".glb")), "", false},
+			// Optional refinements
+			{"r1", KindOptional, "Free Round-1 Fit", relSlash(abs, filepath.Join(kDir, "bake", "r1", "splat.npz")), fileExists(filepath.Join(kDir, "bake", "r1", "splat.npz")), "", false},
+			{"graft", KindOptional, "Graft Free Face & Hands", relSlash(abs, filepath.Join(kDir, "bound", "sizes", fmt.Sprintf("%dk-graft", primaryK), "splat.npz")), fileExists(filepath.Join(kDir, "bound", "sizes", fmt.Sprintf("%dk-graft", primaryK), "splat.npz")), "", false},
+			{"hands", KindOptional, "Re-Rest Open Hands", relSlash(abs, filepath.Join(kDir, "bound", "bound-cleaned", "turn.json")), fileExists(filepath.Join(kDir, "bound", "bound-cleaned", "turn.json")), "", !cfg.Walker},
+			{"hybrid", KindOptional, "Hybrid Base Mesh (experiment)", hybPath, hybDone, hybNote, !fileExists(finalGLB)},
+		}
 	}
 
 	steps := make([]StepStatus, 0, len(checks))
-	nextStep := ""
 	for _, c := range checks {
 		if c.skip {
 			continue
@@ -241,8 +312,23 @@ func InspectStatus(charDir string) (*StatusReport, error) {
 			Output: c.path,
 			Note:   c.note,
 		})
-		if c.kind == KindNormal && !c.done && nextStep == "" {
-			nextStep = c.id
+	}
+	// The next step is the first undone normal step after the last one done: a character made before a step existed (or
+	// by another route through it) is not sent back to it. A shipped character has none.
+	shipped := fileExists(finalGLB)
+	nextStep := ""
+	if !shipped {
+		last := -1
+		for i, st := range steps {
+			if st.Kind == KindNormal && st.Done {
+				last = i
+			}
+		}
+		for i, st := range steps {
+			if i > last && st.Kind == KindNormal && !st.Done {
+				nextStep = st.ID
+				break
+			}
 		}
 	}
 
@@ -256,6 +342,7 @@ func InspectStatus(charDir string) (*StatusReport, error) {
 		HasMannequin:   hasMannequin,
 		MannequinGate:  manGate,
 		NextNormalStep: nextStep,
+		Shipped:        shipped,
 		Steps:          steps,
 	}, nil
 }
