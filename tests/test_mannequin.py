@@ -250,3 +250,51 @@ def test_flat_mannequin_feet_and_relaxed_orbit_prompt():
 
     op = compose_orbit_prompt("adventurer", hands="relaxed", hand_turn_deg=0.0)
     assert "palms facing inward" in op and "thumbs pointing forward" in op
+
+
+def test_hand_parts_split_skin_sample_and_sculpted_meshes():
+    import numpy as np
+    from puppet_studio.hand_parts import build_hand_mesh, sample_skin_tint, split_hand_triangles
+
+    joints = {
+        "r_elbow": [-0.30, 1.11, -0.015],
+        "r_wrist": [-0.385, 0.87, 0.035],
+        "l_elbow": [0.30, 1.11, -0.015],
+        "l_wrist": [0.385, 0.87, 0.035],
+    }
+    bone_names = ["pelvis", "spine1", "spine2", "head", "upperarm_r", "forearm_r", "upperarm_l", "forearm_l"]
+
+    for kind in ("fist", "open"):
+        for side in ("r", "l"):
+            V, N, F, S = build_hand_mesh(
+                kind,
+                elbow=np.array(joints[f"{side}_elbow"]),
+                wrist=np.array(joints[f"{side}_wrist"]),
+                side=side,
+                height_m=1.72,
+            )
+            assert len(V) > 200 and len(F) > 300
+            assert N.shape == V.shape and S.shape == (len(V),)
+            assert np.all(np.isfinite(V)) and np.all(np.isfinite(N))
+
+    # Build a synthetic mesh with 1 torso tri, 1 right-hand tri, and 1 left-hand tri
+    V_syn = np.array([
+        [0.0, 1.1, 0.0], [0.05, 1.1, 0.0], [0.0, 1.15, 0.0],          # torso
+        [-0.40, 0.82, 0.05], [-0.41, 0.78, 0.05], [-0.39, 0.80, 0.07], # hand_r
+        [0.40, 0.82, 0.05], [0.41, 0.78, 0.05], [0.39, 0.80, 0.07],    # hand_l
+    ], dtype=np.float64)
+    F_syn = np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8]], dtype=np.int32)
+    bids = np.zeros((9, 4), dtype=np.uint8)
+    bw = np.zeros((9, 4), dtype=np.float64)
+    bids[0:3, 0], bw[0:3, 0] = 2, 1.0
+    bids[3:6, 0], bw[3:6, 0] = 5, 1.0
+    bids[6:9, 0], bw[6:9, 0] = 7, 1.0
+    hr_m, hl_m, hbones = split_hand_triangles(V_syn, F_syn, bids, bw, joints, bone_names)
+    assert list(hr_m) == [False, True, False]
+    assert list(hl_m) == [False, False, True]
+    assert hbones == {"bone_r": 5, "bone_l": 7}
+
+    # Skin sampling falls back cleanly on sparse meshes and stays in valid [0.08, 0.96] RGB range
+    fb = np.full((9, 3), [180.0, 125.0, 95.0], dtype=np.float32)
+    tint = sample_skin_tint(V_syn, fb, bids, bw, joints, bone_names)
+    assert len(tint) == 3 and all(0.08 <= c <= 0.96 for c in tint)

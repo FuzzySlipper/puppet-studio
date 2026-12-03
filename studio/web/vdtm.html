@@ -153,6 +153,7 @@
           <button class="btn" data-preset="tactical">4 Tactical</button>
           <button class="btn" data-preset="side">5 Side</button>
           <button class="btn" data-preset="back">Back</button>
+          <button class="btn" data-preset="hands">Hands</button>
         </div>
         <div class="btn-row">
           <button id="btn-auto-orbit" class="btn" style="flex:1">Auto-Orbit 360° [O]</button>
@@ -197,6 +198,45 @@
           <span>Lower Face (Mouth / Viseme)</span>
           <div id="grid-mouth" class="btn-grid cols-4"></div>
         </label>
+      </div>
+
+      <div class="card" id="card-hands">
+        <h3>Hand Slots (Hard Swap)</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+          <label class="field">
+            <span>Right Hand</span>
+            <select id="sel-hand-r">
+              <option value="baked">Baked Open</option>
+              <option value="fist">Closed Fist</option>
+              <option value="open">Swapped Open</option>
+              <option value="hidden">Hidden (Wrist Cut)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Left Hand</span>
+            <select id="sel-hand-l">
+              <option value="baked">Baked Open</option>
+              <option value="fist">Closed Fist</option>
+              <option value="open">Swapped Open</option>
+              <option value="hidden">Hidden (Wrist Cut)</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Swapped Hand Material / Tint</span>
+          <select id="sel-hand-tint">
+            <option value="skin">Auto Sampled Skin</option>
+            <option value="leather">Leather Glove</option>
+            <option value="steel">Steel Gauntlet</option>
+            <option value="pale">Pale Skin</option>
+            <option value="deep">Deep Skin</option>
+          </select>
+        </label>
+        <div class="btn-row">
+          <button id="btn-hands-both-open" class="btn active" style="flex:1">Both Open</button>
+          <button id="btn-hands-both-fist" class="btn" style="flex:1">Both Fists</button>
+          <button id="btn-hands-attack-auto" class="btn" style="flex:1" title="Auto-snap hands to closed fists during the strike phase of attack">Attack Auto-Fist</button>
+        </div>
       </div>
 
       <div class="card">
@@ -493,6 +533,28 @@
         vp.overlay.showSockets = !vp.overlay.showSockets;
         btnBoneSockets.classList.toggle('active', vp.overlay.showSockets);
       };
+      const selHandR = document.getElementById('sel-hand-r');
+      const selHandL = document.getElementById('sel-hand-l');
+      const selHandTint = document.getElementById('sel-hand-tint');
+      const btnHandsOpen = document.getElementById('btn-hands-both-open');
+      const btnHandsFist = document.getElementById('btn-hands-both-fist');
+      const btnHandsAuto = document.getElementById('btn-hands-attack-auto');
+
+      function syncHandButtons() {
+        btnHandsOpen.classList.toggle('active', !vp.hands.attackAutoFist && vp.hands.right === 'baked' && vp.hands.left === 'baked');
+        btnHandsFist.classList.toggle('active', !vp.hands.attackAutoFist && vp.hands.right === 'fist' && vp.hands.left === 'fist');
+        btnHandsAuto.classList.toggle('active', !!vp.hands.attackAutoFist);
+        selHandR.value = vp.hands.right;
+        selHandL.value = vp.hands.left;
+        selHandTint.value = vp.hands.tintPreset;
+      }
+      selHandR.onchange = () => { vp.hands.attackAutoFist = false; vp.hands.right = selHandR.value; syncHandButtons(); };
+      selHandL.onchange = () => { vp.hands.attackAutoFist = false; vp.hands.left = selHandL.value; syncHandButtons(); };
+      selHandTint.onchange = () => { vp.hands.tintPreset = selHandTint.value; syncHandButtons(); };
+      btnHandsOpen.onclick = () => { vp.hands.attackAutoFist = false; vp.hands.right = 'baked'; vp.hands.left = 'baked'; syncHandButtons(); };
+      btnHandsFist.onclick = () => { vp.hands.attackAutoFist = false; vp.hands.right = 'fist'; vp.hands.left = 'fist'; syncHandButtons(); };
+      btnHandsAuto.onclick = () => { vp.hands.attackAutoFist = !vp.hands.attackAutoFist; syncHandButtons(); };
+
       document.getElementById('sel-debug').onchange = (e) => {
         vp.face.debugMode = parseInt(e.target.value, 10) || 0;
       };
@@ -542,6 +604,22 @@
       }
       if (qs.get('talk') === '1') btnAutoTalk.click();
       if (qs.get('orbit') === '1') btnAutoOrbit.click();
+      if (qs.get('hands')) {
+        const hm = qs.get('hands');
+        if (hm === 'attack_auto') {
+          vp.hands.attackAutoFist = true;
+        } else {
+          vp.hands.right = hm;
+          vp.hands.left = hm;
+        }
+      }
+      if (qs.get('hand_r')) vp.hands.right = qs.get('hand_r');
+      if (qs.get('hand_l')) vp.hands.left = qs.get('hand_l');
+      if (qs.get('hand_tint')) vp.hands.tintPreset = qs.get('hand_tint');
+      if (qs.get('attack_fist') === '1') vp.hands.attackAutoFist = true;
+      if (qs.get('az')) { vp.camera.az = parseFloat(qs.get('az')) || 0; }
+      if (qs.get('pitch')) { vp.camera.pitch = parseFloat(qs.get('pitch')) || 22; }
+      syncHandButtons();
     })();
   </script>
 </body>

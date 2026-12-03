@@ -576,6 +576,12 @@ void main() {
       };
     }
 
+    let handParts = null;
+    if (header.hand_slots && header.hand_slots.parts_chunk) {
+      const rawParts = slice(header.hand_slots.parts_chunk);
+      handParts = JSON.parse(new TextDecoder().decode(rawParts));
+    }
+
     const vramBytes =
       vertexBytes.byteLength +
       fallbackBytes.byteLength +
@@ -595,6 +601,7 @@ void main() {
       colorRgbas,
       depthRg8s,
       face,
+      handParts,
       clips,
     };
   }
@@ -800,6 +807,78 @@ void main() {
     return { vToCam: [vx, vy, vz], mat };
   }
 
+  const HAND_PART_VS_SRC = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec3 a_pos;
+  layout(location = 1) in vec3 a_norm;
+  layout(location = 2) in float a_shade;
+
+  uniform mat4 u_view_proj;
+  uniform vec4 u_qr;
+  uniform vec4 u_qd;
+
+  out vec3 v_norm;
+  out float v_shade;
+
+  vec3 qrot(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.yzw, v);
+    return v + q.x * t + cross(q.yzw, t);
+  }
+  vec3 dq_trans(vec4 qr, vec4 qd) {
+    return 2.0 * (qr.x * qd.yzw - qd.x * qr.yzw + cross(qr.yzw, qd.yzw));
+  }
+
+  void main() {
+    vec3 wp = qrot(u_qr, a_pos) + dq_trans(u_qr, u_qd);
+    vec3 wn = normalize(qrot(u_qr, a_norm));
+    v_norm = wn;
+    v_shade = a_shade;
+    gl_Position = u_view_proj * vec4(wp, 1.0);
+  }`;
+
+  const HAND_PART_FS_SRC = `#version 300 es
+  precision highp float;
+  in vec3 v_norm;
+  in float v_shade;
+  uniform vec3 u_cam_dir;
+  uniform vec3 u_tint;
+  uniform float u_metallic;
+  out vec4 out_color;
+
+  void main() {
+    vec3 n = normalize(v_norm);
+    vec3 v = normalize(u_cam_dir);
+    // Warm paperback-pulp matte gouache lighting matching the studio orbit rig
+    vec3 keyDir = normalize(vec3(0.28, 0.84, 0.46));
+    vec3 fillDir = normalize(vec3(-0.55, 0.25, -0.50));
+    float ndl = dot(n, keyDir) * 0.5 + 0.5;
+    float fill = dot(n, fillDir) * 0.5 + 0.5;
+    float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
+    // Painterly tonal ramp: warm sunlit highlights, rich umber shadows, soft dark edge contour
+    vec3 shadowCol = u_tint * vec3(0.56, 0.48, 0.46);
+    vec3 litCol = u_tint * vec3(1.12, 1.06, 1.01);
+    vec3 col = mix(shadowCol, litCol, smoothstep(0.18, 0.88, ndl));
+    col += u_tint * (0.12 * fill);
+    if (u_metallic > 0.5) {
+      vec3 h = normalize(keyDir + v);
+      float spec = pow(max(dot(n, h), 0.0), 18.0);
+      col = mix(col, vec3(0.92, 0.95, 1.0), 0.45 * spec);
+    }
+    col *= v_shade;
+    // Subtle soft painted dark-umber edge contour matching the VDTM gouache look
+    float edge = smoothstep(0.06, 0.34, ndv);
+    col *= mix(0.62, 1.0, edge);
+    out_color = vec4(clamp(col, 0.0, 1.0), 1.0);
+  }`;
+
+  const HAND_TINT_PRESETS = {
+    skin: null,
+    pale: [0.80, 0.64, 0.54],
+    deep: [0.36, 0.22, 0.16],
+    leather: [0.34, 0.21, 0.14],
+    steel: [0.56, 0.60, 0.66],
+  };
+
   class VdtmViewport {
     constructor(canvas, opts = {}) {
       this.canvas = canvas;
@@ -843,6 +922,25 @@ void main() {
         faceAtlas: gl.getUniformLocation(prog, 'u_face_atlas'),
       };
 
+      const hvs = compileShader(gl, gl.VERTEX_SHADER, HAND_PART_VS_SRC);
+      const hfs = compileShader(gl, gl.FRAGMENT_SHADER, HAND_PART_FS_SRC);
+      const hprog = gl.createProgram();
+      gl.attachShader(hprog, hvs);
+      gl.attachShader(hprog, hfs);
+      gl.linkProgram(hprog);
+      if (!gl.getProgramParameter(hprog, gl.LINK_STATUS)) {
+        throw new Error('Hand part shader link failed: ' + gl.getProgramInfoLog(hprog));
+      }
+      this.handProg = hprog;
+      this.hu = {
+        viewProj: gl.getUniformLocation(hprog, 'u_view_proj'),
+        qr: gl.getUniformLocation(hprog, 'u_qr'),
+        qd: gl.getUniformLocation(hprog, 'u_qd'),
+        camDir: gl.getUniformLocation(hprog, 'u_cam_dir'),
+        tint: gl.getUniformLocation(hprog, 'u_tint'),
+        metallic: gl.getUniformLocation(hprog, 'u_metallic'),
+      };
+
       // State
       this.body = null;
       this.head = null;
@@ -875,6 +973,12 @@ void main() {
         showBones: false,
         showLabels: true,
         showSockets: true,
+      };
+      this.hands = {
+        right: 'baked',        // 'baked' | 'fist' | 'open' | 'hidden'
+        left: 'baked',         // 'baked' | 'fist' | 'open' | 'hidden'
+        tintPreset: 'skin',    // 'skin' | 'pale' | 'deep' | 'leather' | 'steel'
+        attackAutoFist: false, // auto-snap to closed fists on attack strike window
       };
 
       // Transparent 2D overlay canvas for X-ray live animated skeleton & sockets
@@ -984,6 +1088,15 @@ void main() {
       gl.deleteTexture(gpu.colorTex);
       gl.deleteTexture(gpu.depthTex);
       gl.deleteTexture(gpu.faceTex);
+      if (gpu.handPartsGpu) {
+        for (const p of Object.values(gpu.handPartsGpu)) {
+          gl.deleteVertexArray(p.vao);
+          gl.deleteBuffer(p.vboPos);
+          gl.deleteBuffer(p.vboNorm);
+          gl.deleteBuffer(p.vboShade);
+          gl.deleteBuffer(p.ibo);
+        }
+      }
     }
 
     _uploadParsed(parsed) {
@@ -1082,6 +1195,46 @@ void main() {
         viewDepthParams[o] = tgtD; viewDepthParams[o + 1] = h.z_min; viewDepthParams[o + 2] = h.z_max; viewDepthParams[o + 3] = 0;
       }
 
+      const handPartsGpu = {};
+      if (parsed.handParts) {
+        for (const [k, part] of Object.entries(parsed.handParts)) {
+          const pVao = gl.createVertexArray();
+          gl.bindVertexArray(pVao);
+          const vboPos = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(part.positions), gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(0);
+          gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+          const vboNorm = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(part.normals), gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+
+          const vboShade = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, vboShade);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(part.shade), gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(2);
+          gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0);
+
+          const pIbo = gl.createBuffer();
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pIbo);
+          const idxArr = new Uint16Array(part.indices);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxArr, gl.STATIC_DRAW);
+          gl.bindVertexArray(null);
+          handPartsGpu[k] = {
+            vao: pVao,
+            vboPos,
+            vboNorm,
+            vboShade,
+            ibo: pIbo,
+            count: idxArr.length,
+            bone: part.bone,
+          };
+        }
+      }
+
       const f = parsed.face;
       return {
         parsed,
@@ -1092,6 +1245,8 @@ void main() {
         colorTex,
         depthTex,
         faceTex,
+        handPartsGpu,
+        handSlots: h.hand_slots || null,
         indexCount: parsed.indices.length,
         bodyOnlyIndices: h.body_only_indices,
         collarEndIndex: h.collar_end_index,
@@ -1225,6 +1380,12 @@ void main() {
       } else if (name === 'back') {
         this.camera.az = 180; this.camera.pitch = 18;
         this.camera.target = [...baseT]; this.camera.ortho = baseO * 1.12;
+      } else if (name === 'hands') {
+        const lw = (h && h.rest_joints && h.rest_joints.l_wrist) ? h.rest_joints.l_wrist : [0.38, 0.85, 0.04];
+        const rw = (h && h.rest_joints && h.rest_joints.r_wrist) ? h.rest_joints.r_wrist : [-0.38, 0.85, 0.04];
+        this.camera.az = -18; this.camera.pitch = 14;
+        this.camera.target = [0.5 * (lw[0] + rw[0]), 0.5 * (lw[1] + rw[1]) - 0.04, 0.5 * (lw[2] + rw[2])];
+        this.camera.ortho = 0.98;
       }
       if (this.onCameraChange) this.onCameraChange(this.camera);
     }
@@ -1272,6 +1433,63 @@ void main() {
       const seq = [2, 4, 3, 2, 0, 4, 2, 3, 4, 2, 3, 0];
       const mouth = talking ? seq[Math.floor(t * 7.8) % seq.length] : restMouth;
       return { eye, mouth };
+    }
+
+    _drawHandPart(gpu, partKey, bones, cam) {
+      if (!gpu.handPartsGpu || !gpu.handPartsGpu[partKey]) return;
+      const p = gpu.handPartsGpu[partKey];
+      const gl = this.gl;
+      const bi = Math.max(0, Math.min(MAX_BONES - 1, p.bone || 0));
+      const o = bi * 4;
+      const preset = HAND_TINT_PRESETS[this.hands.tintPreset];
+      const skin = (gpu.handSlots && gpu.handSlots.skin_tint) ? gpu.handSlots.skin_tint : [0.64, 0.46, 0.37];
+      const tint = preset || skin;
+
+      gl.useProgram(this.handProg);
+      gl.uniformMatrix4fv(this.hu.viewProj, false, cam.mat);
+      gl.uniform4f(this.hu.qr, bones.qr[o], bones.qr[o + 1], bones.qr[o + 2], bones.qr[o + 3]);
+      gl.uniform4f(this.hu.qd, bones.qd[o], bones.qd[o + 1], bones.qd[o + 2], bones.qd[o + 3]);
+      gl.uniform3f(this.hu.camDir, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2]);
+      gl.uniform3f(this.hu.tint, tint[0], tint[1], tint[2]);
+      gl.uniform1f(this.hu.metallic, this.hands.tintPreset === 'steel' ? 1.0 : 0.0);
+
+      gl.bindVertexArray(p.vao);
+      gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_SHORT, 0);
+      gl.bindVertexArray(null);
+      gl.useProgram(this.prog);
+    }
+
+    _activeHandModes(clip) {
+      let right = this.hands.right || 'baked';
+      let left = this.hands.left || 'baked';
+      if (this.hands.attackAutoFist && clip && this.anim.clip === 'attack') {
+        const dur = clip.frameCount / Math.max(clip.fps, 1);
+        const phase = dur > 0 ? (((this.anim.time % dur) + dur) % dur) / dur : 0;
+        const strike = phase >= 0.14 && phase <= 0.72;
+        right = strike ? 'fist' : 'baked';
+        left = strike ? 'fist' : 'baked';
+      }
+      return { right, left };
+    }
+
+    _drawBodyWithHands(gpu, endIdx, handModes) {
+      const hs = gpu.handSlots;
+      if (!hs || (handModes.right === 'baked' && handModes.left === 'baked')) {
+        this._drawAssetSlice(gpu, 0, endIdx);
+        return;
+      }
+      // Body core up to wrist cuts
+      this._drawAssetSlice(gpu, 0, hs.body_core_end);
+      if (handModes.right === 'baked' && hs.hand_r_count > 0) {
+        this._drawAssetSlice(gpu, hs.hand_r_start, hs.hand_r_count);
+      }
+      if (handModes.left === 'baked' && hs.hand_l_count > 0) {
+        this._drawAssetSlice(gpu, hs.hand_l_start, hs.hand_l_count);
+      }
+      // Remainder (collar + head if included in endIdx)
+      if (endIdx > gpu.bodyOnlyIndices) {
+        this._drawAssetSlice(gpu, gpu.bodyOnlyIndices, endIdx - gpu.bodyOnlyIndices);
+      }
     }
 
     _render(dt) {
@@ -1330,11 +1548,18 @@ void main() {
         this.face.normHi
       );
 
+      const handModes = this._activeHandModes(clip);
       if (this.head) {
-        this._drawAssetSlice(this.body, 0, this.body.collarEndIndex);
+        this._drawBodyWithHands(this.body, this.body.collarEndIndex, handModes);
         this._drawAssetSlice(this.head, this.head.bodyOnlyIndices, this.head.indexCount - this.head.bodyOnlyIndices);
       } else {
-        this._drawAssetSlice(this.body, 0, this.body.indexCount);
+        this._drawBodyWithHands(this.body, this.body.indexCount, handModes);
+      }
+      if (handModes.right === 'fist' || handModes.right === 'open') {
+        this._drawHandPart(this.body, `${handModes.right}_r`, bones, cam);
+      }
+      if (handModes.left === 'fist' || handModes.left === 'open') {
+        this._drawHandPart(this.body, `${handModes.left}_l`, bones, cam);
       }
 
       this._renderBoneOverlay(bones, cam);

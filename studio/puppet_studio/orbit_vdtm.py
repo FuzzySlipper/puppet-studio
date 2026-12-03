@@ -2245,13 +2245,34 @@ def export_rvdtm(
     if n_v > 65535:
         raise ValueError(f"Proxy mesh has {n_v} vertices (> 65535 u16 index limit); remesh with --tris <= 20000.")
 
-    # Partition triangles into 3 contiguous slices so Full, BodyOnly, and HeadOnly are single draw ranges!
+    # Partition triangles into contiguous slices:
+    #   [0..body_core_end)               body core (excluding hands)
+    #   [hand_r_start..hand_r_end)       baked right hand (`hand_r`)
+    #   [hand_l_start..hand_l_end)       baked left hand (`hand_l`)  [== body_only_indices]
+    #   [body_only_indices..collar_end)  collar overlap
+    #   [collar_end..index_count)        head
+    # `0..body_only_indices` remains identical for legacy Full/BodyOnly/HeadOnly callers.
+    from .hand_parts import pack_hand_part_dict, sample_skin_tint, split_hand_triangles
+
     body_only_m = proxy.body_tri_mask & (~proxy.head_tri_mask)
     collar_m = proxy.body_tri_mask & proxy.head_tri_mask
     head_only_m = (~proxy.body_tri_mask) & proxy.head_tri_mask
-    F_sorted = np.concatenate([proxy.F[body_only_m], proxy.F[collar_m], proxy.F[head_only_m]], axis=0).astype("<u2")
-    body_only_indices = int(body_only_m.sum()) * 3
-    collar_end_index = (int(body_only_m.sum()) + int(collar_m.sum())) * 3
+    hand_r_all, hand_l_all, hand_bones = split_hand_triangles(
+        proxy.V_rest, proxy.F, proxy.bone_ids, proxy.bone_w, proxy.rest_joints, proxy.bone_names,
+    )
+    hand_r_m = body_only_m & hand_r_all
+    hand_l_m = body_only_m & hand_l_all
+    body_core_m = body_only_m & (~hand_r_m) & (~hand_l_m)
+
+    F_sorted = np.concatenate(
+        [proxy.F[body_core_m], proxy.F[hand_r_m], proxy.F[hand_l_m], proxy.F[collar_m], proxy.F[head_only_m]],
+        axis=0,
+    ).astype("<u2")
+    body_core_end = int(body_core_m.sum()) * 3
+    hand_r_count = int(hand_r_m.sum()) * 3
+    hand_l_count = int(hand_l_m.sum()) * 3
+    body_only_indices = body_core_end + hand_r_count + hand_l_count
+    collar_end_index = body_only_indices + int(collar_m.sum()) * 3
     index_count = int(len(F_sorted)) * 3
 
     # Pack 32-byte GPU vertices: pos_rest(3f), norm_rest(3f), bone_ids(4B), bone_weights(4B)
@@ -2472,6 +2493,53 @@ def export_rvdtm(
         }
         face_vram_bytes = int(f_im.width) * int(f_im.height) * 4
 
+    # Pack modular hand-slot metadata, auto-sampled skin tint, and reusable sculpted hand parts
+    # (`fist` & `open`) into `blob` so the Studio WebGL2 viewer can toggle hand poses live at 0 ms.
+    hand_slots_meta: dict[str, Any] | None = None
+    if hand_bones and (hand_r_count > 0 or hand_l_count > 0):
+        front_rgb = np.asarray(full_ims[0].convert("RGB"), dtype=np.float32) if full_ims else None
+        front_alpha = (np.asarray(full_ims[0])[..., 3] / 255.0) if full_ims else None
+        front_cam = views_meta[0] if views_meta else None
+        skin_tint = sample_skin_tint(
+            proxy.V_rest, proxy.fallback_rgb, proxy.bone_ids, proxy.bone_w, rj, proxy.bone_names,
+            view_rgb=front_rgb, view_alpha=front_alpha, view_cam=front_cam,
+        )
+        m_path = char_dir / ORBIT_DIR / "guide" / "mannequin.json"
+        m_doc = json.loads(m_path.read_text()) if m_path.is_file() else {}
+        h_turn = float(m_doc.get("hand_turn_deg", 0.0))
+        h_m = float(proxy.V_rest[:, 1].max() - proxy.V_rest[:, 1].min()) if len(proxy.V_rest) else 1.72
+        parts_payload = {
+            "fist_r": pack_hand_part_dict(
+                "fist", elbow=rj["r_elbow"], wrist=rj["r_wrist"], side="r",
+                bone_index=hand_bones["bone_r"], height_m=h_m, hand_turn_deg=h_turn,
+            ),
+            "fist_l": pack_hand_part_dict(
+                "fist", elbow=rj["l_elbow"], wrist=rj["l_wrist"], side="l",
+                bone_index=hand_bones["bone_l"], height_m=h_m, hand_turn_deg=h_turn,
+            ),
+            "open_r": pack_hand_part_dict(
+                "open", elbow=rj["r_elbow"], wrist=rj["r_wrist"], side="r",
+                bone_index=hand_bones["bone_r"], height_m=h_m, hand_turn_deg=h_turn,
+            ),
+            "open_l": pack_hand_part_dict(
+                "open", elbow=rj["l_elbow"], wrist=rj["l_wrist"], side="l",
+                bone_index=hand_bones["bone_l"], height_m=h_m, hand_turn_deg=h_turn,
+            ),
+        }
+        hand_parts_chunk = _append_chunk(json.dumps(parts_payload, separators=(",", ":")).encode("utf-8"))
+        hand_slots_meta = {
+            "body_core_end": body_core_end,
+            "hand_r_start": body_core_end,
+            "hand_r_count": hand_r_count,
+            "hand_l_start": body_core_end + hand_r_count,
+            "hand_l_count": hand_l_count,
+            "bone_r": int(hand_bones["bone_r"]),
+            "bone_l": int(hand_bones["bone_l"]),
+            "skin_tint": skin_tint,
+            "hand_turn_deg": round(h_turn, 2),
+            "parts_chunk": hand_parts_chunk,
+        }
+
     header: dict[str, Any] = {
         "version": 1,
         "name": char_dir.name,
@@ -2503,6 +2571,8 @@ def export_rvdtm(
     }
     if face_meta is not None:
         header["face"] = face_meta
+    if hand_slots_meta is not None:
+        header["hand_slots"] = hand_slots_meta
     header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
 
     dst = out_path or (char_dir / "build" / "vdtm.rvdtm")
@@ -2669,21 +2739,79 @@ def _build_vdtm_glb(
     clips_data: list[tuple[str, float, bool, np.ndarray, np.ndarray]],
     bones: tuple[str, ...] = VDTM_BONES,
     parents: tuple[int, ...] = VDTM_BONE_PARENTS,
-) -> bytes:
+    *,
+    indices_hand_r: np.ndarray | None = None,
+    indices_hand_l: np.ndarray | None = None,
+    extra_parts: list[dict[str, Any]] | None = None,
+) -> tuple[bytes, dict[str, int]]:
     """Assemble a spec-compliant glTF 2.0 `.glb` for Engine GPU skinning + Bone-Local VDTM shading.
 
     Encodes:
     - `POSITION`: `V_rest` (metres, Y-up, +Z front)
     - `NORMAL`: unit `N_rest`
     - `TEXCOORD_0`: octahedral-encoded `N_rest` in `[0, 1]^2`
-    - `COLOR_0`: normalized `(V_rest - bbox_min) / bbox_span` (`VEC4` float32, linear)
-    - `JOINTS_0`: `VEC4` uint8 canonical 14-bone indices
+    - `COLOR_0`: normalized `(V_rest - bbox_min) / bbox_span` for VDTM slots; warm gouache AO shade for extra parts
+    - `JOINTS_0`: `VEC4` uint8 canonical bone indices
     - `WEIGHTS_0`: `VEC4` float32 normalized weights summing to 1.0
-    - 2 named material slots: slot `0` = `body`, slot `1` = `head`
-    - Hierarchical 14-bone skeleton (`pelvis` root) with `inverseBindMatrices` and all clip TRS tracks
+    - Named material slots: `body`, `head`, optional `hand_r`, `hand_l`, and optional `extra_parts` (`fist_r`, `fist_l`, ...)
+    - Hierarchical skeleton (`pelvis` root) with `inverseBindMatrices` and all clip TRS tracks
     """
-    n_v = len(V_rest)
     n_b = len(bones)
+
+    pos_list = [V_rest.astype("<f4")]
+    norm_len = np.maximum(np.linalg.norm(N_rest, axis=1, keepdims=True), 1e-8)
+    norm_unit0 = (N_rest / norm_len).astype("<f4")
+    norm_list = [norm_unit0]
+    uv_list = [_oct_encode_normals(norm_unit0).astype("<f4")]
+
+    col0 = np.ones((len(V_rest), 4), dtype="<f4")
+    col0[:, :3] = np.clip((V_rest - bbox_min[None, :]) / max(bbox_span, 1e-6), 0.0, 1.0).astype("<f4")
+    col_list = [col0]
+
+    j_list = [np.clip(bone_ids, 0, n_b - 1).astype(np.uint8)]
+    w0 = bone_weights.astype("<f4")
+    w0_sum = np.sum(w0, axis=1, keepdims=True)
+    w0 = np.where(w0_sum > 1e-6, w0 / np.maximum(w0_sum, 1e-6), np.array([[1.0, 0.0, 0.0, 0.0]], dtype="<f4"))
+    w_list = [w0]
+
+    extra_prims: list[tuple[str, np.ndarray, list[float]]] = []
+    v_offset = len(V_rest)
+    for part in extra_parts or []:
+        pv = np.asarray(part["V"], dtype="<f4")
+        pn = np.asarray(part["N"], dtype="<f4")
+        pf = np.asarray(part["F"], dtype=np.int32).reshape(-1)
+        ps = np.asarray(part["shade"], dtype="<f4").reshape(-1)
+        if len(pv) == 0 or len(pf) == 0:
+            continue
+        pn_len = np.maximum(np.linalg.norm(pn, axis=1, keepdims=True), 1e-8)
+        pn_u = (pn / pn_len).astype("<f4")
+        pos_list.append(pv)
+        norm_list.append(pn_u)
+        uv_list.append(_oct_encode_normals(pn_u).astype("<f4"))
+        pcol = np.ones((len(pv), 4), dtype="<f4")
+        pcol[:, :3] = np.clip(ps[:, None], 0.45, 1.15).astype("<f4")
+        col_list.append(pcol)
+        pj = np.zeros((len(pv), 4), dtype=np.uint8)
+        pj[:, 0] = int(np.clip(int(part["bone"]), 0, n_b - 1))
+        pw = np.zeros((len(pv), 4), dtype="<f4")
+        pw[:, 0] = 1.0
+        j_list.append(pj)
+        w_list.append(pw)
+        extra_prims.append((
+            str(part["name"]),
+            (pf + v_offset).astype("<u2"),
+            [float(c) for c in part.get("base_color", [0.76, 0.55, 0.43, 1.0])],
+        ))
+        v_offset += len(pv)
+
+    pos_f32 = np.concatenate(pos_list, axis=0)
+    norm_unit = np.concatenate(norm_list, axis=0)
+    oct_uv = np.concatenate(uv_list, axis=0)
+    col_all = np.concatenate(col_list, axis=0)
+    j_u8 = np.concatenate(j_list, axis=0)
+    w_f32 = np.concatenate(w_list, axis=0)
+    if len(pos_f32) > 65535:
+        raise ValueError(f"Combined VDTM mesh has {len(pos_f32)} vertices (> 65535 u16 index limit)")
 
     buf = bytearray()
     buffer_views: list[dict[str, Any]] = []
@@ -2727,21 +2855,10 @@ def _build_vdtm_glb(
         accessors.append(acc)
         return idx
 
-    pos_f32 = V_rest.astype("<f4")
-    norm_len = np.maximum(np.linalg.norm(N_rest, axis=1, keepdims=True), 1e-8)
-    norm_unit = (N_rest / norm_len).astype("<f4")
-    oct_uv = _oct_encode_normals(norm_unit).astype("<f4")
-    col0 = np.ones((n_v, 4), dtype="<f4")
-    col0[:, :3] = np.clip((V_rest - bbox_min[None, :]) / max(bbox_span, 1e-6), 0.0, 1.0).astype("<f4")
-    j_u8 = np.clip(bone_ids, 0, n_b - 1).astype(np.uint8)
-    w_f32 = bone_weights.astype("<f4")
-    w_sum = np.sum(w_f32, axis=1, keepdims=True)
-    w_f32 = np.where(w_sum > 1e-6, w_f32 / np.maximum(w_sum, 1e-6), np.array([[1.0, 0.0, 0.0, 0.0]], dtype="<f4"))
-
     acc_pos = add_accessor(pos_f32, 5126, "VEC3", target=34962, with_minmax=True)
     acc_norm = add_accessor(norm_unit, 5126, "VEC3", target=34962)
     acc_uv = add_accessor(oct_uv, 5126, "VEC2", target=34962)
-    acc_col = add_accessor(col0, 5126, "VEC4", target=34962)
+    acc_col = add_accessor(col_all, 5126, "VEC4", target=34962)
     acc_j = add_accessor(j_u8, 5121, "VEC4", target=34962)
     acc_w = add_accessor(w_f32, 5126, "VEC4", target=34962)
 
@@ -2754,24 +2871,34 @@ def _build_vdtm_glb(
         "WEIGHTS_0": acc_w,
     }
 
-    materials = [
-        {
-            "name": "body",
-            "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0},
-        },
-        {
-            "name": "head",
-            "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0},
-        },
-    ]
-
+    materials: list[dict[str, Any]] = []
     primitives: list[dict[str, Any]] = []
-    if len(indices_body) > 0:
-        acc_ib = add_accessor(indices_body.astype("<u2"), 5123, "SCALAR", target=34963)
-        primitives.append({"attributes": attrs, "indices": acc_ib, "material": 0})
-    if len(indices_head) > 0:
-        acc_ih = add_accessor(indices_head.astype("<u2"), 5123, "SCALAR", target=34963)
-        primitives.append({"attributes": attrs, "indices": acc_ih, "material": 1})
+    slot_map: dict[str, int] = {}
+
+    def add_slot(slot_name: str, idx_arr: np.ndarray, base_color: list[float] | None = None, roughness: float = 1.0) -> None:
+        if len(idx_arr) == 0:
+            return
+        mat_idx = len(materials)
+        materials.append({
+            "name": slot_name,
+            "pbrMetallicRoughness": {
+                "baseColorFactor": base_color or [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": float(roughness),
+            },
+        })
+        acc_i = add_accessor(idx_arr.astype("<u2"), 5123, "SCALAR", target=34963)
+        primitives.append({"attributes": attrs, "indices": acc_i, "material": mat_idx})
+        slot_map[slot_name] = mat_idx
+
+    add_slot("body", indices_body)
+    add_slot("head", indices_head)
+    if indices_hand_r is not None:
+        add_slot("hand_r", indices_hand_r)
+    if indices_hand_l is not None:
+        add_slot("hand_l", indices_hand_l)
+    for pname, p_idx, p_col in extra_prims:
+        add_slot(pname, p_idx, base_color=p_col, roughness=0.92)
     if not primitives:
         raise ValueError("VDTM mesh has zero triangles")
 
@@ -2890,7 +3017,7 @@ def _build_vdtm_glb(
     header = struct.pack("<III", 0x46546C67, 2, total_len)
     chunk0 = struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes
     chunk1 = struct.pack("<II", len(buf), 0x004E4942) + bytes(buf)
-    return header + chunk0 + chunk1
+    return header + chunk0 + chunk1, slot_map
 
 
 def export_rvdtm_engine(
@@ -2989,10 +3116,76 @@ def export_rvdtm_engine(
         clips_data.append((cname, fps, looping, R_frames, t_frames))
         clip_names.append(cname)
 
-    glb_bytes = _build_vdtm_glb(
-        V_rest, N_rest, bone_ids, bone_weights, indices_body, indices_head,
+    # Partition body indices into body_core + optional hand_r / hand_l slots, and attach
+    # skin-tinted sculpted `fist_r`/`fist_l` (+ `open_r`/`open_l`) parts bound to `forearm_r`/`forearm_l`.
+    from .hand_parts import build_hand_mesh, sample_skin_tint, split_hand_triangles
+
+    indices_body_core = indices_body
+    indices_hand_r: np.ndarray | None = None
+    indices_hand_l: np.ndarray | None = None
+    extra_parts: list[dict[str, Any]] = []
+    skin_tint: list[float] | None = None
+
+    rj_hdr = hdr.get("rest_joints") or {}
+    hs = hdr.get("hand_slots")
+    bone_r: int | None = None
+    bone_l: int | None = None
+    h_turn = 0.0
+    if isinstance(hs, dict) and (int(hs.get("hand_r_count", 0)) > 0 or int(hs.get("hand_l_count", 0)) > 0):
+        bc_end = int(hs["body_core_end"])
+        hr_s, hr_n = int(hs["hand_r_start"]), int(hs["hand_r_count"])
+        hl_s, hl_n = int(hs["hand_l_start"]), int(hs["hand_l_count"])
+        bo_end = int(hdr.get("body_only_indices", collar_end))
+        indices_body_core = np.concatenate([indices[:bc_end], indices[bo_end:collar_end]])
+        indices_hand_r = indices[hr_s : hr_s + hr_n]
+        indices_hand_l = indices[hl_s : hl_s + hl_n]
+        bone_r = int(hs["bone_r"])
+        bone_l = int(hs["bone_l"])
+        skin_tint = [float(c) for c in hs.get("skin_tint", [0.76, 0.55, 0.43])]
+        h_turn = float(hs.get("hand_turn_deg", 0.0))
+    elif all(k in rj_hdr for k in ("r_elbow", "r_wrist", "l_elbow", "l_wrist")):
+        # Legacy .rvdtm fallback: split body_only triangles on the fly during vdtm-export.
+        bo_end = int(hdr.get("body_only_indices", collar_end))
+        F_bo = indices[:bo_end].reshape((-1, 3))
+        hr_m, hl_m, h_bones = split_hand_triangles(V_rest, F_bo, bone_ids, bone_weights, rj_hdr, raw_bone_names)
+        if h_bones and (bool(hr_m.any()) or bool(hl_m.any())):
+            bc_m = (~hr_m) & (~hl_m)
+            indices_body_core = np.concatenate([F_bo[bc_m].reshape(-1), indices[bo_end:collar_end]])
+            indices_hand_r = F_bo[hr_m].reshape(-1)
+            indices_hand_l = F_bo[hl_m].reshape(-1)
+            bone_r = int(h_bones["bone_r"])
+            bone_l = int(h_bones["bone_l"])
+            skin_tint = sample_skin_tint(V_rest, fallback_rgb, bone_ids, bone_weights, rj_hdr, raw_bone_names)
+
+    if bone_r is not None and bone_l is not None and all(k in rj_hdr for k in ("r_elbow", "r_wrist", "l_elbow", "l_wrist")):
+        skin_rgba = [*(skin_tint or [0.76, 0.55, 0.43]), 1.0]
+        for kind in ("fist", "open"):
+            for side, bi in (("r", bone_r), ("l", bone_l)):
+                pv, pn, pf, ps = build_hand_mesh(
+                    kind,
+                    elbow=np.asarray(rj_hdr[f"{side}_elbow"], dtype=np.float64),
+                    wrist=np.asarray(rj_hdr[f"{side}_wrist"], dtype=np.float64),
+                    side=side,
+                    height_m=height_m,
+                    hand_turn_deg=h_turn,
+                )
+                extra_parts.append({
+                    "name": f"{kind}_{side}",
+                    "bone": bi,
+                    "V": pv,
+                    "N": pn,
+                    "F": pf,
+                    "shade": ps,
+                    "base_color": skin_rgba,
+                })
+
+    glb_bytes, slot_map = _build_vdtm_glb(
+        V_rest, N_rest, bone_ids, bone_weights, indices_body_core, indices_head,
         rest_pivots, bbox_min, bbox_span, clips_data,
         bones=raw_bone_names, parents=bone_parents,
+        indices_hand_r=indices_hand_r,
+        indices_hand_l=indices_hand_l,
+        extra_parts=extra_parts,
     )
     glb_name = f"{asset_name}.vdtm.glb"
     glb_path = out_dir / glb_name
@@ -3079,10 +3272,13 @@ def export_rvdtm_engine(
         "sharpness": round(float(sharpness), 4),
         "clips": clip_names,
         "slots": {
-            "body": 0,
-            "head": 1 if len(indices_head) > 0 else 0,
+            "body": slot_map.get("body", 0),
+            "head": slot_map.get("head", slot_map.get("body", 0)),
+            **{k: v for k, v in slot_map.items() if k not in ("body", "head")},
         },
     }
+    if skin_tint is not None:
+        meta["skin_tint"] = [round(float(c), 4) for c in skin_tint]
     if fallback_name is not None:
         meta["fallback"] = fallback_name
     if wardrobe:
