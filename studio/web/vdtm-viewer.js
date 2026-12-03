@@ -243,7 +243,13 @@ void main() {
 
     // A painting that cannot show this pixel (hidden there, or outside its figure) must lose to
     // any that can, however far round: the penalty is larger than the sharpness term can reach.
-    float h_l = u_head_sharpness * log(max(align, 1e-4)) + (is_valid ? 0.0 : (in_paint ? -1.0e4 : -2.0e4));
+    // One exception: just past its own outline, on the same part, the pack carries a painting's edge
+    // colour outward and marks those texels with a faint alpha (6 of 255; the cut is at 4). Taking
+    // that beats handing a sliver of surface to the edge of a neighbouring painting, which is
+    // what left stair-steps along the shoulders.
+    bool in_margin = unoccluded && in_bounds && !in_paint && texel.a > 0.0157;
+    float h_l = u_head_sharpness * log(max(align, 1e-4))
+              + (is_valid ? 0.0 : (in_margin ? -10.0 : (in_paint ? -1.0e4 : -2.0e4)));
     if (h_l > h_l1) {
       h_l2 = h_l1;
       h_col2 = h_col1;
@@ -423,11 +429,52 @@ void main() {
     return out;
   }
 
+  // A scratch WebGL2 context used only to read PNGs back as straight (un-premultiplied) RGBA.
+  let decodeGl = null;
+  function straightRgbaReader() {
+    if (decodeGl === null) {
+      const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+      decodeGl = cv.getContext('webgl2', { premultipliedAlpha: false, antialias: false }) || false;
+    }
+    return decodeGl;
+  }
+
+  /**
+   * Decode a PNG to straight RGBA8 bytes, top row first.
+   *
+   * A 2D canvas stores premultiplied colour, so reading a PNG back through one loses the colour of
+   * every transparent texel (it comes back black) and coarsens it in faint ones. The pack keeps
+   * real colour there on purpose: each painting's edge colour is carried outward past its
+   * outline for filtering and for covering proxy overshoot. So the bitmap goes to a texture and
+   * is read back with WebGL, which keeps the bytes as stored; the canvas is the fallback.
+   */
   async function decodePngRgba(pngBytes, w, h) {
     const bmp = await createImageBitmap(new Blob([pngBytes], { type: 'image/png' }), {
       premultiplyAlpha: 'none',
       colorSpaceConversion: 'none',
     });
+    const gl = straightRgbaReader();
+    if (gl && (!w || w === bmp.width) && (!h || h === bmp.height)) {
+      const tex = gl.createTexture();
+      const fb = gl.createFramebuffer();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      const out = new Uint8Array(bmp.width * bmp.height * 4);
+      if (ok) gl.readPixels(0, 0, bmp.width, bmp.height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fb);
+      gl.deleteTexture(tex);
+      if (ok) {
+        bmp.close();
+        return out;
+      }
+    }
     const cv = document.createElement('canvas');
     cv.width = w || bmp.width;
     cv.height = h || bmp.height;

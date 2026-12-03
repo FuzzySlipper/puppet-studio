@@ -210,7 +210,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
         // A painting that cannot show this pixel (hidden there, or outside its figure) must lose
         // to any that can, however far round: the penalty is larger than the sharpness term can reach.
-        let h_l = head_sharpness * log(max(align, 1e-4)) + select(select(-2.0e4, -1.0e4, in_paint), 0.0, is_valid);
+        // One exception: just past its own outline, on the same part, the pack carries a painting's
+        // edge colour outward and marks those texels with a faint alpha (6 of 255; the cut is at 4).
+        // Taking that beats handing a sliver of surface to the edge of a neighbouring painting,
+        // which is what left stair-steps along the shoulders.
+        let in_margin = unoccluded && in_bounds && !in_paint && texel.a > 0.0157;
+        let cannot_show = select(select(-2.0e4, -1.0e4, in_paint), -10.0, in_margin);
+        let h_l = head_sharpness * log(max(align, 1e-4)) + select(cannot_show, 0.0, is_valid);
         if h_l > h_l1 {
             h_l2 = h_l1;
             h_col2 = h_col1;

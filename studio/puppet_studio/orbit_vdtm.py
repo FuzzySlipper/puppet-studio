@@ -1277,31 +1277,57 @@ def compute_vertex_fallback_colors(
     return np.asarray(solved, dtype=np.float32).clip(0.0, 255.0)
 
 
-def _carry_paint_outward(arr: np.ndarray, margin_px: float) -> tuple[np.ndarray, np.ndarray]:
-    """Carry a cutout's colour outward past its edge: `(rgb, margin_mask)` for an RGBA float array.
+def _carry_paint_outward(
+    arr: np.ndarray,
+    margin_px: float,
+    depth: np.ndarray | None = None,
+    region: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Carry a cutout's colour outward past its edge: `(rgb, covers)` for an RGBA float array.
 
     A proxy is a little larger than its paintings in places, so surface just outside a painting's
     figure needs that painting's edge colour. The cutout's outermost rim is tinted by the green
     backdrop, so the colour carried out is taken from a few pixels inside the edge, and rim
-    texels that have gone greener than their red and blue are pulled back to them."""
-    from scipy.ndimage import binary_erosion, distance_transform_edt
+    texels that have gone greener than their red and blue are pulled back to them.
+
+    `covers` marks the margin texels where that carried colour may stand in for paint: where the
+    proxy's surface there is the same body part as the surface the colour came from (`region`,
+    the proxy's part id from this view on the same grid, negative where it is absent) and within
+    `PAINT_MARGIN_DEPTH_M` of it in depth (`depth`, likewise, very negative where absent). That is
+    a part overshooting its own outline. Without the checks the edge of a head lends its hair and
+    skin to the collar behind it. With no `depth` or `region`, nothing is marked."""
+    from scipy.ndimage import binary_erosion, distance_transform_edt, gaussian_filter
 
     fg = arr[..., 3] > 200.0
     rgb = arr[..., :3].copy()
+    covers = np.zeros(fg.shape, dtype=bool)
     if not fg.any() or fg.all():
-        return rgb, np.zeros(fg.shape, dtype=bool)
-    inset = max(1, int(round(margin_px / 5.0)))
+        return rgb, covers
+    # Far enough in to be past the backdrop's tint and the dark outline most paintings end on.
+    inset = max(1, int(round(margin_px / 3.0)))
     core = binary_erosion(fg, iterations=inset)
     if not core.any():
         core = fg
-    dist_core, idx = distance_transform_edt(~core, return_indices=True)
+    _, idx = distance_transform_edt(~core, return_indices=True)
     dist_fg = distance_transform_edt(~fg)
     margin = (~fg) & (dist_fg <= margin_px)
-    rgb[margin] = arr[idx[0][margin], idx[1][margin], :3]
     rim = fg & ~core
     spill = rim & (rgb[..., 1] > np.maximum(rgb[..., 0], rgb[..., 2]))
     rgb[spill, 1] = np.maximum(rgb[spill, 0], rgb[spill, 2])
-    return rgb, margin
+    rgb[margin] = arr[idx[0][margin], idx[1][margin], :3]
+    # Each margin texel copied its one nearest source, which leaves streaks and flat blocks where a
+    # stretch of margin is seen face on. Soften the margin among itself and the inner paint.
+    known = (core | margin).astype(np.float32)
+    sigma = max(1.5, margin_px / 4.0)
+    weight = np.maximum(gaussian_filter(known, sigma), 1e-6)
+    soft = np.stack([gaussian_filter(rgb[..., c] * known, sigma) for c in range(3)], axis=-1) / weight[..., None]
+    rgb[margin] = soft[margin]
+    if depth is not None and region is not None:
+        here = depth[margin]
+        source = depth[idx[0][margin], idx[1][margin]]
+        same_part = (region[margin] >= 0) & (region[margin] == region[idx[0][margin], idx[1][margin]])
+        covers[margin] = same_part & (here > -1e8) & (source > -1e8) & (np.abs(here - source) <= PAINT_MARGIN_DEPTH_M)
+    return rgb, covers
 
 
 def _bake_fallback_volume_rgba(
@@ -1344,6 +1370,17 @@ def _bake_fallback_volume_rgba(
 # within about half a degree of the midpoint between two paintings; at 200 that cross-fade band was
 # five degrees of every fifteen. Matches `HEAD_SHARPNESS` in `crates/rvdtm` and the web viewer.
 HEAD_SHARPNESS = 800.0
+# A pack marks the margin texels where a painting's carried-out edge colour may stand in for
+# paint with this alpha (of 255), far below the 0.25 that counts as paint; other margin texels are
+# held at or below PAINT_MARGIN_ALPHA_OFF so filtering cannot lift them over the shaders' cut at 4.
+PAINT_MARGIN_ALPHA = 6.0
+PAINT_MARGIN_ALPHA_OFF = 2.0
+# How far apart in depth the proxy's surface and the surface an edge colour came from may be.
+PAINT_MARGIN_DEPTH_M = 0.04
+# Log-score cost of a painting's marked margin under the one-painting rule. At sharpness 800 a
+# painting 15 degrees further round costs 27.7, so the nearest painting's margin beats a
+# neighbour's real paint; a painting about as near, with real paint, still wins.
+PAINT_MARGIN_PENALTY = -10.0
 
 
 class OrbitVDTMProxy:
@@ -1469,6 +1506,10 @@ class OrbitVDTMProxy:
         self.view_rgba: list[np.ndarray] = []
         self.view_zbuf: list[np.ndarray] = []
         self.view_rgb_filled: list[np.ndarray] = []
+        margin_covers: list[np.ndarray] = []
+        # The proxy's body part under each depth texel of each view, -1 where there is none.
+        self.view_part: list[np.ndarray] = []
+        tri_part = self._vertex_parts()[self.F[:, 0]]
 
         from scipy.ndimage import distance_transform_edt
 
@@ -1479,15 +1520,22 @@ class OrbitVDTMProxy:
             arr = np.asarray(im, dtype=np.float32)
             self.view_rgba.append(arr)
             # Inpaint interior opaque paint into edge margin so grazing proxy contours pull clean armor/bone color
-            filled, _ = _carry_paint_outward(arr, 10.0)
-            self.view_rgb_filled.append(filled)
             # Precompute rest-pose depth map for accurate self-occlusion testing
-            zb, _, _ = rasterize_gbuffer(self.V_rest, self.F, cam, self.depth_res, cull_backface=True)
+            zb, tri, _ = rasterize_gbuffer(self.V_rest, self.F, cam, self.depth_res, cull_backface=True)
             self.view_zbuf.append(zb)
+            part = np.where(tri >= 0, tri_part[np.maximum(tri, 0)], -1).astype(np.int16)
+            self.view_part.append(part)
+            to_depth = np.clip(np.round(np.linspace(0, self.depth_res - 1, self.tex_res)).astype(np.int32), 0, self.depth_res - 1)
+            grid = np.ix_(to_depth, to_depth)
+            filled, covers = _carry_paint_outward(arr, 10.0, zb[grid], part[grid])
+            self.view_rgb_filled.append(filled)
+            margin_covers.append(covers)
 
         self.view_rgb_stack = np.stack(self.view_rgb_filled, axis=0)  # (C, H, W, 3)
         self.view_alpha_stack = np.stack([a[..., 3] / 255.0 for a in self.view_rgba], axis=0)  # (C, H, W)
         self.view_z_stack = np.stack(self.view_zbuf, axis=0)  # (C, D, D)
+        # Where a painting's carried-out edge colour may stand in for paint (C, H, W).
+        self.view_margin_stack = np.stack(margin_covers, axis=0)
         self.fallback_rgb = compute_vertex_fallback_colors(
             self.V_rest,
             self.N_rest,
@@ -1683,7 +1731,14 @@ class OrbitVDTMProxy:
             if len(h_idx) > 0:
                 # A painting that cannot show a pixel (hidden there, or outside its figure) must lose
                 # to any that can, however far round: the penalty outweighs the sharpness term.
-                cannot_show = np.where(unoccluded[h_idx] & in_paint[h_idx], 0.0, np.where(in_paint[h_idx], -1.0e4, -2.0e4))
+                # One exception: just past its own outline, on the same part, a painting's edge colour
+                # has been carried outward. Taking that beats handing a sliver of surface to the edge
+                # of a neighbouring painting, which is what left stair-steps along the shoulders.
+                in_margin = self.view_margin_stack[c_grid[h_idx], tv[h_idx], tu[h_idx]] & ~in_paint[h_idx] & unoccluded[h_idx]
+                cannot_show = np.where(
+                    unoccluded[h_idx] & in_paint[h_idx], 0.0,
+                    np.where(in_margin, PAINT_MARGIN_PENALTY, np.where(in_paint[h_idx], -1.0e4, -2.0e4)),
+                )
                 h_log = head_sharpness * np.log(np.maximum(align[h_idx], 1e-4)) + cannot_show
                 h_top = np.argpartition(-h_log, kth=min(2, n_c - 1), axis=1)[:, :2]
                 l_a = np.take_along_axis(h_log, h_top[:, 0:1], axis=1).ravel()
@@ -1736,6 +1791,19 @@ class OrbitVDTMProxy:
         vt_s = view_trust[fb_idx, None]
         vdtm_rgb[fb_idx] = base_unseen * (1.0 - vt_s) + vdtm_rgb[fb_idx] * vt_s
         return vdtm_rgb
+
+    def _vertex_parts(self) -> np.ndarray:
+        """Each vertex's body part (an index into the rig's regions) from its strongest bone, `(N,)`.
+        A bone the rig does not list, such as a cloth bone, takes its nearest listed ancestor's part."""
+        names = list(self.bone_names)
+        part_of = {b: i for i, members in enumerate(self.rig.regions.values()) for b in members}
+        bone_part = np.zeros(len(names), dtype=np.int16)
+        for bi, name in enumerate(names):
+            walk = bi
+            while names[walk] not in part_of and self.bone_parents[walk] >= 0:
+                walk = self.bone_parents[walk]
+            bone_part[bi] = part_of.get(names[walk], 0)
+        return bone_part[self.bone_ids[:, 0]]
 
     def _head_vertex_weight(self) -> np.ndarray:
         """Each vertex's weight on the head bone, `(N,)` float64; the GPU's `head_weight`."""
@@ -2200,15 +2268,7 @@ def export_rvdtm(
         cy1 = max(cy0 + 1, int(round(v_max * full_im.height)))
         cropped = full_im.crop((cx0, cy0, cx1, cy1)).resize((tex_w, tex_h), Image.LANCZOS)
         arr = np.asarray(cropped, dtype=np.float32)
-        # The margin is 10 px at the original 256 px pack and keeps that width on the figure at
-        # larger sizes; alpha stays true, so the margin is colour for filtering, never paint.
-        out_rgba = arr.copy()
-        out_rgba[..., :3], _ = _carry_paint_outward(arr, max(10.0, 10.0 * tex_h / 256.0))
-        buf_c = io.BytesIO()
-        Image.fromarray(out_rgba.clip(0, 255).astype(np.uint8), "RGBA").save(buf_c, format="PNG", optimize=True)
-        view_color_chunks.append(_append_chunk(buf_c.getvalue()))
-
-        # Crop rest-pose depth buffer to the exact same UV box and encode as lossless 16-bit PNG (0 = background)
+        # Rest-pose depth buffer cropped to the exact same UV box
         zb = proxy.view_zbuf[ci]
         dz_h, dz_w = zb.shape
         dx0 = int(round(u_min * dz_w))
@@ -2216,6 +2276,25 @@ def export_rvdtm(
         dx1 = max(dx0 + 1, int(round(u_max * dz_w)))
         dy1 = max(dy0 + 1, int(round(v_max * dz_h)))
         zb_crop = zb[dy0:dy1, dx0:dx1]
+
+        # The margin is 10 px at the original 256 px pack and keeps that width on the figure at
+        # larger sizes. Where its colour may stand in for paint it carries a faint alpha; alpha in
+        # the rest of the margin is held below that, and everywhere else stays true.
+        ys_t = np.clip(np.round(np.linspace(0, zb_crop.shape[0] - 1, tex_h)).astype(np.int32), 0, zb_crop.shape[0] - 1)
+        xs_t = np.clip(np.round(np.linspace(0, zb_crop.shape[1] - 1, tex_w)).astype(np.int32), 0, zb_crop.shape[1] - 1)
+        out_rgba = arr.copy()
+        part_crop = proxy.view_part[ci][dy0:dy1, dx0:dx1]
+        out_rgba[..., :3], covers = _carry_paint_outward(
+            arr, max(10.0, 10.0 * tex_h / 256.0), zb_crop[np.ix_(ys_t, xs_t)], part_crop[np.ix_(ys_t, xs_t)],
+        )
+        faint = (arr[..., 3] < 0.25 * 255.0) & ~covers
+        out_rgba[faint, 3] = np.minimum(out_rgba[faint, 3], PAINT_MARGIN_ALPHA_OFF)
+        out_rgba[covers, 3] = np.maximum(out_rgba[covers, 3], PAINT_MARGIN_ALPHA)
+        buf_c = io.BytesIO()
+        Image.fromarray(out_rgba.clip(0, 255).astype(np.uint8), "RGBA").save(buf_c, format="PNG", optimize=True)
+        view_color_chunks.append(_append_chunk(buf_c.getvalue()))
+
+        # Encode the depth crop as lossless 16-bit PNG (0 = background)
         ys_d = np.clip(np.round(np.linspace(0, zb_crop.shape[0] - 1, depth_h)).astype(np.int32), 0, zb_crop.shape[0] - 1)
         xs_d = np.clip(np.round(np.linspace(0, zb_crop.shape[1] - 1, depth_w)).astype(np.int32), 0, zb_crop.shape[1] - 1)
         zb_rs = zb_crop[np.ix_(ys_d, xs_d)]

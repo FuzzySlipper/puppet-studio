@@ -100,6 +100,37 @@ class TestVdtmQualityReport(unittest.TestCase):
         np.testing.assert_array_equal(proxy.fallback_rgb, np.full((3, 3), 40.0, dtype=np.float32))
         self.assertIsNone(orbit_vdtm_report._fallback_weight(object(), shade))
 
+    def test_edge_colour_is_carried_out_clean_and_covers_only_its_own_part(self) -> None:
+        # A beige square of paint whose outermost ring is tinted by a green backdrop.
+        arr = np.zeros((64, 64, 4), dtype=np.float32)
+        arr[16:48, 16:48] = (200.0, 180.0, 150.0, 255.0)
+        ring = np.zeros((64, 64), dtype=bool)
+        ring[16:48, 16:48] = True
+        ring[17:47, 17:47] = False
+        arr[ring, :3] = (150.0, 230.0, 120.0)
+        # The proxy overshoots the square on every side. Left of it the surface is the same part at
+        # the same depth; right of it the same part far behind; above it another part.
+        depth = np.full((64, 64), 1.0, dtype=np.float32)
+        depth[:, 48:] = 0.5
+        region = np.zeros((64, 64), dtype=np.int16)
+        region[:16, :] = 1
+        depth[60:, :] = -1e9
+        region[60:, :] = -1
+
+        rgb, covers = orbit_vdtm._carry_paint_outward(arr, 10.0, depth, region)
+        # Colour carried out comes from inside the tinted ring, and the ring itself loses its green cast.
+        np.testing.assert_allclose(rgb[30, 10], (200.0, 180.0, 150.0), atol=0.5)
+        self.assertLessEqual(float(rgb[30, 16, 1]), float(max(rgb[30, 16, 0], rgb[30, 16, 2])))
+        np.testing.assert_allclose(rgb[30, 30], (200.0, 180.0, 150.0))
+        self.assertTrue(bool(covers[30, 10]))        # same part, same depth
+        self.assertFalse(bool(covers[30, 52]))       # same part, far behind
+        self.assertFalse(bool(covers[10, 30]))       # another part
+        self.assertFalse(bool(covers[30, 30]))       # paint itself is not margin
+        self.assertFalse(bool(covers[30, 2]))        # beyond the margin's width
+        self.assertFalse(bool(covers[62, 30]))       # no proxy there
+        _, unmarked = orbit_vdtm._carry_paint_outward(arr, 10.0)
+        self.assertFalse(bool(unmarked.any()))
+
     def test_the_head_takes_one_painting_where_the_body_mixes_two(self) -> None:
         tpl = load_template("lineup-front")
         with tempfile.TemporaryDirectory() as tmp:
