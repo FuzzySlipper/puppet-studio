@@ -1277,6 +1277,33 @@ def compute_vertex_fallback_colors(
     return np.asarray(solved, dtype=np.float32).clip(0.0, 255.0)
 
 
+def _carry_paint_outward(arr: np.ndarray, margin_px: float) -> tuple[np.ndarray, np.ndarray]:
+    """Carry a cutout's colour outward past its edge: `(rgb, margin_mask)` for an RGBA float array.
+
+    A proxy is a little larger than its paintings in places, so surface just outside a painting's
+    figure needs that painting's edge colour. The cutout's outermost rim is tinted by the green
+    backdrop, so the colour carried out is taken from a few pixels inside the edge, and rim
+    texels that have gone greener than their red and blue are pulled back to them."""
+    from scipy.ndimage import binary_erosion, distance_transform_edt
+
+    fg = arr[..., 3] > 200.0
+    rgb = arr[..., :3].copy()
+    if not fg.any() or fg.all():
+        return rgb, np.zeros(fg.shape, dtype=bool)
+    inset = max(1, int(round(margin_px / 5.0)))
+    core = binary_erosion(fg, iterations=inset)
+    if not core.any():
+        core = fg
+    dist_core, idx = distance_transform_edt(~core, return_indices=True)
+    dist_fg = distance_transform_edt(~fg)
+    margin = (~fg) & (dist_fg <= margin_px)
+    rgb[margin] = arr[idx[0][margin], idx[1][margin], :3]
+    rim = fg & ~core
+    spill = rim & (rgb[..., 1] > np.maximum(rgb[..., 0], rgb[..., 2]))
+    rgb[spill, 1] = np.maximum(rgb[spill, 0], rgb[spill, 2])
+    return rgb, margin
+
+
 def _bake_fallback_volume_rgba(
     V_rest: np.ndarray,
     fallback_rgb: np.ndarray,
@@ -1452,12 +1479,7 @@ class OrbitVDTMProxy:
             arr = np.asarray(im, dtype=np.float32)
             self.view_rgba.append(arr)
             # Inpaint interior opaque paint into edge margin so grazing proxy contours pull clean armor/bone color
-            fg = arr[..., 3] > 200.0
-            filled = arr[..., :3].copy()
-            if fg.any() and not fg.all():
-                dist, idx = distance_transform_edt(~fg, return_indices=True)
-                near = (~fg) & (dist <= 10.0)
-                filled[near] = arr[idx[0][near], idx[1][near], :3]
+            filled, _ = _carry_paint_outward(arr, 10.0)
             self.view_rgb_filled.append(filled)
             # Precompute rest-pose depth map for accurate self-occlusion testing
             zb, _, _ = rasterize_gbuffer(self.V_rest, self.F, cam, self.depth_res, cull_backface=True)
@@ -1563,11 +1585,13 @@ class OrbitVDTMProxy:
         v_to_cam: np.ndarray,
         sharpness: float,
         head_sharpness: float = HEAD_SHARPNESS,
+        lock_body: bool = False,
     ) -> np.ndarray:
         """Evaluate Bone-Local VDTM RGB `(P, 3)` float32 for hit fragments `(fg_ys, fg_xs)`.
 
         The body blends its two best paintings. The head takes the one painting nearest the camera
-        (`head_sharpness`, 0 to shade it like the body), as the GPU shaders do."""
+        (`head_sharpness`, 0 to shade it like the body), as the GPU shaders do; `lock_body` gives
+        the whole figure that rule."""
         w0 = bary[fg_ys, fg_xs, 0:1].astype(np.float64)
         w1 = bary[fg_ys, fg_xs, 1:2].astype(np.float64)
         w2 = bary[fg_ys, fg_xs, 2:3].astype(np.float64)
@@ -1654,10 +1678,13 @@ class OrbitVDTMProxy:
         if head_sharpness > 0.0:
             head_w = self._head_vertex_weight()
             hw = (w0[:, 0] * head_w[i0] + w1[:, 0] * head_w[i1] + w2[:, 0] * head_w[i2])
-            head_mask = _smoothstep_np(0.25, 0.75, hw).astype(np.float32)
+            head_mask = np.ones(len(hw), dtype=np.float32) if lock_body else _smoothstep_np(0.25, 0.75, hw).astype(np.float32)
             h_idx = np.nonzero(head_mask > 0.0)[0]
             if len(h_idx) > 0:
-                h_log = head_sharpness * np.log(np.maximum(align[h_idx], 1e-4)) + np.log(vis_mult[h_idx])
+                # A painting that cannot show a pixel (hidden there, or outside its figure) must lose
+                # to any that can, however far round: the penalty outweighs the sharpness term.
+                cannot_show = np.where(unoccluded[h_idx] & in_paint[h_idx], 0.0, np.where(in_paint[h_idx], -1.0e4, -2.0e4))
+                h_log = head_sharpness * np.log(np.maximum(align[h_idx], 1e-4)) + cannot_show
                 h_top = np.argpartition(-h_log, kth=min(2, n_c - 1), axis=1)[:, :2]
                 l_a = np.take_along_axis(h_log, h_top[:, 0:1], axis=1).ravel()
                 l_b = np.take_along_axis(h_log, h_top[:, 1:2], axis=1).ravel()
@@ -2173,12 +2200,10 @@ def export_rvdtm(
         cy1 = max(cy0 + 1, int(round(v_max * full_im.height)))
         cropped = full_im.crop((cx0, cy0, cx1, cy1)).resize((tex_w, tex_h), Image.LANCZOS)
         arr = np.asarray(cropped, dtype=np.float32)
-        fg = arr[..., 3] > 200.0
+        # The margin is 10 px at the original 256 px pack and keeps that width on the figure at
+        # larger sizes; alpha stays true, so the margin is colour for filtering, never paint.
         out_rgba = arr.copy()
-        if fg.any() and not fg.all():
-            dist, idx_ed = distance_transform_edt(~fg, return_indices=True)
-            near = (~fg) & (dist <= 10.0)
-            out_rgba[near, :3] = arr[idx_ed[0][near], idx_ed[1][near], :3]
+        out_rgba[..., :3], _ = _carry_paint_outward(arr, max(10.0, 10.0 * tex_h / 256.0))
         buf_c = io.BytesIO()
         Image.fromarray(out_rgba.clip(0, 255).astype(np.uint8), "RGBA").save(buf_c, format="PNG", optimize=True)
         view_color_chunks.append(_append_chunk(buf_c.getvalue()))

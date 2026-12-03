@@ -215,6 +215,10 @@
           <button id="btn-head-lock" class="btn active" style="flex:1" title="The head takes the one painting nearest the camera instead of a mix of two, so the face stays sharp. It cross-fades to the next painting within about half a degree of the midpoint between them.">One Painting on Head</button>
           <button id="btn-pixel-texels" class="btn" style="flex:1" title="Sample the paintings unfiltered: each texel is a hard square, as in pixel art. Off is bilinear, which smooths texels when zoomed in.">Pixel Texels</button>
         </div>
+        <div class="btn-row">
+          <button id="btn-body-lock" class="btn" style="flex:1" title="The whole figure takes one painting at a time, not only the head. Facing a painted view at rest it is that painting exactly. Each limb changes painting as it turns instead of gliding between two.">One Painting Everywhere</button>
+          <button id="btn-snap-view" class="btn" style="flex:1" title="Turn the camera to the nearest painted view, at the paintings' own pitch.">Snap to Painted View</button>
+        </div>
         <label class="field">
           <span>Inspect Mode</span>
           <select id="sel-debug">
@@ -455,6 +459,13 @@
         btnHeadLock.classList.toggle('active', on);
         vp.setHeadLock(on);
       };
+      const btnBodyLock = document.getElementById('btn-body-lock');
+      btnBodyLock.onclick = () => {
+        const on = !btnBodyLock.classList.contains('active');
+        btnBodyLock.classList.toggle('active', on);
+        vp.setBodyLock(on);
+      };
+      document.getElementById('btn-snap-view').onclick = () => vp.snapToPaintedView();
       const btnPixelTexels = document.getElementById('btn-pixel-texels');
       btnPixelTexels.onclick = () => {
         const on = !btnPixelTexels.classList.contains('active');

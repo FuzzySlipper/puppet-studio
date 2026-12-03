@@ -125,6 +125,7 @@ in vec4 v_fallback_rgba;
 
 uniform vec4 u_cam_dir_sharp;
 uniform float u_head_sharpness;    // view sharpness on the head bone; 0 = shade the head like the body
+uniform float u_lock_body;         // 1 = the whole figure takes one painting at a time, as the head does
 uniform vec4 u_asset_params;       // x=num_views, y=z_min, z=z_max, w=occ_bias
 uniform vec4 u_view_dir_ortho[32];
 uniform vec4 u_view_right_loc[32];
@@ -240,7 +241,9 @@ void main() {
       col2 = texel.rgb;
     }
 
-    float h_l = u_head_sharpness * log(max(align, 1e-4)) + log(vis_mult);
+    // A painting that cannot show this pixel (hidden there, or outside its figure) must lose to
+    // any that can, however far round: the penalty is larger than the sharpness term can reach.
+    float h_l = u_head_sharpness * log(max(align, 1e-4)) + (is_valid ? 0.0 : (in_paint ? -1.0e4 : -2.0e4));
     if (h_l > h_l1) {
       h_l2 = h_l1;
       h_col2 = h_col1;
@@ -280,7 +283,7 @@ void main() {
     float hw1_raw = 1.0 / (1.0 + exp(h_l2 - h_l1));
     float hw1 = mix(hw1_raw, 1.0, smoothstep(0.72, 0.94, hw1_raw));
     vec3 head_rgb = h_col1 * hw1 + h_col2 * (1.0 - hw1);
-    rgb = mix(rgb, head_rgb, smoothstep(0.25, 0.75, v_head_weight));
+    rgb = mix(rgb, head_rgb, max(smoothstep(0.25, 0.75, v_head_weight), u_lock_body));
   }
 
   float view_trust = smoothstep(0.10, 0.35, best_valid);
@@ -752,6 +755,7 @@ void main() {
         viewProj: gl.getUniformLocation(prog, 'u_view_proj'),
         camDirSharp: gl.getUniformLocation(prog, 'u_cam_dir_sharp'),
         headSharpness: gl.getUniformLocation(prog, 'u_head_sharpness'),
+        lockBody: gl.getUniformLocation(prog, 'u_lock_body'),
         boneQr: gl.getUniformLocation(prog, 'u_bone_qr'),
         boneQd: gl.getUniformLocation(prog, 'u_bone_qd'),
         assetParams: gl.getUniformLocation(prog, 'u_asset_params'),
@@ -773,7 +777,7 @@ void main() {
       // State
       this.body = null;
       this.head = null;
-      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0, headSharpness: HEAD_SHARPNESS };
+      this.camera = { az: 0, pitch: 22, target: [0, 0.86, 0], ortho: 2.05, sharpness: 10.0, headSharpness: HEAD_SHARPNESS, lockBody: 0.0 };
       // false = bilinear colour (smooth when zoomed in), true = nearest (each texel a hard square).
       this.pixelTexels = false;
       this.bg = [34 / 255, 38 / 255, 46 / 255, 1.0];
@@ -1089,6 +1093,25 @@ void main() {
       this.camera.headSharpness = on ? HEAD_SHARPNESS : 0.0;
     }
 
+    /**
+     * One painting at a time on the whole figure (true), not only the head. Facing a painted view
+     * at rest, the figure is then that painting exactly; the cost is that each limb changes
+     * painting as it turns instead of gliding between two.
+     */
+    setBodyLock(on) {
+      this.camera.lockBody = on ? 1.0 : 0.0;
+    }
+
+    /** Turn the camera to the painted view nearest to it, at the paintings' own pitch. */
+    snapToPaintedView() {
+      const h = this.body ? this.body.parsed.header : null;
+      if (!h || !h.views || !h.views.length) return;
+      const step = 360 / h.views.length;
+      this.camera.az = ((Math.round(this.camera.az / step) * step) % 360 + 360) % 360;
+      this.camera.pitch = h.pitch_deg;
+      if (this.onCameraChange) this.onCameraChange(this.camera);
+    }
+
     setBackgroundHex(hex) {
       if (!hex || hex === 'transparent') {
         this.bg = [0, 0, 0, 0];
@@ -1219,6 +1242,7 @@ void main() {
       gl.uniformMatrix4fv(this.u.viewProj, false, cam.mat);
       gl.uniform4f(this.u.camDirSharp, cam.vToCam[0], cam.vToCam[1], cam.vToCam[2], this.camera.sharpness);
       gl.uniform1f(this.u.headSharpness, this.camera.headSharpness);
+      gl.uniform1f(this.u.lockBody, this.camera.headSharpness > 0.0 ? this.camera.lockBody : 0.0);
       gl.uniform4fv(this.u.boneQr, bones.qr);
       gl.uniform4fv(this.u.boneQd, bones.qd);
       gl.uniform4f(this.u.faceEyeCells, eyeCell, eyeCell, 0.0, this.face.enabled ? this.face.strength : 0.0);

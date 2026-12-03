@@ -20,7 +20,8 @@ struct FrameUniforms {
     face_mouth_cells: vec4<f32>,
     // x = cos(view_fade_lo), y = cos(view_fade_hi), z = norm_fade_lo, w = norm_fade_hi
     face_angles: vec4<f32>,
-    // x = view sharpness on the head bone (0 = shade the head like the body); yzw unused
+    // x = view sharpness on the head bone (0 = shade the head like the body);
+    // y = 1 when the whole figure takes one painting at a time, as the head does; zw unused
     blend: vec4<f32>,
 }
 
@@ -207,7 +208,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             col2 = texel.rgb;
         }
 
-        let h_l = head_sharpness * log(max(align, 1e-4)) + log(vis_mult);
+        // A painting that cannot show this pixel (hidden there, or outside its figure) must lose
+        // to any that can, however far round: the penalty is larger than the sharpness term can reach.
+        let h_l = head_sharpness * log(max(align, 1e-4)) + select(select(-2.0e4, -1.0e4, in_paint), 0.0, is_valid);
         if h_l > h_l1 {
             h_l2 = h_l1;
             h_col2 = h_col1;
@@ -247,7 +250,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let hw1_raw = 1.0 / (1.0 + exp(h_l2 - h_l1));
         let hw1 = mix(hw1_raw, 1.0, smoothstep(0.72, 0.94, hw1_raw));
         let head_rgb = h_col1 * hw1 + h_col2 * (1.0 - hw1);
-        rgb = mix(rgb, head_rgb, smoothstep(0.25, 0.75, in.head_weight));
+        rgb = mix(rgb, head_rgb, max(smoothstep(0.25, 0.75, in.head_weight), frame.blend.y));
     }
 
     // Two-stage soft fallback (#11335): foreshortened limbs glide into top-2 unoccluded normal-aligned

@@ -132,15 +132,21 @@ class TestVdtmQualityReport(unittest.TestCase):
         sign = -1.0 if proxy.view_cams[1].get("azimuth_deg", -step) < az0 else 1.0
         R_id = np.broadcast_to(np.eye(3), (len(proxy.V_rest), 3, 3))
 
-        def head_colours(az: float, head_sharpness: float) -> np.ndarray:
+        def shade(az: float, head_sharpness: float, lock_body: bool = False) -> tuple[np.ndarray, np.ndarray]:
+            """Colours of every shaded pixel, and which of them are wholly on the head."""
             cam = orbit_guide.make_ortho_camera(az, proxy.pitch_deg, proxy.target, proxy.ortho_scale)
             _, tri, bary = orbit_vdtm.rasterize_gbuffer(proxy.V_rest, proxy.F, cam, 96, cull_backface=True)
             ys, xs = np.nonzero(tri >= 0)
             rgb = proxy._shade_vdtm_pixels(
-                ys, xs, tri[ys, xs], bary, proxy.F, R_id, np.asarray(cam["v_to_cam"]), 10.0, head_sharpness=head_sharpness,
+                ys, xs, tri[ys, xs], bary, proxy.F, R_id, np.asarray(cam["v_to_cam"]), 10.0,
+                head_sharpness=head_sharpness, lock_body=lock_body,
             )
             on_head = (head_w[proxy.F[tri[ys, xs]]] > 0.99).all(axis=1)
             self.assertGreater(int(on_head.sum()), 8)
+            return rgb, on_head
+
+        def head_colours(az: float, head_sharpness: float) -> np.ndarray:
+            rgb, on_head = shade(az, head_sharpness)
             return rgb[on_head]
 
         def paintings_used(rgb: np.ndarray) -> np.ndarray:
@@ -155,6 +161,21 @@ class TestVdtmQualityReport(unittest.TestCase):
             self.assertGreater(float(np.mean(nearest == np.bincount(nearest).argmax())), 0.8, az)
             mixed = head_colours(az, 0.0)
             self.assertGreater(float(np.median(paintings_used(mixed))), 1.0, az)
+
+        # The body mixes paintings unless it is given the head's rule too.
+        az_mid = az0 + sign * 0.3 * step
+        rgb, on_head = shade(az_mid, orbit_vdtm.HEAD_SHARPNESS)
+        self.assertGreater(float(np.percentile(paintings_used(rgb[~on_head]), 75)), 1.0)
+        rgb, on_head = shade(az_mid, orbit_vdtm.HEAD_SHARPNESS, lock_body=True)
+        self.assertLess(float(np.percentile(paintings_used(rgb[~on_head]), 75)), 1.0)
+
+        # A painting that cannot show the head loses to one that can, however much nearer it is.
+        nearest_view = int(np.argmax(proxy.view_dirs @ np.asarray(
+            orbit_guide.make_ortho_camera(az0, proxy.pitch_deg, proxy.target, proxy.ortho_scale)["v_to_cam"])))
+        proxy.view_alpha_stack[nearest_view] = 0.0
+        blind = head_colours(az0, orbit_vdtm.HEAD_SHARPNESS)
+        self.assertGreater(float(np.abs(blind - colours[nearest_view]).max(axis=1).min()), 5.0)
+        self.assertLess(float(np.percentile(paintings_used(blind), 90)), 1.0)
 
     def test_report_on_synthetic_character(self) -> None:
         tpl = load_template("lineup-front")

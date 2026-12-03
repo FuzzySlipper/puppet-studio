@@ -77,6 +77,9 @@ enum Commands {
         /// View sharpness on the head bone (default 800: one painting at a time; 0 shades the head like the body).
         #[arg(long, default_value_t = rvdtm::HEAD_SHARPNESS)]
         head_sharpness: f32,
+        /// The whole figure takes one painting at a time, not only the head.
+        #[arg(long)]
+        lock_body: bool,
         /// Optional straight-on face fusion eye/brow cell index (default 0).
         #[arg(long, default_value_t = 0)]
         face_eye: u32,
@@ -184,6 +187,7 @@ fn main() -> Result<()> {
             ortho_pad,
             sharpness,
             head_sharpness,
+            lock_body,
             face_eye,
             face_mouth,
             no_face,
@@ -204,6 +208,7 @@ fn main() -> Result<()> {
             ortho_pad,
             sharpness,
             head_sharpness,
+            lock_body,
             face_eye,
             face_mouth,
             no_face,

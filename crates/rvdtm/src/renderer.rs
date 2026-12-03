@@ -46,6 +46,10 @@ pub struct CameraParams {
     /// the camera and cross-fades to the next within about half a degree of the midpoint between
     /// them, so a face is almost never a mix of paintings. `0.0` shades the head like the body.
     pub head_sharpness: f32,
+    /// The whole figure takes one painting at a time, not only the head. Facing a painted view
+    /// at rest it is then that painting exactly; each limb changes painting as it turns instead
+    /// of gliding between two.
+    pub lock_body: bool,
 }
 
 /// Default [`CameraParams::head_sharpness`]. At 200 the cross-fade band was five degrees of every
@@ -62,6 +66,7 @@ impl CameraParams {
             ortho_scale: asset.ortho_scale * ortho_pad,
             sharpness: 10.0,
             head_sharpness: HEAD_SHARPNESS,
+            lock_body: false,
         }
     }
 
@@ -1034,7 +1039,7 @@ impl RvdtmRenderer {
                 face.norm_fade_lo,
                 face.norm_fade_hi,
             ],
-            blend: [camera.head_sharpness, 0.0, 0.0, 0.0],
+            blend: [camera.head_sharpness, if camera.lock_body { 1.0 } else { 0.0 }, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&ubo));
