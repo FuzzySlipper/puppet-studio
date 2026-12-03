@@ -1441,6 +1441,200 @@ PAINT_MARGIN_DEPTH_M = 0.04
 PAINT_MARGIN_PENALTY = -10.0
 
 
+def solve_head_view_shift(
+    cutout_rgba: Image.Image,
+    view_part: np.ndarray,
+    head_part: int,
+    *,
+    search_res: int = 512,
+) -> dict[str, float]:
+    """Find the sub-pixel `(dx, dy)` shift (in cutout pixels) aligning a cutout's painted head
+    silhouette onto the 3D proxy's projected head silhouette (`view_part == head_part`).
+
+    Excludes non-head body pixels (`view_part >= 0 & view_part != head_part`) from the ROI so
+    shoulders, wings, or quadruped backs never perturb the head match.
+    """
+    from scipy.ndimage import binary_dilation
+
+    H_im, W_im = cutout_rgba.height, cutout_rgba.width
+    P_h, P_w = view_part.shape
+    m3d_head_p = view_part == head_part
+    if int(m3d_head_p.sum()) < 40:
+        return {"dx": 0.0, "dy": 0.0, "iou_before": 0.0, "iou_after": 0.0, "applied": 0.0}
+
+    m3d_body_p = (view_part >= 0) & (view_part != head_part)
+    # Upsample masks + cutout alpha to `search_res` (~2px native precision -> <0.3px sub-pixel)
+    S = int(min(max(search_res, P_h), max(H_im, W_im)))
+    sc_full = float(H_im) / float(S)
+    m3d_head = np.asarray(
+        Image.fromarray((m3d_head_p.astype(np.uint8) * 255)).resize((S, S), Image.BILINEAR)
+    ) > 127
+    m3d_body = np.asarray(
+        Image.fromarray((m3d_body_p.astype(np.uint8) * 255)).resize((S, S), Image.BILINEAR)
+    ) > 127
+    if int(m3d_head.sum()) < 40:
+        return {"dx": 0.0, "dy": 0.0, "iou_before": 0.0, "iou_after": 0.0, "applied": 0.0}
+
+    hys, hxs = np.nonzero(m3d_head)
+    hy0, hy1 = int(hys.min()), int(hys.max()) + 1
+    hx0, hx1 = int(hxs.min()), int(hxs.max()) + 1
+    hh = max(8, hy1 - hy0)
+    hw = max(8, hx1 - hx0)
+
+    # Local ROI tightly framing the head + search halo, masking out non-head body pixels
+    pad_y = int(round(hh * 0.42))
+    pad_x = int(round(hw * 0.42))
+    ry0 = max(0, hy0 - pad_y)
+    ry1 = min(S, hy1 + int(round(hh * 0.10)))
+    rx0 = max(0, hx0 - pad_x)
+    rx1 = min(S, hx1 + pad_x)
+
+    body_excl = binary_dilation(m3d_body, iterations=max(2, S // 256))
+    eval_mask = ~body_excl[ry0:ry1, rx0:rx1]
+    tgt = m3d_head[ry0:ry1, rx0:rx1] & eval_mask
+    if int(tgt.sum()) < 40:
+        return {"dx": 0.0, "dy": 0.0, "iou_before": 0.0, "iou_after": 0.0, "applied": 0.0}
+
+    a_s = np.asarray(cutout_rgba.resize((S, S), Image.BILINEAR))[..., 3] > 20
+    base_src = a_s[ry0:ry1, rx0:rx1] & eval_mask
+    base_union = int(np.logical_or(tgt, base_src).sum())
+    base_iou = float(np.logical_and(tgt, base_src).sum()) / max(base_union, 1)
+
+    max_dy = max(4, int(round(hh * 0.26)))
+    max_dx = max(3, int(round(hw * 0.18)))
+    best_score = -1.0
+    best_iou = base_iou
+    best_d = (0, 0)
+    grid = np.full((2 * max_dy + 1, 2 * max_dx + 1), -1.0, dtype=np.float64)
+
+    for idy, dy in enumerate(range(-max_dy, max_dy + 1)):
+        sy0, sy1 = ry0 - dy, ry1 - dy
+        if sy0 < 0 or sy1 > S:
+            continue
+        for idx, dx in enumerate(range(-max_dx, max_dx + 1)):
+            sx0, sx1 = rx0 - dx, rx1 - dx
+            if sx0 < 0 or sx1 > S:
+                continue
+            src = a_s[sy0:sy1, sx0:sx1] & eval_mask
+            inter = int(np.logical_and(tgt, src).sum())
+            union = int(np.logical_or(tgt, src).sum())
+            iou = float(inter) / max(union, 1)
+            # Mild L2 preference for smaller shifts on flat plateaus
+            score = iou - 1.5e-5 * (dx * dx + dy * dy)
+            grid[idy, idx] = score
+            if score > best_score:
+                best_score = score
+                best_iou = iou
+                best_d = (dx, dy)
+
+    bx, by = best_d
+    iy, ix = by + max_dy, bx + max_dx
+    sub_dx, sub_dy = float(bx), float(by)
+    if 0 < ix < grid.shape[1] - 1 and grid[iy, ix - 1] >= 0.0 and grid[iy, ix + 1] >= 0.0:
+        l, c, r = grid[iy, ix - 1], grid[iy, ix], grid[iy, ix + 1]
+        denom = l - 2.0 * c + r
+        if denom < -1e-9:
+            sub_dx += float(np.clip(0.5 * (l - r) / denom, -0.5, 0.5))
+    if 0 < iy < grid.shape[0] - 1 and grid[iy - 1, ix] >= 0.0 and grid[iy + 1, ix] >= 0.0:
+        u, c, d = grid[iy - 1, ix], grid[iy, ix], grid[iy + 1, ix]
+        denom = u - 2.0 * c + d
+        if denom < -1e-9:
+            sub_dy += float(np.clip(0.5 * (u - d) / denom, -0.5, 0.5))
+
+    dx_full = sub_dx * sc_full
+    dy_full = sub_dy * sc_full
+    # Require a real silhouette improvement and non-trivial shift before warping
+    applied = 1.0 if (best_iou > base_iou + 0.004 and math.hypot(dx_full, dy_full) >= 0.75) else 0.0
+    if applied == 0.0:
+        dx_full, dy_full, best_iou = 0.0, 0.0, base_iou
+    return {
+        "dx": round(dx_full, 3),
+        "dy": round(dy_full, 3),
+        "iou_before": round(base_iou, 4),
+        "iou_after": round(best_iou, 4),
+        "applied": applied,
+    }
+
+
+def register_cutout_head(
+    cutout_rgba: Image.Image,
+    view_part: np.ndarray,
+    head_part: int,
+    *,
+    precomputed_shift: dict[str, float] | None = None,
+) -> tuple[Image.Image, dict[str, float]]:
+    """Apply a C1-smooth, diffeomorphic local warp shifting a cutout's painted head onto the 3D
+    proxy head while keeping the torso, shoulders, arms, and feet 100% untouched.
+
+    Inside the 3D head and surrounding hair (`d_head <= d_body`), the shift `(dx, dy)` is 100%
+    rigid (zero facial distortion). Across the neck/collar (`d_body == 0, 0 < d_head < R_blend`),
+    it decays smoothly to `(0, 0)` with `|grad(W * d)| < 0.7` so no folding can occur.
+    """
+    from scipy.ndimage import distance_transform_edt, map_coordinates
+
+    info = precomputed_shift if precomputed_shift is not None else solve_head_view_shift(cutout_rgba, view_part, head_part)
+    dx_full = float(info.get("dx", 0.0))
+    dy_full = float(info.get("dy", 0.0))
+    if info.get("applied", 0.0) <= 0.0 or math.hypot(dx_full, dy_full) < 0.5:
+        return cutout_rgba, info
+
+    H_im, W_im = cutout_rgba.height, cutout_rgba.width
+    P_h, P_w = view_part.shape
+    sc = float(P_h) / float(H_im)
+
+    m3d_head = view_part == head_part
+    m3d_body = (view_part >= 0) & (view_part != head_part)
+    if not np.any(m3d_head) or not np.any(m3d_body):
+        return cutout_rgba, info
+
+    hys = np.nonzero(m3d_head)[0]
+    hh_p = max(6.0, float(int(hys.max()) - int(hys.min()) + 1))
+    d_head = distance_transform_edt(~m3d_head).astype(np.float32)
+    d_body = distance_transform_edt(~m3d_body).astype(np.float32)
+    shift_p = math.hypot(dx_full * sc, dy_full * sc)
+    # R_blend >= 2.2 * |shift| guarantees max |grad(W * shift)| <= 1.5 / 2.2 < 0.7 (strictly bijective)
+    r_blend = max(2.2 * shift_p, 0.30 * hh_p, 4.0)
+    t = np.clip((d_head - d_body) / float(r_blend), 0.0, 1.0)
+    w_p = (1.0 - t * t * (3.0 - 2.0 * t)).astype(np.float32)
+
+    w_full = np.asarray(Image.fromarray(w_p, mode="F").resize((W_im, H_im), Image.BILINEAR), dtype=np.float32)
+    active = w_full > 1e-4
+    if not np.any(active):
+        return cutout_rgba, info
+    ays, axs = np.nonzero(active)
+    # Only resample the active head+neck bounding box (leaves chest/arms/legs bit-exact!)
+    by0 = max(0, int(ays.min()) - 2)
+    by1 = min(H_im, int(ays.max()) + 3)
+    bx0 = max(0, int(axs.min()) - 2)
+    bx1 = min(W_im, int(axs.max()) + 3)
+
+    arr = np.asarray(cutout_rgba, dtype=np.float32)
+    out = arr.copy()
+    w_sub = w_full[by0:by1, bx0:bx1]
+    gy, gx = np.mgrid[by0:by1, bx0:bx1].astype(np.float32)
+    src_y = gy - w_sub * np.float32(dy_full)
+    src_x = gx - w_sub * np.float32(dx_full)
+    coords = np.stack([src_y, src_x], axis=0)
+
+    # Premultiplied alpha warp prevents dark fringe halos along hair edges
+    a_norm = arr[..., 3] / 255.0
+    pm_r = arr[..., 0] * a_norm
+    pm_g = arr[..., 1] * a_norm
+    pm_b = arr[..., 2] * a_norm
+    wa = np.clip(map_coordinates(arr[..., 3], coords, order=1, mode="constant", cval=0.0), 0.0, 255.0)
+    wr = map_coordinates(pm_r, coords, order=1, mode="constant", cval=0.0)
+    wg = map_coordinates(pm_g, coords, order=1, mode="constant", cval=0.0)
+    wb = map_coordinates(pm_b, coords, order=1, mode="constant", cval=0.0)
+    denom = np.maximum(wa / 255.0, 1e-4)
+    vis = wa > 0.5
+    out[by0:by1, bx0:bx1, 0] = np.where(vis, np.clip(wr / denom, 0.0, 255.0), 0.0)
+    out[by0:by1, bx0:bx1, 1] = np.where(vis, np.clip(wg / denom, 0.0, 255.0), 0.0)
+    out[by0:by1, bx0:bx1, 2] = np.where(vis, np.clip(wb / denom, 0.0, 255.0), 0.0)
+    out[by0:by1, bx0:bx1, 3] = wa
+
+    return Image.fromarray(np.rint(out).clip(0, 255).astype(np.uint8), "RGBA"), info
+
+
 class OrbitVDTMProxy:
     """Aligned & Laplacian-skinned proxy mesh paired with an unbaked 24-angle H3 orbit painting bank."""
 
@@ -1454,6 +1648,7 @@ class OrbitVDTMProxy:
         depth_res: int = 256,
         cache_align: Path | None = None,
         cloth_config: Any = None,
+        register_head: bool = True,
     ):
         self.bank_dir = bank_dir
         self.manifest = json.loads((bank_dir / "manifest.json").read_text())
@@ -1571,21 +1766,29 @@ class OrbitVDTMProxy:
         self.view_part: list[np.ndarray] = []
         tri_part = self._vertex_parts()[self.F[:, 0]]
         head_part = next(i for i, members in enumerate(self.rig.regions.values()) if self.rig.head_bone in members)
+        self.head_part: int = head_part
+        self.head_shifts: list[dict[str, float]] = []
 
         from scipy.ndimage import distance_transform_edt
 
         for f, cam in zip(self.view_frames, self.view_cams):
             im = Image.open(bank_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA")
+            # Precompute rest-pose depth map & body-part map first so per-view head registration
+            # can lock any drifting orbit head straight onto the rigid 3D proxy head silhouette.
+            zb, tri, _ = rasterize_gbuffer(self.V_rest, self.F, cam, self.depth_res, cull_backface=True)
+            self.view_zbuf.append(zb)
+            part = np.where(tri >= 0, tri_part[np.maximum(tri, 0)], -1).astype(np.int16)
+            self.view_part.append(part)
+            if register_head:
+                im, shift_info = register_cutout_head(im, part, head_part)
+            else:
+                shift_info = {"dx": 0.0, "dy": 0.0, "iou_before": 0.0, "iou_after": 0.0, "applied": 0.0}
+            self.head_shifts.append(shift_info)
             if im.width != self.tex_res:
                 im = im.resize((self.tex_res, self.tex_res), Image.LANCZOS)
             arr = np.asarray(im, dtype=np.float32)
             self.view_rgba.append(arr)
             # Inpaint interior opaque paint into edge margin so grazing proxy contours pull clean armor/bone color
-            # Precompute rest-pose depth map for accurate self-occlusion testing
-            zb, tri, _ = rasterize_gbuffer(self.V_rest, self.F, cam, self.depth_res, cull_backface=True)
-            self.view_zbuf.append(zb)
-            part = np.where(tri >= 0, tri_part[np.maximum(tri, 0)], -1).astype(np.int16)
-            self.view_part.append(part)
             spread_px = int(round(OCCLUDER_SPREAD_M / float(cam["ortho_scale"]) * self.depth_res))
             self.view_zocc.append(_spread_occluders(zb, part, spread_px, skip=(head_part,)))
             to_depth = np.clip(np.round(np.linspace(0, self.depth_res - 1, self.tex_res)).astype(np.int32), 0, self.depth_res - 1)
@@ -2314,11 +2517,14 @@ def export_rvdtm(
     vtx_bytes = vtx_arr.tobytes()
     idx_bytes = F_sorted.tobytes()
 
-    # Compute union tight UV bounding box across all calibrated cutouts (+3% margin)
+    # Compute union tight UV bounding box across all calibrated cutouts (+3% margin),
+    # applying each view's solved 3D-head silhouette registration before cropping & margin fill.
     full_ims: list[Image.Image] = []
     u_min, v_min, u_max, v_max = 1.0, 1.0, 0.0, 0.0
-    for f in proxy.view_frames:
+    for ci, f in enumerate(proxy.view_frames):
         im = Image.open(b_dir / "cutouts" / f"f{f:02d}.png").convert("RGBA")
+        if ci < len(proxy.head_shifts):
+            im, _ = register_cutout_head(im, proxy.view_part[ci], proxy.head_part, precomputed_shift=proxy.head_shifts[ci])
         full_ims.append(im)
         a = np.asarray(im)[..., 3] > 16
         if np.any(a):

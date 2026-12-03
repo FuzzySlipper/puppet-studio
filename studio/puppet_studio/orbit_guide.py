@@ -586,8 +586,15 @@ def prepare_reference_painting(
     size: int = DEFAULT_SIZE,
     backdrop: tuple[int, int, int] = DEFAULT_BACKDROP,
     fill_frac: float = 0.85,
+    match_depth: Path | np.ndarray | None = None,
 ) -> Path:
-    """Chroma-key a painting onto a square `size x size` canvas framed to match the orbit guide."""
+    """Chroma-key a painting onto a square `size x size` canvas framed to match the orbit guide.
+
+    When `match_depth` (e.g. `guide/depth/000.png` for front or `036.png` for back) is supplied,
+    the cropped painting is placed into that guide frame's exact vertical span (`gy0..gy1`) and
+    horizontal centre so frame 0 of the orbit starts flush on the 3D guide rather than floating
+    15-20 px above it.
+    """
     im = Image.open(painting).convert("RGBA")
     rgba = key_green_pockets(border_chroma_key(im), edge_px=2)
     arr = np.asarray(rgba)
@@ -597,17 +604,56 @@ def prepare_reference_painting(
     y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
     crop = rgba.crop((x0, y0, x1, y1))
 
-    target_h = round(size * fill_frac)
-    target_w = max(1, round(crop.width * (target_h / crop.height)))
-    if target_w > round(size * 0.92):
-        scale = (size * 0.92) / target_w
-        target_w = round(target_w * scale)
-        target_h = round(target_h * scale)
-    resized = crop.resize((target_w, target_h), Image.LANCZOS)
+    guide_box: tuple[int, int, int, int] | None = None
+    if match_depth is not None:
+        if isinstance(match_depth, (str, Path)):
+            p_md = Path(match_depth)
+            if p_md.is_file():
+                d_im = Image.open(p_md).convert("L")
+                if d_im.size != (size, size):
+                    d_im = d_im.resize((size, size), Image.NEAREST)
+                d_arr = np.asarray(d_im)
+            else:
+                d_arr = None
+        else:
+            d_arr = np.asarray(match_depth)
+            if d_arr.ndim == 3:
+                d_arr = d_arr[..., 0]
+            if d_arr.shape != (size, size):
+                d_arr = np.asarray(Image.fromarray(d_arr.astype(np.uint8)).resize((size, size), Image.NEAREST))
+        if d_arr is not None:
+            gys, gxs = np.nonzero(d_arr > 0)
+            if len(gys) > 0:
+                guide_box = (int(gys.min()), int(gys.max()) + 1, int(gxs.min()), int(gxs.max()) + 1)
 
+    if guide_box is not None:
+        gy0, gy1, gx0, gx1 = guide_box
+        guide_h = max(1, gy1 - gy0)
+        target_h = guide_h
+        target_w = max(1, round(crop.width * (target_h / crop.height)))
+        if target_w > round(size * 0.94):
+            scale = (size * 0.94) / target_w
+            target_w = round(target_w * scale)
+            target_h = round(target_h * scale)
+            oy = gy0 + (guide_h - target_h) // 2
+        else:
+            oy = gy0
+        gcx = 0.5 * (gx0 + gx1)
+        ox = int(round(gcx - 0.5 * target_w))
+        ox = max(0, min(size - target_w, ox))
+        oy = max(0, min(size - target_h, oy))
+    else:
+        target_h = round(size * fill_frac)
+        target_w = max(1, round(crop.width * (target_h / crop.height)))
+        if target_w > round(size * 0.92):
+            scale = (size * 0.92) / target_w
+            target_w = round(target_w * scale)
+            target_h = round(target_h * scale)
+        ox = (size - target_w) // 2
+        oy = (size - target_h) // 2
+
+    resized = crop.resize((target_w, target_h), Image.LANCZOS)
     canvas = Image.new("RGBA", (size, size), (*backdrop, 255))
-    ox = (size - target_w) // 2
-    oy = (size - target_h) // 2
     canvas.alpha_composite(resized, (ox, oy))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.convert("RGB").save(out_path)
@@ -700,11 +746,18 @@ def build_orbit_guide(
         _encode_lossless_mp4(depth_dir, guide_dir / "depth.mp4")
 
     refs: dict[str, str] = {}
+    back_f = frames // 2
     if front_painting is not None:
-        ref_f = prepare_reference_painting(front_painting, guide_dir / "ref_front.png", size=size, backdrop=backdrop)
+        ref_f = prepare_reference_painting(
+            front_painting, guide_dir / "ref_front.png", size=size, backdrop=backdrop,
+            match_depth=depth_dir / "000.png",
+        )
         refs["front"] = ref_f.name
     if back_painting is not None:
-        ref_b = prepare_reference_painting(back_painting, guide_dir / "ref_back.png", size=size, backdrop=backdrop)
+        ref_b = prepare_reference_painting(
+            back_painting, guide_dir / "ref_back.png", size=size, backdrop=backdrop,
+            match_depth=depth_dir / f"{back_f:03d}.png",
+        )
         refs["back"] = ref_b.name
 
     cameras_doc = {

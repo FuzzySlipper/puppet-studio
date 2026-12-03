@@ -383,22 +383,24 @@ def run_orbit(
     frames = int(cam_doc["frames"])
     backdrop = tuple(int(c) for c in cam_doc.get("backdrop", DEFAULT_BACKDROP))
 
-    # Prepare reference image(s) framed identically to the guide
+    # Prepare reference image(s) framed identically to the guide's depth frame
     refs_dir = orbit_dir / "refs"
     refs_dir.mkdir(exist_ok=True)
+    depth_f0 = guide_dir / "depth" / "000.png"
+    depth_fb = guide_dir / "depth" / f"{frames // 2:03d}.png"
     ref_paths: list[Path] = []
     if front is not None:
-        ref_paths.append(prepare_reference_painting(front, refs_dir / "ref_front.png", size=size, backdrop=backdrop))
+        ref_paths.append(prepare_reference_painting(front, refs_dir / "ref_front.png", size=size, backdrop=backdrop, match_depth=depth_f0))
     elif (orbit_dir / "guide" / "ref_front.png").exists() and guide_from is None:
         ref_paths.append(orbit_dir / "guide" / "ref_front.png")
     else:
         info = _character_defaults(char_dir)
         if info["source"] is None:
             raise ValueError(f"{char_dir}: pass --source <front.png> for shared-guide orbit.")
-        ref_paths.append(prepare_reference_painting(info["source"], refs_dir / "ref_front.png", size=size, backdrop=backdrop))
+        ref_paths.append(prepare_reference_painting(info["source"], refs_dir / "ref_front.png", size=size, backdrop=backdrop, match_depth=depth_f0))
 
     if back is not None:
-        ref_paths.append(prepare_reference_painting(back, refs_dir / "ref_back.png", size=size, backdrop=backdrop))
+        ref_paths.append(prepare_reference_painting(back, refs_dir / "ref_back.png", size=size, backdrop=backdrop, match_depth=depth_fb))
     elif guide_from is None and (guide_dir / "ref_back.png").exists():
         ref_paths.append(guide_dir / "ref_back.png")
 

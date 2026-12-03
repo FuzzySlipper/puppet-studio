@@ -855,10 +855,17 @@ def build_orbit_guide_from_mannequin(
         _encode_lossless_mp4(depth_dir, guide_dir / "depth.mp4")
 
     refs: dict[str, str] = {}
+    back_f = frames // 2
     if front_painting is not None and front_painting.is_file():
-        refs["front"] = prepare_reference_painting(front_painting, guide_dir / "ref_front.png", size=size, backdrop=backdrop).name
+        refs["front"] = prepare_reference_painting(
+            front_painting, guide_dir / "ref_front.png", size=size, backdrop=backdrop,
+            match_depth=depth_dir / "000.png",
+        ).name
     if back_painting is not None and back_painting.is_file():
-        refs["back"] = prepare_reference_painting(back_painting, guide_dir / "ref_back.png", size=size, backdrop=backdrop).name
+        refs["back"] = prepare_reference_painting(
+            back_painting, guide_dir / "ref_back.png", size=size, backdrop=backdrop,
+            match_depth=depth_dir / f"{back_f:03d}.png",
+        ).name
 
     cameras_doc = {
         "spec": "puppet-orbit-guide/1",

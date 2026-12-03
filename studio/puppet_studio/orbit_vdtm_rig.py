@@ -1126,7 +1126,9 @@ def build_rig_guide(
     if encode_video:
         og._encode_lossless_mp4(guide_dir / "shaded", guide_dir / "shaded.mp4")
         og._encode_lossless_mp4(guide_dir / "depth", guide_dir / "depth.mp4")
-    og.prepare_reference_painting(source, guide_dir / "ref_front.png", size=size)
+    og.prepare_reference_painting(
+        source, guide_dir / "ref_front.png", size=size, match_depth=guide_dir / "depth" / "000.png",
+    )
 
     doc = {
         "spec": "puppet-orbit-guide/1",
@@ -1332,6 +1334,16 @@ def render_proxy_guide(char_dir: Path, *, encode_video: bool = True) -> dict[str
     if encode_video:
         og._encode_lossless_mp4(guide_dir / "shaded", guide_dir / "shaded.mp4")
         og._encode_lossless_mp4(guide_dir / "depth", guide_dir / "depth.mp4")
+    # Re-frame ref_front.png onto the proxy's exact depth/000.png bounds so Pass 2 does not start with a head-height jump.
+    bd_tuple = tuple(int(c) for c in cam_doc.get("backdrop", og.DEFAULT_BACKDROP))
+    src_front = char_dir / "source.png"
+    if not src_front.is_file():
+        src_front = guide_dir / "ref_front.png"
+    if src_front.is_file() and (guide_dir / "depth" / "000.png").is_file():
+        og.prepare_reference_painting(
+            src_front, guide_dir / "ref_front.png", size=size, backdrop=bd_tuple,
+            match_depth=guide_dir / "depth" / "000.png",
+        )
     cam_doc["guide_shape"] = "proxy"
     (guide_dir / "cameras.json").write_text(json.dumps(cam_doc, indent=2) + "\n")
     return {"guide_dir": str(guide_dir), "frames": len(cam_doc["cameras"]), "fit": float(proxy.align_info.get("mean_iou", 0.0))}
