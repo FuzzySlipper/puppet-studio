@@ -522,8 +522,14 @@ def mannequin_from_stick(
     rep = json.loads(Path(rig_report).read_text(encoding="utf-8")) if rig_report and Path(rig_report).is_file() else {}
     places = {k: np.asarray(v, dtype=np.float64) for k, v in (rep.get("joint_places") or {}).items()}
     height = float(rep.get("height_m") or 0) or float(max(v[1] for v in sj.values())) / 0.81   # the neck sits near 0.81 of the height
-    yaw = math.radians(float(rep.get("view_yaw") or 0.0))
-    fwd = np.array([math.sin(yaw), 0.0, math.cos(yaw)])
+    # the toes point the way the hips face: rusty-dagger static_rig.py stands the stick as the clay stands (turned, feet apart) as
+    # well as turning it to the paintings' view, so the view yaw alone no longer gives the feet's direction (npc-018, 2026-12-04)
+    across = sj["lhip"] - sj["rhip"]
+    fwd = np.cross(np.array([across[0], 0.0, across[2]]), np.array([0.0, 1.0, 0.0]))
+    if np.linalg.norm(fwd) < 1e-6:
+        yaw = math.radians(float(rep.get("view_yaw") or 0.0))
+        fwd = np.array([math.sin(yaw), 0.0, math.cos(yaw)])
+    fwd = fwd / np.linalg.norm(fwd)
     k = FIGURE_HEIGHT_M / max(height, 1e-4)
     hip_mid = 0.5 * (sj["rhip"] + sj["lhip"])
     origin = np.array([hip_mid[0], 0.0, hip_mid[2]])
