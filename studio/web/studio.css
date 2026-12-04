@@ -1073,3 +1073,6 @@ details.settled[open] > summary { margin-bottom: 10px; }
 .splat-char-item .splat-dots { gap: 2px; flex-wrap: wrap; }
 .splat-char-item .splat-dot { width: 6px; height: 6px; }
 .sp-row h3 .mono { margin-left: 8px; font-weight: 400; }
+.sp-new { width: 100%; margin-bottom: 6px; }
+.sp-brief { margin-bottom: 10px; }
+.sp-brief-text { width: 100%; box-sizing: border-box; resize: vertical; background: var(--panel-2, #11161c); color: inherit; border: 1px solid var(--border, #2a323c); border-radius: 6px; padding: 8px; line-height: 1.35; }

@@ -12,6 +12,7 @@ package server
 //	GET  /api/splat/ID/pipeline              a folder from the old fast-route adopt (splat_pipeline.json), read-only
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -123,6 +125,18 @@ func (s *Server) handleSplatCharacters(w http.ResponseWriter, _ *http.Request) {
 			"next": rep.NextNormalStep, "steps": steps, "thumb": s.splatThumb(key, dir), "running": s.splatRunning(rep.ID),
 		})
 	}
+	listed := map[string]bool{}
+	for _, c := range chars {
+		listed[c["id"].(string)] = true
+	}
+	s.splatMu.Lock()
+	for id, j := range s.splatJobs {
+		if !listed[id] && j.Tool == "init" {
+			chars = append(chars, map[string]any{"id": id, "key": id, "class": "new", "pending": true, "running": j.Running,
+				"next": "init", "steps": []any{}})
+		}
+	}
+	s.splatMu.Unlock()
 	for _, dir := range legacy {
 		chars = append(chars, map[string]any{"id": filepath.Base(dir), "key": s.splatKey(dir), "class": "legacy", "legacy": true})
 	}
@@ -162,6 +176,8 @@ func (s *Server) handleSplatChar(w http.ResponseWriter, r *http.Request) {
 	switch sub := parts[1]; {
 	case sub == "status" && r.Method == http.MethodGet:
 		s.splatStatus(w, key, charDir)
+	case sub == "brief" && (r.Method == http.MethodGet || r.Method == http.MethodPut):
+		s.splatBrief(w, r, charDir)
 	case sub == "log" && r.Method == http.MethodGet:
 		s.splatLog(w, r, charDir)
 	case sub == "run" && r.Method == http.MethodPost:
@@ -220,6 +236,11 @@ func (s *Server) splatViewers(key, dir string, rep *splat.StatusReport) []map[st
 }
 
 func (s *Server) splatStatus(w http.ResponseWriter, key, charDir string) {
+	if !fileExists(filepath.Join(charDir, "00-brief", "npc.json")) {
+		writeJSON(w, http.StatusOK, map[string]any{"key": key, "pending": true, "runs": splatRuns(charDir),
+			"job": s.splatJob(filepath.Base(charDir))})
+		return
+	}
 	rep, err := splat.InspectStatus(charDir)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -243,22 +264,7 @@ func (s *Server) splatStatus(w http.ResponseWriter, key, charDir string) {
 			steps[st.ID] = t
 		}
 	}
-	type runLog struct {
-		Path     string    `json:"path"`
-		Modified time.Time `json:"modified"`
-		Bytes    int64     `json:"bytes"`
-	}
-	runs := []runLog{}
-	logs, _ := filepath.Glob(filepath.Join(charDir, "runs", "splat-*.log"))
-	for _, l := range logs {
-		if fi, err := os.Stat(l); err == nil {
-			runs = append(runs, runLog{"runs/" + filepath.Base(l), fi.ModTime(), fi.Size()})
-		}
-	}
-	sort.Slice(runs, func(i, j int) bool { return runs[i].Modified.After(runs[j].Modified) })
-	if len(runs) > 15 {
-		runs = runs[:15]
-	}
+	runs := splatRuns(charDir)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"key": key, "status": rep, "step_specs": steps, "checks": checks, "fixes": fixes,
 		"viewers": s.splatViewers(key, charDir, rep), "runs": runs, "job": s.splatJob(rep.ID),
@@ -332,6 +338,11 @@ func (s *Server) splatRun(w http.ResponseWriter, r *http.Request, charDir string
 		writeJSON(w, http.StatusOK, map[string]any{"dry_run": true, "plan": plan})
 		return
 	}
+	s.startSplatJob(w, plan)
+}
+
+// startSplatJob runs a plan in the background (one job per character), logging to runs/ under the character.
+func (s *Server) startSplatJob(w http.ResponseWriter, plan *splat.Plan) {
 	plan.LogRel = splat.NewLogRel(plan.Tool.ID)
 	plan.OwnGroup = true
 	ctx, cancel := context.WithCancel(context.Background())
@@ -361,4 +372,165 @@ func (s *Server) splatRun(w http.ResponseWriter, r *http.Request, charDir string
 		s.splatMu.Unlock()
 	}()
 	writeJSON(w, http.StatusAccepted, s.splatJob(plan.CharID))
+}
+
+var newSplatID = regexp.MustCompile(`^(npc|creature)-[0-9]{3}$`)
+
+// handleSplatNew starts a character the page cannot list yet: static-npc init ID, which takes the approved paintings from the
+// CMS (ID is the CMS id, npc-NNN or creature-NNN; Patch 2026-11-22) and seeds 00-brief/npc.json and the prompts.
+func (s *Server) handleSplatNew(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST {id, walker, creature, name, args, dry_run}")
+		return
+	}
+	var body struct {
+		ID       string   `json:"id"`
+		Walker   bool     `json:"walker"`
+		Creature string   `json:"creature"`
+		Name     string   `json:"name"`
+		Args     []string `json:"args"`
+		DryRun   bool     `json:"dry_run"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad JSON: "+err.Error())
+		return
+	}
+	if !newSplatID.MatchString(body.ID) {
+		writeErr(w, http.StatusBadRequest, "name a new character by its CMS id: npc-NNN or creature-NNN")
+		return
+	}
+	if (body.Creature != "") != strings.HasPrefix(body.ID, "creature-") || body.Walker && body.Creature != "" {
+		writeErr(w, http.StatusBadRequest, "a creature-NNN takes a creature kind; an npc-NNN is static or a walker")
+		return
+	}
+	if fileExists(filepath.Join(s.WorkspaceDir, "00-brief", "npc.json")) {
+		writeErr(w, http.StatusBadRequest, "this workspace is a single character; serve the dagger-characters folder to add one")
+		return
+	}
+	dir := filepath.Join(s.WorkspaceDir, body.ID)
+	if fileExists(filepath.Join(dir, "00-brief", "npc.json")) {
+		writeErr(w, http.StatusConflict, body.ID+" already exists")
+		return
+	}
+	args := []string{}
+	if body.Walker {
+		args = append(args, "--walker")
+	}
+	if body.Creature != "" {
+		args = append(args, "--creature", body.Creature)
+	}
+	if body.Name != "" {
+		args = append(args, "--name", body.Name)
+	}
+	args = append(args, body.Args...)
+	plan, err := splat.PlanRun(s.RepoRoot, dir, "init", splat.RunOptions{ExtraArgs: args})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.DryRun {
+		writeJSON(w, http.StatusOK, map[string]any{"dry_run": true, "plan": plan})
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o755); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.startSplatJob(w, plan)
+}
+
+type splatRunLog struct {
+	Path     string    `json:"path"`
+	Modified time.Time `json:"modified"`
+	Bytes    int64     `json:"bytes"`
+}
+
+// splatRuns lists the character's Studio run logs, newest first (at most 15).
+func splatRuns(charDir string) []splatRunLog {
+	runs := []splatRunLog{}
+	logs, _ := filepath.Glob(filepath.Join(charDir, "runs", "splat-*.log"))
+	for _, l := range logs {
+		if fi, err := os.Stat(l); err == nil {
+			runs = append(runs, splatRunLog{"runs/" + filepath.Base(l), fi.ModTime(), fi.Size()})
+		}
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].Modified.After(runs[j].Modified) })
+	if len(runs) > 15 {
+		runs = runs[:15]
+	}
+	return runs
+}
+
+var briefName = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.(txt|json)$`)
+
+// splatBrief reads (GET) or writes (PUT {name, text}) the hand-edited files in 00-brief: npc.json and the prompts static-npc
+// takes (clay-*.txt, orbit.txt, rings.json). Each prompt says whether it is still 021's template, which static-npc refuses.
+func (s *Server) splatBrief(w http.ResponseWriter, r *http.Request, charDir string) {
+	brief := filepath.Join(charDir, "00-brief")
+	tmpl := ""
+	if rd := splat.LocateRepos(s.RepoRoot, charDir).RustyDagger; rd != "" {
+		tmpl = filepath.Join(rd, "authoring", "tools", "people", "splat", "static-npc", "templates")
+	}
+	if r.Method == http.MethodPut {
+		var body struct {
+			Name string `json:"name"`
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "bad JSON: "+err.Error())
+			return
+		}
+		if !briefName.MatchString(body.Name) || !fileExists(filepath.Join(brief, body.Name)) {
+			writeErr(w, http.StatusBadRequest, "not a 00-brief file: "+body.Name)
+			return
+		}
+		if strings.HasSuffix(body.Name, ".json") && !json.Valid([]byte(body.Text)) {
+			writeErr(w, http.StatusBadRequest, body.Name+" is not valid JSON")
+			return
+		}
+		if s.splatRunning(filepath.Base(charDir)) {
+			writeErr(w, http.StatusConflict, "a step is running; save the brief when it has finished")
+			return
+		}
+		p := filepath.Join(brief, body.Name)
+		tmp := p + ".tmp"
+		if err := os.WriteFile(tmp, []byte(body.Text), 0o644); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	type file struct {
+		Name     string `json:"name"`
+		Text     string `json:"text"`
+		Template bool   `json:"template"` // byte-identical to static-npc's template (021's): edit it for this character
+	}
+	files := []file{}
+	entries, _ := os.ReadDir(brief)
+	for _, e := range entries {
+		if e.IsDir() || !briefName.MatchString(e.Name()) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(brief, e.Name()))
+		if err != nil {
+			continue
+		}
+		f := file{Name: e.Name(), Text: string(b)}
+		if tmpl != "" {
+			if t, err := os.ReadFile(filepath.Join(tmpl, e.Name())); err == nil && bytes.Equal(t, b) {
+				f.Template = true
+			}
+		}
+		files = append(files, f)
+	}
+	sort.Slice(files, func(i, j int) bool { // npc.json first, then the prompts by name
+		if (files[i].Name == "npc.json") != (files[j].Name == "npc.json") {
+			return files[i].Name == "npc.json"
+		}
+		return files[i].Name < files[j].Name
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"files": files, "templates": tmpl})
 }

@@ -497,6 +497,69 @@ def mannequin_from_scaffold(
     }
 
 
+STICK_KEYS = {"neck": "neck", "rsho": "r_shoulder", "relb": "r_elbow", "rwri": "r_wrist", "lsho": "l_shoulder", "lelb": "l_elbow",
+              "lwri": "l_wrist", "rhip": "r_hip", "rkne": "r_knee", "rank": "r_ankle", "lhip": "l_hip", "lkne": "l_knee", "lank": "l_ankle"}
+
+
+def mannequin_from_stick(
+    stick_json: Path,
+    rig_report: Path | None = None,
+    *,
+    pitch_deg: float = DEFAULT_PITCH,
+    hands: str = "relaxed",
+) -> dict[str, Any]:
+    """A static NPC's mannequin from rusty-dagger static_rig.py's stick (02-guide/wip/orbit-guide/fit-static.json).
+
+    The static route's scaffold is a short chain (Hips..Head and the hands, no arm or leg bones), so the scaffold import would guess
+    the limbs. The stick has them all, in metres on the mesh's floor, with the hands where npc.json "hands" puts them and the figure
+    already turned to the paintings' view (scaffold.json "view_yaw"), which is what the old Blender guide drew (npc-018, 2026-12-04).
+    """
+    st = json.loads(Path(stick_json).read_text(encoding="utf-8"))
+    sj = {k: np.asarray(v, dtype=np.float64) for k, v in (st.get("joints") or {}).items()}
+    missing = [k for k in STICK_KEYS if k not in sj]
+    if missing:
+        raise SystemExit(f"{stick_json}: stick lacks {', '.join(missing)}")
+    rep = json.loads(Path(rig_report).read_text(encoding="utf-8")) if rig_report and Path(rig_report).is_file() else {}
+    places = {k: np.asarray(v, dtype=np.float64) for k, v in (rep.get("joint_places") or {}).items()}
+    height = float(rep.get("height_m") or 0) or float(max(v[1] for v in sj.values())) / 0.81   # the neck sits near 0.81 of the height
+    yaw = math.radians(float(rep.get("view_yaw") or 0.0))
+    fwd = np.array([math.sin(yaw), 0.0, math.cos(yaw)])
+    k = FIGURE_HEIGHT_M / max(height, 1e-4)
+    hip_mid = 0.5 * (sj["rhip"] + sj["lhip"])
+    origin = np.array([hip_mid[0], 0.0, hip_mid[2]])
+
+    def map_pt(pt: np.ndarray) -> list[float]:
+        return [round(float(x), 4) for x in (pt - origin) * k]
+
+    head = places.get("Head", sj["neck"] + [0, 0.1, 0])
+    joints = {name: map_pt(sj[key]) for key, name in STICK_KEYS.items()}
+    joints["head"] = map_pt(head + np.array([0.0, 0.07, 0.0]))
+    for side in ("r", "l"):
+        ank = sj[f"{side}ank"]
+        joints[f"{side}_toe"] = map_pt(ank + np.array([0.0, -0.05, 0.0]) + 0.12 * fwd)
+    framing = dict(DEFAULT_FRAMING)
+    framing["pitch_deg"] = float(pitch_deg)
+    return {
+        "spec": MANNEQUIN_SPEC,
+        "archetype": "humanoid",
+        "source": f"stick:{Path(stick_json).name}" + (f" view_yaw {rep.get('view_yaw')}" if rep.get("view_yaw") else ""),
+        "height_m": round(height, 4),
+        "hands": hands,
+        "joints": joints,
+        "proportions": dict(DEFAULT_PROPORTIONS),
+        "framing": framing,
+        "primitives": [],
+    }
+
+
+def _short_chain(scaffold_glb: Path) -> bool:
+    """True for static_rig.py's short chain: a skin with no arm bones."""
+    raw = Path(scaffold_glb).read_bytes()
+    g = json.loads(raw[20 : 20 + struct.unpack("<I", raw[12:16])[0]])
+    names = {g["nodes"][j].get("name", "") for sk in g.get("skins", []) for j in sk["joints"]}
+    return "LeftArm" not in names and "LeftForeArm" not in names
+
+
 def validate_mannequin(doc: dict[str, Any]) -> dict[str, Any]:
     """Normalize & validate a mannequin.json dict, filling defaults cleanly."""
     out = {
@@ -915,6 +978,7 @@ def main(argv: list[str] | None = None) -> int:
     p_b.add_argument("--preset", default=None, help=f"Built-in preset ({', '.join(PRESETS)})")
     p_b.add_argument("--template", default=None, help="Existing template ID under templates/")
     p_b.add_argument("--from-scaffold", nargs="?", const="auto", default=None, help="Import joints from a rigged scaffold.glb (omit path to auto-detect under char_dir)")
+    p_b.add_argument("--from-stick", nargs="?", const="auto", default=None, help="Import a static NPC's limbs from static_rig.py's stick (02-guide/wip/orbit-guide/fit-static.json; the default when the scaffold is the short chain)")
     p_b.add_argument("--pitch", type=float, default=DEFAULT_PITCH)
     p_b.add_argument("--hands", choices=HAND_MODES, default=None)
     p_b.add_argument("--spread-arms", type=float, default=0.0)
@@ -960,7 +1024,13 @@ def main(argv: list[str] | None = None) -> int:
         elif (char_dir / "rig/scaffold.glb").is_file():
             doc = mannequin_from_scaffold(char_dir / "rig/scaffold.glb", pitch_deg=args.pitch, hands=args.hands or "open")
         elif (char_dir / "02-guide/scaffold/scaffold.glb").is_file():
-            doc = mannequin_from_scaffold(char_dir / "02-guide/scaffold/scaffold.glb", pitch_deg=args.pitch, hands=args.hands or "open")
+            scaf = char_dir / "02-guide/scaffold/scaffold.glb"
+            stick = char_dir / "02-guide/wip/orbit-guide/fit-static.json"
+            if args.from_stick or (_short_chain(scaf) and stick.is_file()):   # a static NPC: the limbs come from the stick
+                doc = mannequin_from_stick(Path(args.from_stick) if args.from_stick and args.from_stick != "auto" else stick,
+                                           char_dir / "02-guide/scaffold/scaffold.json", pitch_deg=args.pitch, hands=args.hands or "relaxed")
+            else:
+                doc = mannequin_from_scaffold(scaf, pitch_deg=args.pitch, hands=args.hands or "open")
         elif (char_dir / "generation.json").is_file():
             gen = json.loads((char_dir / "generation.json").read_text(encoding="utf-8"))
             tid = (gen.get("template") or {}).get("id")

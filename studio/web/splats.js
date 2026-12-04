@@ -14,7 +14,10 @@
     filter: "",
     selected: null, // the character's key (its folder name)
     detail: null, // GET api/splat/KEY/status
-    panel: "steps", // steps | tools | viewer | runs
+    panel: "steps", // steps | brief | tools | viewer | runs
+    brief: null, // GET api/splat/KEY/brief: the 00-brief files
+    briefDirty: {}, // name -> edited text not yet saved
+    newForm: null, // { id, route, creature, name, args, plan, error }: a new character's init
     composer: null, // { kind, tool, args, gpu, legacy, plan, error }
     viewer: 0,
     logPath: null,
@@ -82,6 +85,7 @@
   async function loadCharacters() {
     const data = await apiJson("api/splat/characters");
     st.characters = data.characters || [];
+    if (st.newForm) { renderList(); renderNew(); return st.characters; }
     if (!st.selected || !st.characters.some((c) => c.key === st.selected)) {
       st.selected = st.characters.find((c) => !c.legacy)?.key || st.characters[0]?.key || null;
       st.composer = null;
@@ -102,6 +106,10 @@
       st.detail = await apiJson(`api/splat/${key()}/status`);
       const job = st.detail.job;
       if (job?.running && !st.logPath) st.logPath = job.log_path;
+      st.brief = null;
+      if (!st.detail.pending) {
+        try { st.brief = await apiJson(`api/splat/${key()}/brief`); } catch { st.brief = null; }
+      } else st.panel = "runs";
     }
     renderDetail();
     syncPolling();
@@ -271,25 +279,134 @@
       </div>`;
   }
 
+  // --- a new character: static-npc init ID, from the CMS's approved paintings ---
+
+  function openNew() {
+    st.newForm = { id: "", route: "static", creature: "quadruped", name: "", args: "", plan: null, error: null };
+    st.selected = null;
+    if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
+    renderList();
+    renderNew();
+    $("splat-new-id")?.focus();
+  }
+
+  async function submitNew(dryRun) {
+    const f = st.newForm;
+    let args;
+    try { args = splitArgs(f.args); } catch (err) { f.error = err.message; renderNew(); return; }
+    const body = { id: f.id.trim(), name: f.name.trim(), args, dry_run: dryRun, walker: f.route === "walker",
+      creature: f.route === "creature" ? f.creature : "" };
+    try {
+      const res = await apiJson("api/splat/new", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (dryRun) { f.plan = res.plan; f.error = null; renderNew(); return; }
+      toast(`Started init for ${body.id}`);
+      st.newForm = null;
+      st.selected = body.id;
+      st.logPath = res.log_path;
+      st.panel = "runs";
+      await loadCharacters();
+    } catch (err) {
+      f.error = String(err.message || err); f.plan = null; renderNew();
+    }
+  }
+
+  function renderNew() {
+    const mainEl = $("splat-main");
+    const f = st.newForm;
+    if (!mainEl || !f) return;
+    const cmd = f.plan ? f.plan.command.map(quoteArg).join(" ") : "";
+    const routes = [["static", "static NPC (stands in place)"], ["walker", "walker"], ["creature", "creature (not a humanoid)"]];
+    mainEl.innerHTML = `
+      <div class="splat-head"><div class="splat-head-title"><h2>New character</h2></div>
+        <div class="small muted">static-npc init: makes the stage folders, takes the approved front (and back) from the CMS and seeds
+        00-brief (npc.json and 021's prompts, to edit on the Brief tab before keys and clay).</div></div>
+      <div class="splat-panel-body"><div class="tool-card sp-composer">
+        <label class="sp-field">CMS id <input id="splat-new-id" class="mono" type="text" value="${esc(f.id)}" placeholder="npc-NNN or creature-NNN" spellcheck="false" /></label>
+        <div class="sp-row sp-left">
+          <label class="splat-ctl">Route <select id="splat-new-route">${routes.map(([v, l]) => `<option value="${v}"${f.route === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+          ${f.route === "creature" ? `<label class="splat-ctl">Kind <select id="splat-new-kind">${["quadruped", "spider", "ghost", "flyer", "biped"].map((k) => `<option${f.creature === k ? " selected" : ""}>${k}</option>`).join("")}</select></label>` : ""}
+          <label class="splat-ctl">Name <input id="splat-new-name" type="text" value="${esc(f.name)}" placeholder="short name (optional)" /></label>
+        </div>
+        <label class="sp-field">More arguments <input id="splat-new-args" class="mono" type="text" value="${esc(f.args)}" placeholder="[--from DIR] [--back-required]" spellcheck="false" /></label>
+        <div class="sp-row sp-left">
+          <button class="btn small" data-act="new-dry">Dry run</button>
+          <button class="btn small primary" data-act="new-run">Init</button>
+          <button class="btn small" data-act="new-cancel">Cancel</button>
+        </div>
+        ${f.error ? `<p class="sp-err small">${esc(f.error)}</p>` : ""}
+        ${f.plan ? `<pre class="splat-code">cd ${esc(f.plan.work_dir)}\n${esc(cmd)}</pre>` : ""}
+      </div></div>`;
+    const bind = (id, k, rerender) => { const el = $(id); if (el) el[rerender ? "onchange" : "oninput"] = () => { f[k] = el.value; if (rerender) renderNew(); }; };
+    bind("splat-new-id", "id"); bind("splat-new-name", "name"); bind("splat-new-args", "args");
+    bind("splat-new-route", "route", true); bind("splat-new-kind", "creature", true);
+    mainEl.querySelectorAll("[data-act]").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.act === "new-dry") submitNew(true);
+        else if (b.dataset.act === "new-run") submitNew(false);
+        else { st.newForm = null; loadCharacters(); }
+      };
+    });
+  }
+
+  // --- the brief: 00-brief/npc.json and the prompts, edited for each character ---
+
+  function briefHtml() {
+    const b = st.brief;
+    if (!b) return `<p class="muted">No 00-brief files.</p>`;
+    return `
+      <p class="small muted">The settings and prompts static-npc reads: npc.json (hosts, sizes, hands, skirt…) and the prompts for clay
+      (clay-*.txt), the orbit clip (orbit.txt) and the repaint rings (rings.json). init copies 021's; static-npc refuses a prompt still
+      identical to it. Write them for this character from its paintings.</p>
+      ${b.files.map((f) => {
+        const dirty = Object.prototype.hasOwnProperty.call(st.briefDirty, f.name);
+        const text = dirty ? st.briefDirty[f.name] : f.text;
+        const rows = Math.min(24, Math.max(4, text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 150)), 1)));
+        return `
+          <div class="tool-card sp-brief">
+            <div class="sp-row"><strong class="mono">${esc(f.name)}</strong>
+              <span>${f.template ? `<span class="splat-badge st-stale">still 021's template</span> ` : ""}
+              <button class="btn small${dirty ? " primary" : ""}" data-save="${esc(f.name)}"${dirty ? "" : " disabled"}>Save</button></span></div>
+            <textarea class="mono small sp-brief-text" data-brief="${esc(f.name)}" rows="${rows}" spellcheck="false">${esc(text)}</textarea>
+          </div>`;
+      }).join("")}`;
+  }
+
+  async function saveBrief(name) {
+    try {
+      st.brief = await apiJson(`api/splat/${key()}/brief`, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, text: st.briefDirty[name] }) });
+      delete st.briefDirty[name];
+      toast(`Saved 00-brief/${name}`);
+      st.detail = await apiJson(`api/splat/${key()}/status`);
+      renderDetail();
+    } catch (err) {
+      toast(String(err.message || err), true);
+    }
+  }
+
   // --- rendering ---
 
   function renderList() {
     const listEl = $("splat-char-list");
     if (!listEl) return;
     if (!st.characters.length) {
-      listEl.innerHTML = `<div class="splat-empty-side muted small">No splat characters here. Open the Studio on rusty-dagger's
-        <code>local/art/generated/people/dagger-characters</code>, or start one with <code>static-npc init</code>.</div>`;
+      listEl.innerHTML = `<button class="btn small sp-new" id="splat-new-btn" type="button">+ New character</button>
+        <div class="splat-empty-side muted small">No splat characters here. Open the Studio on rusty-dagger's
+        <code>local/art/generated/people/dagger-characters</code> and start one with + New character.</div>`;
+      $("splat-new-btn").onclick = openNew;
       return;
     }
     const f = st.filter.toLowerCase();
     const shown = st.characters.filter((c) => !f || `${c.id} ${c.name || ""} ${c.class}`.toLowerCase().includes(f));
     listEl.innerHTML = `
+      <button class="btn small sp-new${st.newForm ? " primary" : ""}" id="splat-new-btn" type="button">+ New character</button>
       <input id="splat-filter" class="sp-filter" type="search" placeholder="Filter ${st.characters.length}…" value="${esc(st.filter)}" />
       ${shown.map((c) => {
         const active = c.key === st.selected ? " active" : "";
         const dots = (c.steps || []).map((s) => `<span class="splat-dot ${s.done ? "st-done" : ""}" title="${esc(s.id)}"></span>`).join("");
         const state = c.legacy ? `<span class="splat-badge st-stale">old fast route</span>`
-          : c.running ? `<span class="splat-badge st-running">running</span>`
+          : c.running ? `<span class="splat-badge st-running">running${c.pending ? " init" : ""}</span>`
+          : c.pending ? `<span class="splat-badge st-failed">init did not finish</span>`
           : c.shipped ? `<span class="splat-badge st-done">shipped</span>`
           : c.next ? `<span class="splat-badge">next: ${esc(c.next)}</span>` : "";
         return `
@@ -304,6 +421,7 @@
             </div>
           </button>`;
       }).join("")}`;
+    $("splat-new-btn").onclick = openNew;
     const fi = $("splat-filter");
     fi.oninput = () => {
       st.filter = fi.value;
@@ -316,6 +434,8 @@
     listEl.querySelectorAll("[data-key]").forEach((btn) => {
       btn.onclick = () => {
         st.selected = btn.dataset.key;
+        st.newForm = null;
+        st.briefDirty = {};
         st.composer = null;
         st.logPath = null;
         st.viewer = 0;
@@ -342,7 +462,9 @@
           <td><button class="btn small${isNext ? " primary" : ""}" data-compose="run" data-tool="${esc(s.id)}">${s.done ? "Rerun…" : "Run…"}</button></td>
         </tr>`;
     }).join("");
+    const tmpl = (st.brief?.files || []).filter((f) => f.template).map((f) => f.name);
     return `
+      ${tmpl.length ? `<p class="sp-warn small">00-brief still has 021's ${esc(tmpl.join(", "))}: write ${tmpl.length > 1 ? "them" : "it"} for this character on the <a href="#" data-panel-link="brief">Brief tab</a> (static-npc refuses a template prompt).</p>` : ""}
       <table class="sp-table">
         <thead><tr><th></th><th>${KIND_LABEL.normal}</th><th>What it does</th><th>Output</th><th></th></tr></thead>
         <tbody>${rows("normal")}</tbody>
@@ -417,6 +539,19 @@
         </div>`;
       return;
     }
+    if (d.pending) {
+      const j = d.job;
+      mainEl.innerHTML = `
+        <div id="splat-top-slot"><div class="splat-head"><div class="splat-head-title"><h2>${esc(st.selected)}</h2>
+          <span class="splat-pill">new</span>
+          ${j?.running ? `<span class="splat-badge st-running">running init · ${esc(ago(j.started))}</span> <button class="btn small warn" data-act="stop">Stop</button>`
+            : `<span class="splat-badge st-failed">no 00-brief/npc.json: init ${j ? (j.ok ? "finished without it" : "failed") : "has not run"}</span>`}</div>
+          <div class="small muted">Its init log is below; fix what it names and start it again with + New character.</div></div></div>
+        <div class="splat-panel-body">${runsHtml()}</div>`;
+      wire(mainEl);
+      fetchLog();
+      return;
+    }
     const s = d.status;
     const cfg = s.config || {};
     const job = d.job;
@@ -439,6 +574,7 @@
       <div class="splat-subbar">
         <div class="seg" id="splat-panel-seg">
           <button data-panel="steps" class="${st.panel === "steps" ? "active" : ""}">Steps</button>
+          <button data-panel="brief" class="${st.panel === "brief" ? "active" : ""}">Brief${(st.brief?.files || []).some((f) => f.template) ? " ●" : ""}</button>
           <button data-panel="tools" class="${st.panel === "tools" ? "active" : ""}">Checks &amp; fixes</button>
           <button data-panel="viewer" class="${st.panel === "viewer" ? "active" : ""}">Viewer</button>
           <button data-panel="runs" class="${st.panel === "runs" ? "active" : ""}">Runs &amp; logs${job?.running ? " ●" : ""}</button>
@@ -451,14 +587,15 @@
       const top = mainEl.querySelector("#splat-top-slot");
       if (top) { top.innerHTML = head; wire(mainEl); return; }
     }
-    // Keep what is being typed in the composer across polls.
-    if (keepViewer && st.composer && document.activeElement?.id === "splat-args-in") {
+    // Keep what is being typed in the composer or the brief across polls.
+    if (keepViewer && (st.composer && document.activeElement?.id === "splat-args-in" || st.panel === "brief")) {
       const top = mainEl.querySelector("#splat-top-slot");
       if (top) { top.innerHTML = head; wire(mainEl); return; }
     }
     const body = st.panel === "tools" ? composerHtml() + toolsHtml()
       : st.panel === "viewer" ? viewerHtml()
       : st.panel === "runs" ? runsHtml()
+      : st.panel === "brief" ? briefHtml()
       : composerHtml() + stepsHtml();
     mainEl.innerHTML = `<div id="splat-top-slot">${head}</div><div class="splat-panel-body">${body}</div>`;
     wire(mainEl);
@@ -469,6 +606,17 @@
     mainEl.querySelectorAll("#splat-panel-seg button").forEach((b) => {
       b.onclick = () => { st.panel = b.dataset.panel; renderDetail(); };
     });
+    mainEl.querySelectorAll("[data-panel-link]").forEach((a) => {
+      a.onclick = (e) => { e.preventDefault(); st.panel = a.dataset.panelLink; renderDetail(); };
+    });
+    mainEl.querySelectorAll("[data-brief]").forEach((t) => {
+      t.oninput = () => {
+        st.briefDirty[t.dataset.brief] = t.value;
+        const btn = mainEl.querySelector(`[data-save="${CSS.escape(t.dataset.brief)}"]`);
+        if (btn) { btn.disabled = false; btn.classList.add("primary"); }
+      };
+    });
+    mainEl.querySelectorAll("[data-save]").forEach((b) => { b.onclick = () => saveBrief(b.dataset.save); });
     mainEl.querySelectorAll("[data-compose]").forEach((b) => {
       b.onclick = () => openComposer(b.dataset.compose, b.dataset.tool);
     });

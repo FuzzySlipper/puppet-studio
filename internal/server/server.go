@@ -77,6 +77,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/vdtm/file/", s.handleVdtmFile)
 	s.mux.HandleFunc("/api/splat/catalog", s.handleSplatCatalog)
 	s.mux.HandleFunc("/api/splat/characters", s.handleSplatCharacters)
+	s.mux.HandleFunc("/api/splat/new", s.handleSplatNew)
 	s.mux.HandleFunc("/api/splat/", s.handleSplatChar)
 	s.mux.HandleFunc("/vendor/", s.handleVendor)
 	s.mux.HandleFunc("/media/", s.handleMedia)

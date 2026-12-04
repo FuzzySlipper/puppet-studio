@@ -117,4 +117,45 @@ func TestSplatRoutesDaggerCharacters(t *testing.T) {
 	if code := splatGet(t, srv, "/api/splat/npc-900/log?path=../00-brief/npc.json", nil); code != 400 {
 		t.Fatalf("log path outside runs/: %d", code)
 	}
+
+	// A new character: static-npc init for a CMS id that has no folder yet; bad ids and existing ones refused.
+	if code := splatPost(t, srv, "/api/splat/new", `{"id":"npc-901","walker":true,"name":"New One","dry_run":true}`, &plan); code != 200 ||
+		!strings.Contains(strings.Join(plan.Plan.Command, " "), "static-npc init npc-901 --walker --name New One") {
+		t.Fatalf("new dry run: %d %v %s", code, plan.Plan.Command, plan.Error)
+	}
+	for body, want := range map[string]int{`{"id":"npc-900"}`: 409, `{"id":"bob"}`: 400, `{"id":"npc-902","creature":"spider"}`: 400} {
+		plan.Error = ""
+		if code := splatPost(t, srv, "/api/splat/new", body, &plan); code != want {
+			t.Fatalf("new %s: %d (want %d) %s", body, code, want, plan.Error)
+		}
+	}
+
+	// The brief: files listed with their template state; a save writes one, invalid JSON and other names refused.
+	tmpl := filepath.Join(rd, "authoring", "tools", "people", "splat", "static-npc", "templates")
+	_ = os.MkdirAll(tmpl, 0o755)
+	_ = os.WriteFile(filepath.Join(tmpl, "orbit.txt"), []byte("021's orbit"), 0o644)
+	_ = os.WriteFile(filepath.Join(walker, "00-brief", "orbit.txt"), []byte("021's orbit"), 0o644)
+	var brief struct {
+		Files []struct {
+			Name     string `json:"name"`
+			Text     string `json:"text"`
+			Template bool   `json:"template"`
+		} `json:"files"`
+	}
+	if code := splatGet(t, srv, "/api/splat/npc-900/brief", &brief); code != 200 || len(brief.Files) != 2 ||
+		brief.Files[0].Name != "npc.json" || !brief.Files[1].Template {
+		t.Fatalf("brief: %d %+v", code, brief.Files)
+	}
+	put := func(body string) int {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/splat/npc-900/brief", bytes.NewBufferString(body)))
+		_ = json.Unmarshal(rec.Body.Bytes(), &brief)
+		return rec.Code
+	}
+	if code := put(`{"name":"orbit.txt","text":"his own orbit"}`); code != 200 || brief.Files[1].Template || brief.Files[1].Text != "his own orbit" {
+		t.Fatalf("brief save: %d %+v", code, brief.Files)
+	}
+	if put(`{"name":"npc.json","text":"{bad"}`) != 400 || put(`{"name":"../x.txt","text":"x"}`) != 400 {
+		t.Fatal("brief must refuse invalid JSON and names outside 00-brief")
+	}
 }

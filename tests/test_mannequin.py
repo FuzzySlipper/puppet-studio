@@ -322,3 +322,24 @@ def test_hand_parts_split_skin_sample_and_sculpted_meshes():
         V_str, N_str, F_str, b_str, w_str, fb_str, bm_str, hm_str, joints, bone_names,
     )
     assert len(V_s) == 5 and len(F_s) == 3  # 1 straddling tri split cleanly into 3 non-straddling tris
+
+
+def test_static_npc_mannequin_comes_from_the_stick(tmp_path: Path):
+    """A static NPC's short-chain scaffold has no limbs: the stick from static_rig.py gives them (npc-018, 2026-12-04)."""
+    from puppet_studio.mannequin import mannequin_from_stick, render_mannequin_gate
+
+    stick = {"joints": {
+        "neck": [0.0, 1.393, 0.0], "rsho": [-0.167, 1.316, -0.03], "relb": [-0.231, 1.07, -0.093], "rwri": [-0.257, 0.823, -0.148],
+        "rhip": [-0.089, 0.808, -0.016], "rkne": [-0.098, 0.428, -0.017], "rank": [-0.098, 0.08, -0.017],
+        "lsho": [0.167, 1.316, 0.03], "lelb": [0.232, 1.116, 0.099], "lwri": [0.258, 0.916, 0.161],
+        "lhip": [0.089, 0.808, 0.016], "lkne": [0.098, 0.428, 0.017], "lank": [0.098, 0.08, 0.017]}}
+    (tmp_path / "fit-static.json").write_text(json.dumps(stick))
+    (tmp_path / "scaffold.json").write_text(json.dumps({"height_m": 1.78, "view_yaw": -10, "joint_places": {"Head": [0, 1.531, 0]}}))
+    doc = mannequin_from_stick(tmp_path / "fit-static.json", tmp_path / "scaffold.json", pitch_deg=0)
+    j = doc["joints"]
+    assert doc["source"].startswith("stick:") and doc["framing"]["pitch_deg"] == 0
+    assert j["r_wrist"][1] < j["r_elbow"][1] < j["r_shoulder"][1]          # arms hang
+    assert j["head"][1] > j["neck"][1] > j["r_hip"][1] > j["r_knee"][1] > j["r_ankle"][1]
+    assert abs(j["r_hip"][0] + j["l_hip"][0]) < 1e-6                       # centred on the hips
+    gate = render_mannequin_gate(doc, tmp_path / "check.png", tmp_path / "gate.json")
+    assert gate["gate"] == "pass" and gate["clipped_pixels"] == 0
