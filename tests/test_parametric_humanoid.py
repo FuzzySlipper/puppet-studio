@@ -1,0 +1,153 @@
+"""Tests for the zero-Blender parametric humanoid proxy generator and pipeline integration."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from puppet_studio.mannequin import mannequin_from_preset, make_ortho_camera
+from puppet_studio.orbit_vdtm import OrbitVDTMProxy, export_rvdtm, load_glb_trimesh
+from puppet_studio.parametric_proxy import (
+    DEFAULT_SLIDERS,
+    format_slider_diff,
+    generate_parametric_proxy,
+    parse_slider_overrides,
+    rasterize_silhouette_mask,
+)
+
+
+def _write_minimal_mannequin(char_dir: Path) -> Path:
+    m_doc = mannequin_from_preset("humanoid-neutral", hands="relaxed")
+    g_dir = char_dir / "orbit" / "guide"
+    g_dir.mkdir(parents=True, exist_ok=True)
+    m_path = g_dir / "mannequin.json"
+    m_path.write_text(json.dumps(m_doc, indent=2) + "\n")
+    return m_path
+
+
+def test_parse_slider_overrides_and_diff():
+    ov = parse_slider_overrides(["pauldron_bulk=0.045,chest_width=0.02", "hand_scale=0.92"])
+    assert ov["pauldron_bulk"] == pytest.approx(0.045)
+    assert ov["chest_width"] == pytest.approx(0.02)
+    assert ov["hand_scale"] == pytest.approx(0.92)
+
+    sliders = dict(DEFAULT_SLIDERS)
+    sliders.update(ov)
+    changed, lines, edit_cmd = format_slider_diff(sliders, char_dir_str="chars/knight")
+    assert set(changed.keys()) == {"pauldron_bulk", "chest_width", "hand_scale"}
+    assert "--set pauldron_bulk=0.0450" in edit_cmd
+    assert "--set hand_scale=0.9200" in edit_cmd
+    assert len(lines) == 3
+
+    with pytest.raises(ValueError, match="Unknown parametric slider"):
+        parse_slider_overrides(["not_a_real_slider=0.1"])
+
+
+def test_generate_parametric_proxy_no_fit_and_slider_effect(tmp_path: Path):
+    c_base = tmp_path / "base"
+    c_armor = tmp_path / "armor"
+    m_base = json.loads(_write_minimal_mannequin(c_base).read_text())
+    _write_minimal_mannequin(c_armor)
+
+    rep_base = generate_parametric_proxy(c_base, fit=False, subdiv=1)
+    assert rep_base["mode"] == "parametric"
+    assert rep_base["verts"] > 5000
+    assert rep_base["tris"] > 10000
+
+    parts = json.loads((c_base / "orbit" / "vdtm" / "parametric_parts.json").read_text())
+    V_base, F_base = load_glb_trimesh(Path(rep_base["proxy_glb"]), weld_tol=0.0)
+    pids = np.asarray(parts["tri_part_ids"], dtype=np.int32)
+    assert len(pids) == len(F_base)
+    # Must contain all 4 semantic partitions: body(0), head(1), hand_r(2), hand_l(3)
+    for code in (0, 1, 2, 3):
+        assert int((pids == code).sum()) > 100
+
+    # Zero drift on canonical joints vs mannequin.json
+    for jname, jpos in m_base["joints"].items():
+        assert np.allclose(parts["joints"][jname], jpos, atol=1e-4)
+
+    # All 6 analytic sockets present
+    sock_names = {s["name"] for s in parts["sockets"]}
+    assert sock_names == {"weapon_r", "weapon_l", "head_attach", "shoulder_r", "shoulder_l", "back_attach"}
+
+    # Explicit sliders visibly widen chest/pauldrons and record cleanly in proxy_params.json
+    rep_armor = generate_parametric_proxy(
+        c_armor,
+        fit=False,
+        subdiv=1,
+        set_overrides=["pauldron_bulk=0.055", "chest_width=0.045", "bust_depth=0.035"],
+    )
+    V_armor, _ = load_glb_trimesh(Path(rep_armor["proxy_glb"]), weld_tol=0.0)
+    sh_base = V_base[(V_base[:, 1] > 1.22) & (V_base[:, 1] < 1.44)]
+    sh_armor = V_armor[(V_armor[:, 1] > 1.22) & (V_armor[:, 1] < 1.44)]
+    assert (sh_armor[:, 0].max() - sh_armor[:, 0].min()) > (sh_base[:, 0].max() - sh_base[:, 0].min()) + 0.03
+    assert sh_armor[:, 2].max() > sh_base[:, 2].max() + 0.02
+    assert set(rep_armor["changed"].keys()) == {"pauldron_bulk", "chest_width", "bust_depth"}
+
+
+def test_parametric_proxy_skips_wrist_slicing_and_packs_rvdtm(tmp_path: Path):
+    char_dir = tmp_path / "hero_param"
+    m_doc = json.loads(_write_minimal_mannequin(char_dir).read_text())
+    rep = generate_parametric_proxy(char_dir, fit=False, subdiv=1)
+    V_rest, F_rest = load_glb_trimesh(Path(rep["proxy_glb"]), weld_tol=0.0)
+
+    # Create a tiny calibrated 4-view synthetic bank directly from the parametric silhouette
+    g_dir = char_dir / "orbit" / "guide"
+    b_dir = char_dir / "orbit" / "bank"
+    (b_dir / "cutouts").mkdir(parents=True, exist_ok=True)
+    target = np.array([0.0, 0.88, 0.0], dtype=np.float64)
+    ortho = 2.05
+    cams = []
+    sample_frames = [0, 18, 36, 54]
+    for f, az in zip(sample_frames, (0.0, -90.0, -180.0, -270.0)):
+        cam = make_ortho_camera(az, 10.0, target, ortho)
+        cam["frame"] = f
+        cams.append(cam)
+        mask = rasterize_silhouette_mask(V_rest, F_rest, cam, 128)
+        rgba = np.zeros((128, 128, 4), dtype=np.uint8)
+        rgba[mask] = [180, 145, 115, 255]
+        Image.fromarray(rgba, "RGBA").save(b_dir / "cutouts" / f"f{f:02d}.png")
+
+    (g_dir / "cameras.json").write_text(json.dumps({
+        "frames": 73,
+        "size": 128,
+        "pitch_deg": 10.0,
+        "target": target.tolist(),
+        "ortho_scale": ortho,
+        "cameras": cams,
+    }, indent=2) + "\n")
+    (b_dir / "manifest.json").write_text(json.dumps({
+        "guide_dir": str(g_dir),
+        "joints_m": m_doc["joints"],
+        "pitch_deg": 10.0,
+        "target": target.tolist(),
+        "ortho_scale": ortho,
+        "sample_frames": sample_frames,
+        "facing_frames": {"front": 0, "right": 18, "back": 36, "left": 54},
+    }, indent=2) + "\n")
+
+    # Verify OrbitVDTMProxy preserves exact canonical mesh & joints with zero drift
+    vdir = char_dir / "orbit" / "vdtm"
+    proxy = OrbitVDTMProxy(b_dir, vdir / "proxy.glb", tex_res=128, depth_res=128, cache_align=vdir / "aligned_mesh.npz")
+    assert proxy.parametric_tri_part_ids is not None
+    assert len(proxy.V_rest) == len(V_rest)
+    assert len(proxy.F) == len(F_rest)
+    for jname, jpos in m_doc["joints"].items():
+        assert np.allclose(proxy.rest_joints[jname], jpos, atol=1e-4)
+
+    # Pack .rvdtm and verify zero-slicing vertex preservation + exact hand slots & sockets
+    out_rvdtm = char_dir / "hero_param.rvdtm"
+    pack_rep = export_rvdtm(
+        char_dir,
+        out_path=out_rvdtm,
+        clips=("idle",),
+        max_tex_dim=128,
+        include_face=False,
+    )
+    assert out_rvdtm.is_file()
+    assert pack_rep["vertices"] == len(V_rest)   # ZERO extra vertices from wrist slicing!
+    assert pack_rep["triangles"] == len(F_rest)  # ZERO extra triangles from wrist slicing!

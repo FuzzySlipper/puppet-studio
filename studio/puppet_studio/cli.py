@@ -261,8 +261,13 @@ def main(argv: list[str] | None = None) -> int:
     o_rig = osub.add_parser("vdtm-rig", help="Change the rig an existing VDTM proxy is skinned with (no GPU)")
     o_rig.add_argument("char_dir", type=Path)
     o_rig.add_argument("--rig", required=True, choices=("humanoid", "winged_biped", "quadruped"))
-    o_vp = osub.add_parser("vdtm-proxy", help="Generate a fast ~20-35s 4-view Hunyuan3D-2mv proxy mesh + uniform voxel remesh from the orbit cutouts")
+    o_vp = osub.add_parser("vdtm-proxy", help="Generate a VDTM proxy mesh: either controlled --parametric (zero-Blender Three.js + multi-view slider fit) or 4-view Hunyuan3D-2mv")
     o_vp.add_argument("char_dir", type=Path)
+    o_vp.add_argument("--parametric", action="store_true", help="Build a controlled parametric humanoid proxy from mannequin.json (zero Blender, zero GPU, exact part tags & hand-editable sliders)")
+    o_vp.add_argument("--no-fit", action="store_true", help="With --parametric: skip silhouette slider optimization and build directly from defaults / --params / --set")
+    o_vp.add_argument("--params", type=Path, default=None, help="With --parametric: load starting slider values from a proxy_params.json file")
+    o_vp.add_argument("--set", dest="set_sliders", action="append", default=None, metavar="KEY=VAL", help="With --parametric: override slider(s) explicitly (repeatable, e.g. --set pauldron_bulk=0.04 --set chest_width=0.02)")
+    o_vp.add_argument("--subdiv", type=int, default=1, help="With --parametric: Catmull-Clark subdivision levels (default: 1)")
     o_vp.add_argument("--rig", default=None, choices=("humanoid", "winged_biped", "quadruped"), help="Rig to skin this proxy with (kept from the last proxy when omitted; defaults to the orbit guide's)")
     o_vp.add_argument("--comfy", default=os.environ.get("PUPPET_STUDIO_COMFY"), help="ComfyUI host:port with Hunyuan3D-2mv nodes")
     o_vp.add_argument("--seed", type=int, default=42)
@@ -779,8 +784,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.restore_first_pass:
                     print(json.dumps(orbit_vdtm_rig.restore_first_pass(args.char_dir), indent=2))
                     return 0
-                if not args.comfy and (args.refine or args.refine_only or not args.remesh_only):
-                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY), or --remesh-only")
+                if not args.comfy and (args.refine or args.refine_only or (not args.remesh_only and not args.parametric)):
+                    parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY), --parametric, or --remesh-only")
                 if args.refine_only:
                     rep = orbit_vdtm_rig.refine_orbit_on_proxy(args.char_dir, args.comfy, seed=args.refine_seed)
                     print(json.dumps(rep, indent=2))
@@ -788,19 +793,30 @@ def main(argv: list[str] | None = None) -> int:
 
                 prev_json = args.char_dir / "orbit" / "vdtm" / "proxy.json"
                 keep_rig = args.rig or (json.loads(prev_json.read_text()).get("rig") if prev_json.exists() else None)
-                rep = orbit_vdtm.generate_proxy_mesh(
-                    args.char_dir,
-                    args.comfy,
-                    seed=args.seed,
-                    steps=args.steps,
-                    resolution=args.resolution,
-                    target_tris=args.tris,
-                    voxel_div=args.voxel_div,
-                    thicken=args.thicken,
-                    pitch_correct=not args.no_pitch_correct,
-                    four_view=not args.two_view,
-                    remesh_only=args.remesh_only,
-                )
+                if args.parametric:
+                    from . import parametric_proxy
+
+                    rep = parametric_proxy.generate_parametric_proxy(
+                        args.char_dir,
+                        params_path=args.params,
+                        set_overrides=args.set_sliders,
+                        fit=not args.no_fit,
+                        subdiv=args.subdiv,
+                    )
+                else:
+                    rep = orbit_vdtm.generate_proxy_mesh(
+                        args.char_dir,
+                        args.comfy,
+                        seed=args.seed,
+                        steps=args.steps,
+                        resolution=args.resolution,
+                        target_tris=args.tris,
+                        voxel_div=args.voxel_div,
+                        thicken=args.thicken,
+                        pitch_correct=not args.no_pitch_correct,
+                        four_view=not args.two_view,
+                        remesh_only=args.remesh_only,
+                    )
                 if keep_rig:
                     rep["rig"] = orbit_vdtm_rig.set_proxy_rig(args.char_dir, keep_rig)["rig"]
                 if args.refine:

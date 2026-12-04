@@ -447,9 +447,10 @@ def generate_proxy_mesh(
     proxy_glb = vdir / "proxy.glb"
     remesh = remesh_proxy_mesh(raw_glb, proxy_glb, target_tris=target_tris, voxel_div=voxel_div, thicken=thicken)
 
-    # Invalidate any stale alignment cache when regenerating the proxy
+    # Invalidate any stale alignment cache or parametric metadata when regenerating via Hunyuan3D
     (vdir / "aligned_mesh.npz").unlink(missing_ok=True)
     (vdir / "aligned_mesh.json").unlink(missing_ok=True)
+    (vdir / "parametric_parts.json").unlink(missing_ok=True)
 
     rec = {
         "status": "ok",
@@ -1718,8 +1719,57 @@ class OrbitVDTMProxy:
             # A bank drawn on an earlier mannequin of this rig may lack joints the rig now has.
             self.rest_joints = self.rig.complete_joints(self.rest_joints)
 
+        # Check for canonical parametric proxy metadata (`parametric_parts.json` beside `proxy.glb`).
+        # Parametric proxies are generated natively in canonical mannequin coordinates with exact
+        # per-triangle semantic part tags (`0=body, 1=head, 2=hand_r, 3=hand_l`), canonical joints,
+        # and analytic sockets — bypassing alignment drift, joint chasing, and wrist slicing!
+        parts_path = proxy_glb.parent / "parametric_parts.json"
+        self.parametric_parts: dict[str, Any] | None = (
+            json.loads(parts_path.read_text()) if parts_path.is_file() else None
+        )
+        self.parametric_tri_part_ids: np.ndarray | None = None
+        self.parametric_sockets: list[dict[str, Any]] | None = None
+        self.parametric_sliders: dict[str, float] | None = None
+
         # Load or align proxy mesh
-        if cache_align is not None and cache_align.exists():
+        if self.parametric_parts is not None:
+            if cache_align is not None and cache_align.exists():
+                dat = np.load(cache_align)
+                self.V_rest = dat["verts"].astype(np.float64)
+                self.F = dat["faces"].astype(np.int32)
+                self.align_info = json.loads(cache_align.with_suffix(".json").read_text()) if cache_align.with_suffix(".json").exists() else {"mode": "parametric", "scale": 1.0}
+            else:
+                self.V_rest, self.F = load_glb_trimesh(proxy_glb, weld_tol=0.0)
+                # Measure current multi-view silhouette IoU against the bank without moving the mesh
+                from .parametric_proxy import rasterize_silhouette_mask
+                ious = []
+                for f_idx in self.manifest["facing_frames"].values():
+                    cam_f = self.cam_by_f[int(f_idx)]
+                    im_f = Image.open(bank_dir / "cutouts" / f"f{int(f_idx):02d}.png").convert("RGBA").resize((144, 144), Image.BILINEAR)
+                    tgt_m = np.asarray(im_f, dtype=np.uint8)[..., 3] >= 128
+                    prd_m = rasterize_silhouette_mask(self.V_rest, self.F, cam_f, 144)
+                    inter = int(np.count_nonzero(prd_m & tgt_m))
+                    union = int(np.count_nonzero(prd_m | tgt_m))
+                    ious.append(inter / max(union, 1))
+                mean_iou = round(float(np.mean(ious)), 4) if ious else 0.0
+                self.align_info = {
+                    "mode": "parametric",
+                    "scale": 1.0,
+                    "yaw_deg": 0.0,
+                    "translation": [0.0, 0.0, 0.0],
+                    "drift_mm": 0.0,
+                    "mean_iou": mean_iou,
+                }
+                if cache_align is not None:
+                    cache_align.parent.mkdir(parents=True, exist_ok=True)
+                    np.savez(cache_align, verts=self.V_rest.astype(np.float32), faces=self.F.astype(np.int32))
+                    cache_align.with_suffix(".json").write_text(json.dumps(self.align_info, indent=2) + "\n")
+            raw_pids = self.parametric_parts.get("tri_part_ids")
+            if isinstance(raw_pids, list) and len(raw_pids) == len(self.F):
+                self.parametric_tri_part_ids = np.asarray(raw_pids, dtype=np.int32)
+            self.parametric_sockets = self.parametric_parts.get("sockets")
+            self.parametric_sliders = self.parametric_parts.get("sliders")
+        elif cache_align is not None and cache_align.exists():
             dat = np.load(cache_align)
             self.V_rest = dat["verts"].astype(np.float64)
             self.F = dat["faces"].astype(np.int32)
@@ -1738,8 +1788,13 @@ class OrbitVDTMProxy:
 
         # Fit rest joints onto the actual aligned mesh anatomy (e.g., real neck, shoulders, wrists,
         # and boot tips) before skinning, and honor any explicit per-character `joints_override.json`.
+        # Parametric proxies already sit on exact canonical joints — zero joint chasing!
         guide_joints = {k: v.copy() for k, v in self.rest_joints.items()}
-        if hasattr(self.rig, "fit_joints"):
+        if self.parametric_parts is not None and isinstance(self.parametric_parts.get("joints"), dict):
+            for k, v in self.parametric_parts["joints"].items():
+                if k in self.rest_joints and isinstance(v, (list, tuple)) and len(v) == 3:
+                    self.rest_joints[k] = np.array(v, dtype=np.float64)
+        elif hasattr(self.rig, "fit_joints"):
             self.rest_joints = self.rig.fit_joints(self.V_rest, self.rest_joints)
         override_path = proxy_glb.parent / "joints_override.json"
         if override_path.is_file():
@@ -1788,8 +1843,25 @@ class OrbitVDTMProxy:
         self.cloth_looseness: np.ndarray = self.cloth_rig.looseness
         self.cloth_masks: dict[str, np.ndarray] = self.cloth_rig.piece_masks
 
-        # Bone-region triangle masks (`head` vs `body`) for modular shared-guide VDTM swaps
-        self.head_tri_mask, self.body_tri_mask = self.rig.head_split(self.V_rest, self.F, self.bone_ids, self.rest_joints)
+        # Bone-region triangle masks (`head` vs `body`) for modular shared-guide VDTM swaps.
+        # Parametric proxies carry exact per-triangle semantic part labels (`0=body, 1=head, 2=hand_r, 3=hand_l`).
+        if self.parametric_tri_part_ids is not None:
+            pids = self.parametric_tri_part_ids
+            self.head_tri_mask = (pids == 1)
+            self.body_tri_mask = (pids != 1)
+            # Lock disjoint hand vertices cleanly onto their exact forearm bone (zero hip/thigh bleed!)
+            b_to_i = {str(b): i for i, b in enumerate(self.bone_names)}
+            for part_code, bname in ((2, "forearm_r"), (3, "forearm_l")):
+                if bname in b_to_i:
+                    h_tris = self.F[pids == part_code]
+                    if len(h_tris) > 0:
+                        h_vids = np.unique(h_tris)
+                        self.bone_ids[h_vids] = 0
+                        self.bone_ids[h_vids, 0] = b_to_i[bname]
+                        self.bone_w[h_vids] = 0.0
+                        self.bone_w[h_vids, 0] = 1.0
+        else:
+            self.head_tri_mask, self.body_tri_mask = self.rig.head_split(self.V_rest, self.F, self.bone_ids, self.rest_joints)
 
         # Load unbaked H3 orbit cutouts (default all 24 sampled angles, scaled to `tex_res` for fast crisp sampling)
         sample_fs = self.manifest["sample_frames"][::max(1, view_step)]
@@ -2528,31 +2600,54 @@ def export_rvdtm(
         split_hand_triangles,
     )
 
-    # Planar-clip triangles straddling each wrist cut plane so the wrist boundary is a razor-clean
-    # circular loop (zero jagged sawtooth skin triangles) while keeping Baked Open 100% seamless.
-    V_pack, N_pack, F_pack, bids_pack, bw_pack, fb_pack, body_tm, head_tm = slice_mesh_at_wrist_planes(
-        proxy.V_rest,
-        proxy.N_rest,
-        proxy.F,
-        proxy.bone_ids,
-        proxy.bone_w,
-        proxy.fallback_rgb,
-        proxy.body_tri_mask,
-        proxy.head_tri_mask,
-        proxy.rest_joints,
-        proxy.bone_names,
-    )
-    n_v = len(V_pack)
+    if proxy.parametric_tri_part_ids is not None:
+        # Parametric humanoid proxy: exact per-triangle part partitions (`0=body, 1=head, 2=hand_r, 3=hand_l`).
+        # ZERO wrist slicing, ZERO sawtooth seams, ZERO hand-detection heuristics!
+        V_pack = proxy.V_rest
+        N_pack = proxy.N_rest
+        F_pack = proxy.F
+        bids_pack = proxy.bone_ids
+        bw_pack = proxy.bone_w
+        fb_pack = proxy.fallback_rgb
+        pids = proxy.parametric_tri_part_ids
+        body_core_m = (pids == 0)
+        head_only_m = (pids == 1)
+        hand_r_m = (pids == 2)
+        hand_l_m = (pids == 3)
+        collar_m = np.zeros(len(F_pack), dtype=bool)
+        b_map = {str(b): i for i, b in enumerate(proxy.bone_names)}
+        hand_bones = (
+            {"bone_r": b_map["forearm_r"], "bone_l": b_map["forearm_l"]}
+            if ("forearm_r" in b_map and "forearm_l" in b_map)
+            else {}
+        )
+        n_v = len(V_pack)
+    else:
+        # Planar-clip triangles straddling each wrist cut plane so the wrist boundary is a razor-clean
+        # circular loop (zero jagged sawtooth skin triangles) while keeping Baked Open 100% seamless.
+        V_pack, N_pack, F_pack, bids_pack, bw_pack, fb_pack, body_tm, head_tm = slice_mesh_at_wrist_planes(
+            proxy.V_rest,
+            proxy.N_rest,
+            proxy.F,
+            proxy.bone_ids,
+            proxy.bone_w,
+            proxy.fallback_rgb,
+            proxy.body_tri_mask,
+            proxy.head_tri_mask,
+            proxy.rest_joints,
+            proxy.bone_names,
+        )
+        n_v = len(V_pack)
 
-    body_only_m = body_tm & (~head_tm)
-    collar_m = body_tm & head_tm
-    head_only_m = (~body_tm) & head_tm
-    hand_r_all, hand_l_all, hand_bones = split_hand_triangles(
-        V_pack, F_pack, bids_pack, bw_pack, proxy.rest_joints, proxy.bone_names,
-    )
-    hand_r_m = body_only_m & hand_r_all
-    hand_l_m = body_only_m & hand_l_all
-    body_core_m = body_only_m & (~hand_r_m) & (~hand_l_m)
+        body_only_m = body_tm & (~head_tm)
+        collar_m = body_tm & head_tm
+        head_only_m = (~body_tm) & head_tm
+        hand_r_all, hand_l_all, hand_bones = split_hand_triangles(
+            V_pack, F_pack, bids_pack, bw_pack, proxy.rest_joints, proxy.bone_names,
+        )
+        hand_r_m = body_only_m & hand_r_all
+        hand_l_m = body_only_m & hand_l_all
+        body_core_m = body_only_m & (~hand_r_m) & (~hand_l_m)
 
     F_sorted = np.concatenate(
         [F_pack[body_core_m], F_pack[hand_r_m], F_pack[hand_l_m], F_pack[collar_m], F_pack[head_only_m]],
@@ -2759,9 +2854,13 @@ def export_rvdtm(
             )
             _pack_clip_frames(mname, float(mfps), False, mposes)
 
-    # Canonical 3D attachment sockets
+    # Canonical 3D attachment sockets (analytic exact sockets for parametric proxies!)
     rj = proxy.rest_joints
-    sockets = rig.sockets(rj)
+    sockets = (
+        list(proxy.parametric_sockets)
+        if proxy.parametric_sockets
+        else rig.sockets(rj)
+    )
 
     # Optionally embed calibrated straight-on animated face fusion atlas (`orbit/vdtm/face_atlas.png` + `face_calib.json`)
     face_meta: dict[str, Any] | None = None
@@ -2804,9 +2903,26 @@ def export_rvdtm(
         m_doc = json.loads(m_path.read_text()) if m_path.is_file() else {}
         h_turn = float(m_doc.get("hand_turn_deg", 0.0))
         h_m = float(V_pack[:, 1].max() - V_pack[:, 1].min()) if len(V_pack) else 1.72
-        wrist_anchors = compute_wrist_anchors(
-            V_pack, F_pack, body_core_m, hand_r_m, hand_l_m, rj, hand_turn_deg=h_turn,
-        )
+        if proxy.parametric_tri_part_ids is not None:
+            # Analytic exact wrist anchors matching parametric_humanoid.mjs mountHandAtWrist()!
+            h_sc = float((proxy.parametric_sliders or {}).get("hand_scale", 1.0))
+            wrist_anchors = {}
+            for s in ("r", "l"):
+                el = np.asarray(rj[f"{s}_elbow"], dtype=np.float64)
+                wr = np.asarray(rj[f"{s}_wrist"], dtype=np.float64)
+                fa = wr - el
+                fa = fa / max(float(np.linalg.norm(fa)), 1e-8)
+                wrist_anchors[s] = {
+                    "center": wr - (0.014 * h_sc) * fa,
+                    "rx": 0.036 * h_sc,
+                    "rz": 0.029 * h_sc,
+                    "hand_width": 0.102 * h_sc,
+                    "hand_len": 0.162 * h_sc,
+                }
+        else:
+            wrist_anchors = compute_wrist_anchors(
+                V_pack, F_pack, body_core_m, hand_r_m, hand_l_m, rj, hand_turn_deg=h_turn,
+            )
         parts_bin, parts_meta = pack_hand_parts_binary(
             [
                 ("fist", "r", hand_bones["bone_r"]),
