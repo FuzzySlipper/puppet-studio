@@ -12,6 +12,7 @@
     search: "",
     selectedId: null,
     selectedStage: null,
+    lastStripCharId: null,
     detail: null,
     logText: "",
     showLog: false,
@@ -291,12 +292,18 @@
 
     const c = d.concept || {};
     const activeJob = d.active_job?.status === "running" ? d.active_job : null;
-    const selDef = order.find((s) => s.id === st.selectedStage);
+    const selIdx = order.findIndex((s) => s.id === st.selectedStage);
+    const selDef = selIdx >= 0 ? order[selIdx] : null;
+    const prevDef = selIdx > 0 ? order[selIdx - 1] : null;
+    const nextDef = selIdx >= 0 && selIdx < order.length - 1 ? order[selIdx + 1] : null;
     const selInfo = st.selectedStage ? d.stages[st.selectedStage] : null;
     const regSpec = st.stagesRegistry.find((r) => r.def.id === st.selectedStage);
     const cliSnippet = selInfo?.command?.length
       ? selInfo.command.join(" ")
       : `puppet run workspace/${d.id} ${st.selectedStage || "<stage>"}`;
+
+    const prevStrip = main.querySelector(".lin-strip-wrap");
+    const prevStripScroll = prevStrip && st.lastStripCharId === d.id ? prevStrip.scrollLeft : null;
 
     // Build clickable pipeline strip with directional arrows
     const stripHtml = order.map((def, i) => {
@@ -387,6 +394,10 @@
               ${selInfo.error ? `<div class="lin-err-banner">Error: ${esc(selInfo.error)}</div>` : ""}
             </div>
             <div class="lin-stage-actions">
+              <div class="lin-stage-nav" role="group" aria-label="Stage navigation">
+                <button class="btn small" id="lin-prev-stage" ${prevDef ? "" : "disabled"} title="${prevDef ? esc(`Previous stage: ${prevDef.label}`) : "First stage"}">← Prev</button>
+                <button class="btn small" id="lin-next-stage" ${nextDef ? "" : "disabled"} title="${nextDef ? esc(`Next stage: ${nextDef.label}`) : "Last stage"}">Next →</button>
+              </div>
               ${regSpec?.runnable ? `
                 <button class="btn small primary" id="lin-run-stage" ${activeJob ? "disabled" : ""}>Run Stage</button>
                 <button class="btn small" id="lin-run-downstream" ${activeJob ? "disabled" : ""}>Run Downstream</button>
@@ -463,14 +474,42 @@
       ${(d.kind === "splat-character" || d.kind === "hybrid-character") ? renderSplatToolbox(d) : ""}
     `;
 
+    // Center the horizontal stage strip on the currently selected stage
+    const stripWrap = main.querySelector(".lin-strip-wrap");
+    const selBtn = stripWrap?.querySelector(".lin-stage-node.selected");
+    if (stripWrap && selBtn) {
+      if (prevStripScroll !== null) {
+        stripWrap.scrollLeft = prevStripScroll;
+      }
+      const wrapRect = stripWrap.getBoundingClientRect();
+      const btnRect = selBtn.getBoundingClientRect();
+      const btnCenterInStrip = (btnRect.left - wrapRect.left) + stripWrap.scrollLeft + btnRect.width / 2;
+      const targetLeft = btnCenterInStrip - wrapRect.width / 2;
+      const maxScroll = Math.max(0, stripWrap.scrollWidth - stripWrap.clientWidth);
+      const clamped = Math.max(0, Math.min(targetLeft, maxScroll));
+      const smooth = prevStripScroll !== null;
+      requestAnimationFrame(() => {
+        stripWrap.scrollTo({ left: clamped, behavior: smooth ? "smooth" : "auto" });
+      });
+    }
+    st.lastStripCharId = d.id;
+
     // Wire events
+    const goToStage = (stageId) => {
+      if (!stageId || stageId === st.selectedStage) return;
+      st.selectedStage = stageId;
+      st.showLog = false;
+      renderDetail();
+    };
+
     main.querySelectorAll(".lin-stage-node").forEach((b) => {
-      b.onclick = () => {
-        st.selectedStage = b.dataset.stage;
-        st.showLog = false;
-        renderDetail();
-      };
+      b.onclick = () => goToStage(b.dataset.stage);
     });
+
+    const btnPrev = $("lin-prev-stage");
+    if (btnPrev && prevDef) btnPrev.onclick = () => goToStage(prevDef.id);
+    const btnNext = $("lin-next-stage");
+    if (btnNext && nextDef) btnNext.onclick = () => goToStage(nextDef.id);
 
     const btnAdopt = $("lin-btn-adopt");
     if (btnAdopt) {

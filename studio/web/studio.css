@@ -643,6 +643,7 @@ details.settled[open] > summary { margin-bottom: 10px; }
 }
 
 .lin-strip-wrap {
+  position: relative;
   flex-shrink: 0;
   overflow-x: auto;
   padding: 2px 0 6px;
@@ -721,6 +722,14 @@ details.settled[open] > summary { margin-bottom: 10px; }
 .lin-stage-detail-head h3 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
 .lin-stage-detail-head p { margin: 0; }
 .lin-stage-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.lin-stage-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+  margin-right: 2px;
+  border-right: 1px solid var(--border);
+}
 
 .lin-stale-banner {
   margin-top: 6px;
