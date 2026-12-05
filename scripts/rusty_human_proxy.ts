@@ -48,18 +48,37 @@ function getAllArgs(flag: string): string[] {
   return out;
 }
 
-const preset = getArg('--preset', 'mpfb-wayfarer')!;
+const hasArg = (flag: string): boolean => args.indexOf(flag) >= 0;
 const paramsPath = getArg('--params', null);
 const mannequinPath = getArg('--mannequin', null);
-const poseName = getArg('--pose', 'portrait')!;
-const quality = (getArg('--quality', 'medium') || 'medium') as 'low' | 'medium';
-const surfaceMode = (getArg('--surface', 'styled') || 'styled') as 'stick' | 'mannequin' | 'blockout' | 'styled';
+const paramsDoc: Record<string, any> | null =
+  paramsPath && fs.existsSync(paramsPath) ? JSON.parse(fs.readFileSync(paramsPath, 'utf8')) : null;
+
+const preset = hasArg('--preset')
+  ? getArg('--preset', 'mpfb-wayfarer')!
+  : (typeof paramsDoc?.preset === 'string' && paramsDoc.preset ? paramsDoc.preset : 'mpfb-wayfarer');
+const poseArg = hasArg('--pose') ? getArg('--pose', 'portrait')! : null;
+const poseName = poseArg ?? (typeof paramsDoc?.pose === 'string' && paramsDoc.pose ? paramsDoc.pose : 'portrait');
+const poseSpecFromDoc: Record<string, any> | null =
+  !poseArg && paramsDoc?.pose && typeof paramsDoc.pose === 'object' ? paramsDoc.pose : null;
+const quality = (
+  hasArg('--quality')
+    ? getArg('--quality', 'medium') || 'medium'
+    : (paramsDoc?.quality === 'low' || paramsDoc?.quality === 'medium' ? paramsDoc.quality : 'medium')
+) as 'low' | 'medium';
+const surfaceMode = (
+  hasArg('--surface')
+    ? getArg('--surface', 'styled') || 'styled'
+    : (typeof paramsDoc?.proxy_surface === 'string' && paramsDoc.proxy_surface
+      ? paramsDoc.proxy_surface
+      : (typeof paramsDoc?.surface_mode === 'string' && paramsDoc.surface_mode ? paramsDoc.surface_mode : 'styled'))
+) as 'stick' | 'mannequin' | 'blockout' | 'styled';
 const outPath = getArg('--out', null);
 const partsOut = getArg('--parts-out', null);
 const solidify = !args.includes('--no-solidify');
 const setArgs = getAllArgs('--set');
 
-// 1. Assemble parameters & stance overrides
+// 1. Assemble parameters & stance/pose overrides
 const params: Record<string, unknown> = { ...presetParams(preset) };
 let stanceOverrides: Record<string, number> | null = null;
 
@@ -70,21 +89,26 @@ if (mannequinPath && fs.existsSync(mannequinPath)) {
   }
 }
 
-if (paramsPath && fs.existsSync(paramsPath)) {
-  const doc = JSON.parse(fs.readFileSync(paramsPath, 'utf8'));
-  const rawParams = doc.params || doc.sliders || doc;
+if (paramsDoc) {
+  const rawParams = paramsDoc.params || paramsDoc.sliders || paramsDoc;
   if (rawParams && typeof rawParams === 'object') {
     for (const [k, v] of Object.entries(rawParams)) {
       if (k.startsWith('stance.')) {
         stanceOverrides = stanceOverrides || {};
         stanceOverrides[k.slice(7)] = Number(v);
       } else if (PARAM_BY_ID.has(k)) {
-        params[k] = v;
+        const def = PARAM_BY_ID.get(k);
+        if (def?.kind === 'range') {
+          const nv = Number(v);
+          if (Number.isFinite(nv)) params[k] = Math.max(def.min, Math.min(def.max, nv));
+        } else {
+          params[k] = v;
+        }
       }
     }
   }
-  if (doc.stance && typeof doc.stance === 'object') {
-    stanceOverrides = { ...(stanceOverrides || {}), ...doc.stance };
+  if (paramsDoc.stance && typeof paramsDoc.stance === 'object') {
+    stanceOverrides = { ...(stanceOverrides || {}), ...paramsDoc.stance };
   }
 }
 
@@ -128,7 +152,12 @@ const human = createHuman({
 
 try {
   if (stanceOverrides) {
-    human.setPose(stancePose({ ...PORTRAIT_STANCE, profile: 'portrait', ...stanceOverrides }));
+    const basePortrait = poseSpecFromDoc?.portrait && typeof poseSpecFromDoc.portrait === 'object'
+      ? poseSpecFromDoc.portrait
+      : {};
+    human.setPose(stancePose({ ...PORTRAIT_STANCE, profile: 'portrait', ...basePortrait, ...stanceOverrides }));
+  } else if (poseSpecFromDoc) {
+    human.setPose(poseSpecFromDoc);
   } else {
     human.setPose(poseName);
   }
@@ -476,10 +505,11 @@ try {
         {
           spec: 'parametric-humanoid-parts/1',
           backend: 'rusty-human',
+          unified_body: true,
           preset,
           quality,
           surfaceMode,
-          pose: stanceOverrides ? { profile: 'portrait', ...stanceOverrides } : poseName,
+          pose: stanceOverrides ? { profile: 'portrait', ...stanceOverrides } : (poseSpecFromDoc ?? poseName),
           part_names: ['body', 'head', 'hand_r', 'hand_l'],
           tri_part_ids: triPartIds,
           joints,

@@ -901,6 +901,45 @@ details.settled[open] > summary { margin-bottom: 10px; }
   display: block;
 }
 
+.btn.lin-rh-on {
+  background: rgba(78, 205, 196, 0.16);
+  border-color: var(--accent);
+  color: #a9f5ee;
+}
+.lin-rusty-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0c1017;
+  margin-bottom: 12px;
+}
+.lin-rusty-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.lin-rusty-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lin-rusty-wrap {
+  width: 100%;
+  height: 740px;
+  background: #0c1017;
+}
+.lin-rusty-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}
+
 .lin-search-wrap {
   padding: 6px 10px 8px;
   border-bottom: 1px solid var(--border);

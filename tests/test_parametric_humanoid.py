@@ -204,3 +204,57 @@ def test_rusty_human_backend_zero_drift_and_part_tags(tmp_path: Path):
     for k in ("weapon_r", "weapon_l", "head_attach"):
         assert np.allclose(sa[k], sb[k], atol=5e-4)
 
+
+def test_rusty_human_config_mannequin_and_unified_body(tmp_path: Path):
+    """Verify `orbit/rusty_human.json` drives mannequin + proxy stages and marks unified whole-head body."""
+    from puppet_studio.parametric_proxy import (
+        DEFAULT_RUSTY_HUMAN_DIR,
+        build_rusty_human_mannequin,
+        generate_rusty_human_proxy,
+        load_rusty_human_config,
+    )
+
+    if not (DEFAULT_RUSTY_HUMAN_DIR / "src" / "core" / "index.ts").is_file():
+        pytest.skip("experiments/rusty-human checkout not present")
+
+    cdir = tmp_path / "rh_cfg_test"
+    (cdir / "orbit").mkdir(parents=True)
+    cfg = {
+        "schema": "puppet-rusty-human/1",
+        "enabled": True,
+        "preset": "mpfb-wayfarer",
+        "quality": "low",
+        "mannequin_surface": "mannequin",
+        "proxy_surface": "styled",
+        "params": {
+            "frame.height": 1.66,
+            "body.gender": 0,
+            "outfit.shoes": "riding-boots",
+            "outfit.bootHeight": 0.95,
+            "outfit.bootFlare": 0.45,
+        },
+        "pose": {"name": "Portrait", "portrait": {"arms": -7, "legs": -5}},
+    }
+    (cdir / "orbit" / "rusty_human.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    assert load_rusty_human_config(cdir) is not None
+
+    mq = build_rusty_human_mannequin(cdir, pitch_deg=25.0)
+    assert mq["gate"]["gate"] == "pass"
+    assert mq["gate"]["surface"] == "mannequin"
+    assert (cdir / "orbit" / "guide" / "mannequin.json").is_file()
+    assert (cdir / "orbit" / "guide" / "mannequin_check.png").is_file()
+
+    pr = generate_rusty_human_proxy(cdir)
+    assert pr["preset"] == "mpfb-wayfarer"
+    assert pr["quality"] == "low"
+    assert pr["surface"] == "styled"
+    parts = json.loads(Path(pr["parts_json"]).read_text())
+    assert parts["backend"] == "rusty-human"
+    assert parts["unified_body"] is True
+    assert parts["pose"]["portrait"]["arms"] == -7
+    # Mannequin and styled proxy share identical joint coordinates (<1mm)
+    mq_doc = json.loads((cdir / "orbit" / "guide" / "mannequin.json").read_text())
+    for k in ("head", "neck", "r_wrist", "l_wrist", "r_ankle", "l_ankle"):
+        assert np.allclose(mq_doc["joints"][k], parts["joints"][k], atol=2e-3)
+
+

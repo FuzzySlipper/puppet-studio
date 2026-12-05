@@ -1730,6 +1730,13 @@ class OrbitVDTMProxy:
         self.parametric_tri_part_ids: np.ndarray | None = None
         self.parametric_sockets: list[dict[str, Any]] | None = None
         self.parametric_sliders: dict[str, float] | None = None
+        self.parametric_backend: str | None = (
+            str(self.parametric_parts.get("backend") or "") if self.parametric_parts is not None else None
+        )
+        self.unified_body: bool = bool(
+            self.parametric_parts is not None
+            and (self.parametric_parts.get("unified_body") or self.parametric_backend == "rusty-human")
+        )
 
         # Load or align proxy mesh
         if self.parametric_parts is not None:
@@ -2610,17 +2617,27 @@ def export_rvdtm(
         bw_pack = proxy.bone_w
         fb_pack = proxy.fallback_rgb
         pids = proxy.parametric_tri_part_ids
-        body_core_m = (pids == 0)
-        head_only_m = (pids == 1)
-        hand_r_m = (pids == 2)
-        hand_l_m = (pids == 3)
-        collar_m = np.zeros(len(F_pack), dtype=bool)
-        b_map = {str(b): i for i, b in enumerate(proxy.bone_names)}
-        hand_bones = (
-            {"bone_r": b_map["forearm_r"], "bone_l": b_map["forearm_l"]}
-            if ("forearm_r" in b_map and "forearm_l" in b_map)
-            else {}
-        )
+        if proxy.unified_body:
+            # Rusty Human unified figure: keep head and native MPFB hands seamlessly in the body mesh
+            # (no head decapitation split, no external primitive hand replacements).
+            body_core_m = np.ones(len(F_pack), dtype=bool)
+            head_only_m = np.zeros(len(F_pack), dtype=bool)
+            hand_r_m = np.zeros(len(F_pack), dtype=bool)
+            hand_l_m = np.zeros(len(F_pack), dtype=bool)
+            collar_m = np.zeros(len(F_pack), dtype=bool)
+            hand_bones = {}
+        else:
+            body_core_m = (pids == 0)
+            head_only_m = (pids == 1)
+            hand_r_m = (pids == 2)
+            hand_l_m = (pids == 3)
+            collar_m = np.zeros(len(F_pack), dtype=bool)
+            b_map = {str(b): i for i, b in enumerate(proxy.bone_names)}
+            hand_bones = (
+                {"bone_r": b_map["forearm_r"], "bone_l": b_map["forearm_l"]}
+                if ("forearm_r" in b_map and "forearm_l" in b_map)
+                else {}
+            )
         n_v = len(V_pack)
     else:
         # Planar-clip triangles straddling each wrist cut plane so the wrist boundary is a razor-clean

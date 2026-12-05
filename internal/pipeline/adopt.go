@@ -402,6 +402,36 @@ func Adopt(charDir string) (*Manifest, error) {
 		}
 	}
 
+	// Optional per-character Rusty Human integration (`orbit/rusty_human.json`)
+	rhRel := "orbit/rusty_human.json"
+	rhAbs := filepath.Join(absDir, filepath.FromSlash(rhRel))
+	rhEnabled := false
+	var rhDoc map[string]any
+	if doc, ok := readJSONMap(rhAbs); ok {
+		rhDoc = doc
+		if en, ok := doc["enabled"].(bool); ok {
+			rhEnabled = en
+		}
+		m.Recipe["rusty_human_enabled"] = rhEnabled
+	}
+	if rhEnabled && rhDoc != nil {
+		manSt.Args["source"] = "rusty-human"
+		if preset := strVal(rhDoc, "preset"); preset != "" {
+			manSt.Args["preset"] = preset
+			manSt.Metrics["preset"] = preset
+		}
+		if surf := strVal(rhDoc, "mannequin_surface"); surf != "" {
+			manSt.Args["surface"] = surf
+		}
+		if art, ok := makeArtifact(absDir, "rusty_human_json", "Rusty Human Config", rhRel, ArtifactJSON); ok {
+			manSt.Outputs = append(manSt.Outputs, art)
+			if manSt.Status == StatusPending {
+				manSt.Status = StatusDone
+				manSt.FinishedAt = fileMtimeISO(rhAbs)
+			}
+		}
+	}
+
 	// --- Stage 4: Orbit Guide ---
 	guideSt := m.Stages["orbit-guide"]
 	if gdoc, ok := readJSONMap(filepath.Join(absDir, "orbit/guide/guide.json")); ok {
@@ -434,6 +464,12 @@ func Adopt(charDir string) (*Manifest, error) {
 		if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
 			guideSt.Outputs = append(guideSt.Outputs, art)
 			guideSt.Status = StatusDone
+		}
+	}
+	if rhEnabled && rhDoc != nil {
+		guideSt.Args["source"] = "rusty-human"
+		if surf := strVal(rhDoc, "mannequin_surface"); surf != "" {
+			guideSt.Args["surface"] = surf
 		}
 	}
 
@@ -564,6 +600,25 @@ func Adopt(charDir string) (*Manifest, error) {
 		if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
 			proxySt.Outputs = append(proxySt.Outputs, art)
 			proxySt.Status = StatusDone
+		}
+	}
+	if rhEnabled && rhDoc != nil {
+		proxySt.Args["source"] = "rusty-human"
+		if preset := strVal(rhDoc, "preset"); preset != "" {
+			proxySt.Args["preset"] = preset
+		}
+		if q := strVal(rhDoc, "quality"); q != "" {
+			proxySt.Args["quality"] = q
+		}
+		if surf := strVal(rhDoc, "proxy_surface"); surf != "" {
+			proxySt.Args["surface"] = surf
+		}
+		if art, ok := makeArtifact(absDir, "rusty_human_json", "Rusty Human Config", rhRel, ArtifactJSON); ok {
+			proxySt.Outputs = append(proxySt.Outputs, art)
+			if proxySt.Status == StatusPending {
+				proxySt.Status = StatusDone
+				proxySt.FinishedAt = fileMtimeISO(rhAbs)
+			}
 		}
 	}
 

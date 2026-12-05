@@ -244,6 +244,11 @@ func (r *Runner) BuildCommand(charDir, stageID string, m *pipeline.Manifest, ext
 		cmd = append(cmd, extraArgs...)
 		return cmd, "local", nil
 	case "orbit-guide":
+		if rustyHumanEnabled(absChar) {
+			cmd := []string{r.Python, "-m", "puppet_studio.mannequin", "render-guide", absChar}
+			cmd = append(cmd, extraArgs...)
+			return cmd, "local", nil
+		}
 		if _, err := os.Stat(filepath.Join(absChar, "orbit", "guide", "mannequin.json")); err == nil {
 			cmd := []string{r.Python, "-m", "puppet_studio.mannequin", "render-guide", absChar}
 			cmd = append(cmd, extraArgs...)
@@ -262,6 +267,9 @@ func (r *Runner) BuildCommand(charDir, stageID string, m *pipeline.Manifest, ext
 	case "proxy-mesh":
 		cmd := append(cliMod, "orbit", "vdtm-proxy", absChar)
 		cmd = append(cmd, extraArgs...)
+		if rustyHumanEnabled(absChar) && !hasFlag(extraArgs, "--refine") && !hasFlag(extraArgs, "--refine-only") {
+			return cmd, "local", nil
+		}
 		return cmd, "comfy-host", nil
 	case "rig":
 		if isSplat {
@@ -321,6 +329,17 @@ func hasFlag(args []string, flag string) bool {
 		}
 	}
 	return false
+}
+
+func rustyHumanEnabled(charDir string) bool {
+	raw, err := os.ReadFile(filepath.Join(charDir, "orbit", "rusty_human.json"))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Enabled bool `json:"enabled"`
+	}
+	return json.Unmarshal(raw, &doc) == nil && doc.Enabled
 }
 
 // RunStage synchronously runs one promoted stage, capturing logs, recording run history,

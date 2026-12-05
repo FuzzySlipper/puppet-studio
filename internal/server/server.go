@@ -26,11 +26,12 @@ import (
 
 // Server is the Go HTTP server for Puppet Studio (Asset Lineage, VDTM 3D Orbit, Splats Pipeline).
 type Server struct {
-	WorkspaceDir string
-	WebDir       string
-	RepoRoot     string
-	Runner       *runner.Runner
-	mux          *http.ServeMux
+	WorkspaceDir      string
+	WebDir            string
+	RepoRoot          string
+	RustyHumanDistDir string
+	Runner            *runner.Runner
+	mux               *http.ServeMux
 
 	presetsMu    sync.Mutex
 	presetsCache map[string]any
@@ -39,16 +40,42 @@ type Server struct {
 	splatJobs map[string]*splatJob // character id -> its latest web-started splat run
 }
 
+func resolveRustyHumanDist(repoRoot string) string {
+	cands := []string{}
+	if env := strings.TrimSpace(os.Getenv("RUSTY_HUMAN_DIST")); env != "" {
+		cands = append(cands, env)
+	}
+	cands = append(cands,
+		filepath.Join(repoRoot, "..", "experiments", "rusty-human", "dist"),
+		"/home/agent/dev/experiments/rusty-human/dist",
+	)
+	for _, c := range cands {
+		abs, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(abs, "index.html")); err == nil && !info.IsDir() {
+			return abs
+		}
+	}
+	if len(cands) > 0 {
+		abs, _ := filepath.Abs(cands[0])
+		return abs
+	}
+	return ""
+}
+
 // New creates a configured Puppet Studio HTTP server.
 func New(workspaceDir, repoRoot string) *Server {
 	absWS, _ := filepath.Abs(workspaceDir)
 	absRepo, _ := filepath.Abs(repoRoot)
 	s := &Server{
-		WorkspaceDir: absWS,
-		WebDir:       filepath.Join(absRepo, "studio", "web"),
-		RepoRoot:     absRepo,
-		Runner:       runner.New(absRepo),
-		mux:          http.NewServeMux(),
+		WorkspaceDir:      absWS,
+		WebDir:            filepath.Join(absRepo, "studio", "web"),
+		RepoRoot:          absRepo,
+		RustyHumanDistDir: resolveRustyHumanDist(absRepo),
+		Runner:            runner.New(absRepo),
+		mux:               http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -80,6 +107,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/splat/new", s.handleSplatNew)
 	s.mux.HandleFunc("/api/splat/", s.handleSplatChar)
 	s.mux.HandleFunc("/vendor/", s.handleVendor)
+	s.mux.HandleFunc("/rusty-human/", s.handleRustyHumanStatic)
 	s.mux.HandleFunc("/media/", s.handleMedia)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -302,6 +330,7 @@ func (s *Server) handlePipelineChar(w http.ResponseWriter, r *http.Request) {
 			"updated_at":   m.UpdatedAt,
 			"concept":      m.Concept,
 			"recipe":       m.Recipe,
+			"rusty_human":  s.rustyHumanResponse(charID, charDir),
 			"stage_order":  pipeline.StagesForTracks(m.Tracks),
 			"stages":       enrichedStages,
 			"active_job":   s.Runner.ActiveJob(charID),
@@ -381,6 +410,12 @@ func (s *Server) handlePipelineChar(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "mannequin" && r.Method == http.MethodPost:
 		s.handleSaveMannequin(w, r, charID, charDir)
+
+	case sub == "rusty-human" && r.Method == http.MethodGet:
+		s.handleGetRustyHuman(w, r, charID, charDir)
+
+	case sub == "rusty-human" && r.Method == http.MethodPost:
+		s.handleSaveRustyHuman(w, r, charID, charDir)
 
 	case sub == "bones" && r.Method == http.MethodGet:
 		s.handleGetRigBones(w, r, charID, charDir)
@@ -738,6 +773,118 @@ func (s *Server) handleSaveMannequin(w http.ResponseWriter, r *http.Request, cha
 	resp["ok"] = true
 	resp["stale_stages"] = staleStages
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) rustyHumanAvailable() bool {
+	if s.RustyHumanDistDir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(s.RustyHumanDistDir, "index.html"))
+	return err == nil && !info.IsDir()
+}
+
+func (s *Server) rustyHumanResponse(charID, charDir string) map[string]any {
+	cfgPath := filepath.Join(charDir, "orbit", "rusty_human.json")
+	var cfg map[string]any
+	exists := false
+	enabled := false
+	if raw, err := os.ReadFile(cfgPath); err == nil {
+		if json.Unmarshal(raw, &cfg) == nil && cfg != nil {
+			exists = true
+			if en, ok := cfg["enabled"].(bool); ok {
+				enabled = en
+			}
+		}
+	}
+	return map[string]any{
+		"char_id":    charID,
+		"exists":     exists,
+		"enabled":    enabled,
+		"available":  s.rustyHumanAvailable(),
+		"studio_url": "rusty-human/index.html",
+		"config":     cfg,
+	}
+}
+
+func (s *Server) handleGetRustyHuman(w http.ResponseWriter, _ *http.Request, charID, charDir string) {
+	writeJSON(w, http.StatusOK, s.rustyHumanResponse(charID, charDir))
+}
+
+func (s *Server) handleSaveRustyHuman(w http.ResponseWriter, r *http.Request, charID, charDir string) {
+	var body map[string]any
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil || body == nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	cfgPath := filepath.Join(charDir, "orbit", "rusty_human.json")
+	doc := map[string]any{
+		"schema":            "puppet-rusty-human/1",
+		"enabled":           true,
+		"preset":            "mpfb-paladin",
+		"quality":           "medium",
+		"mannequin_surface": "mannequin",
+		"proxy_surface":     "styled",
+	}
+	if raw, err := os.ReadFile(cfgPath); err == nil {
+		var prev map[string]any
+		if json.Unmarshal(raw, &prev) == nil && prev != nil {
+			for k, v := range prev {
+				doc[k] = v
+			}
+		}
+	}
+	for _, key := range []string{"enabled", "preset", "quality", "mannequin_surface", "proxy_surface", "surface_mode", "params", "pose"} {
+		if v, ok := body[key]; ok {
+			doc[key] = v
+		}
+	}
+	doc["schema"] = "puppet-rusty-human/1"
+	doc["updated_at"] = pipeline.NowISO()
+
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw = append(raw, '\n')
+	if err := os.WriteFile(cfgPath, raw, 0o644); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if m, err := pipeline.Adopt(charDir); err == nil {
+		pipeline.RefreshStaleness(charDir, m)
+		_ = pipeline.Save(charDir, m)
+	}
+
+	resp := s.rustyHumanResponse(charID, charDir)
+	resp["ok"] = true
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRustyHumanStatic(w http.ResponseWriter, r *http.Request) {
+	if !s.rustyHumanAvailable() {
+		http.Error(w, "Rusty Human studio bundle not found. Run `pnpm build` inside experiments/rusty-human or set RUSTY_HUMAN_DIST.", http.StatusServiceUnavailable)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/rusty-human/")
+	if rel == "" {
+		rel = "index.html"
+	}
+	abs, ok := safeChild(s.RustyHumanDistDir, rel)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if info, err := os.Stat(abs); err == nil && info.IsDir() {
+		abs = filepath.Join(abs, "index.html")
+	}
+	serveFileWithHeaders(w, r, abs)
 }
 
 func (s *Server) handleVdtmList(w http.ResponseWriter, _ *http.Request) {

@@ -37,6 +37,21 @@ from .orbit_vdtm import (
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "parametric_humanoid.mjs"
 RUSTY_HUMAN_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "rusty_human_proxy.ts"
 DEFAULT_RUSTY_HUMAN_DIR = Path("/home/agent/dev/experiments/rusty-human")
+RUSTY_HUMAN_CONFIG_REL = Path(ORBIT_DIR) / "rusty_human.json"
+
+
+def load_rusty_human_config(char_dir: Path) -> dict[str, Any] | None:
+    """Return `orbit/rusty_human.json` dict when Rusty Human is enabled for `char_dir`, else `None`."""
+    p = Path(char_dir) / RUSTY_HUMAN_CONFIG_REL
+    if not p.is_file():
+        return None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if isinstance(doc, dict) and doc.get("enabled") is True:
+        return doc
+    return None
 
 # Exact mirror of DEFAULT_SLIDERS & SLIDER_BOUNDS in scripts/parametric_humanoid.mjs
 DEFAULT_SLIDERS: dict[str, float] = {
@@ -700,17 +715,20 @@ def generate_parametric_proxy(
 def generate_rusty_human_proxy(
     char_dir: Path,
     *,
-    preset: str = "mpfb-wayfarer",
+    preset: str | None = None,
     params_path: Path | None = None,
     set_overrides: list[str] | None = None,
-    pose: str = "portrait",
-    quality: str = "medium",
-    surface: str = "styled",
+    pose: str | None = None,
+    quality: str | None = None,
+    surface: str | None = None,
     solidify: bool = True,
     bank_dir: Path | None = None,
     rusty_human_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Generate a VDTM proxy mesh & `parametric_parts.json` via the `rusty-human` (MPFB2) backend.
+
+    When `orbit/rusty_human.json` has `"enabled": true`, automatically loads its `preset`, `quality`,
+    `proxy_surface`, `params`, and `pose` unless overridden on the CLI.
 
     Bakes 8-weight posed geometry via `snapshot(human, true)`, solidifies `DoubleSide` thin shells
     for single-sided backface culling, and emits exact canonical joints, 6 analytic sockets, and
@@ -721,6 +739,19 @@ def generate_rusty_human_proxy(
     import sys
 
     t0 = time.monotonic()
+    char_dir = Path(char_dir)
+    rh_cfg = load_rusty_human_config(char_dir)
+    if params_path is None and rh_cfg is not None:
+        params_path = char_dir / RUSTY_HUMAN_CONFIG_REL
+    eff_preset = preset or (str(rh_cfg.get("preset")) if rh_cfg and rh_cfg.get("preset") else "mpfb-wayfarer")
+    eff_quality = quality or (str(rh_cfg.get("quality")) if rh_cfg and rh_cfg.get("quality") else "medium")
+    eff_surface = surface or (
+        str(rh_cfg.get("proxy_surface") or rh_cfg.get("surface_mode"))
+        if rh_cfg and (rh_cfg.get("proxy_surface") or rh_cfg.get("surface_mode"))
+        else "styled"
+    )
+    eff_pose = pose if pose is not None else (None if (rh_cfg and rh_cfg.get("pose")) else "portrait")
+
     rh_dir = Path(rusty_human_dir or os.environ.get("RUSTY_HUMAN_DIR") or DEFAULT_RUSTY_HUMAN_DIR).resolve()
     if not (rh_dir / "src" / "core" / "index.ts").is_file():
         raise FileNotFoundError(
@@ -743,19 +774,19 @@ def generate_rusty_human_proxy(
         "tsx",
         str(RUSTY_HUMAN_SCRIPT_PATH),
         "--preset",
-        str(preset),
-        "--pose",
-        str(pose),
+        str(eff_preset),
         "--quality",
-        str(quality),
+        str(eff_quality),
         "--surface",
-        str(surface),
+        str(eff_surface),
         "--out",
         str(proxy_glb),
         "--parts-out",
         str(parts_json),
     ]
-    if mannequin_path.is_file():
+    if eff_pose is not None:
+        cmd.extend(["--pose", str(eff_pose)])
+    if mannequin_path.is_file() and rh_cfg is None:
         cmd.extend(["--mannequin", str(mannequin_path)])
     if params_path is not None and Path(params_path).is_file():
         cmd.extend(["--params", str(params_path)])
@@ -802,9 +833,9 @@ def generate_rusty_human_proxy(
 
     align_info = {
         "mode": "rusty-human",
-        "preset": preset,
-        "quality": quality,
-        "surface": surface,
+        "preset": eff_preset,
+        "quality": eff_quality,
+        "surface": eff_surface,
         "scale": 1.0,
         "yaw_deg": 0.0,
         "translation": [0.0, 0.0, 0.0],
@@ -815,19 +846,20 @@ def generate_rusty_human_proxy(
     (vdir / "aligned_mesh.json").write_text(json.dumps(align_info, indent=2) + "\n")
 
     set_str = " ".join(f"--set {s}" for s in flat_sets)
+    pose_flag = f" --pose {eff_pose}" if eff_pose else ""
     edit_cmd = (
         f"puppet-studio orbit vdtm-proxy {char_dir} --parametric --backend rusty-human "
-        f"--preset {preset} --pose {pose} --quality {quality} --surface {surface}"
+        f"--preset {eff_preset}{pose_flag} --quality {eff_quality} --surface {eff_surface}"
         + (f" {set_str}" if set_str else "")
     )
     parts_doc = json.loads(parts_json.read_text())
     params_doc = {
         "spec": "rusty-human-proxy-params/1",
         "backend": "rusty-human",
-        "preset": preset,
-        "pose": pose,
-        "quality": quality,
-        "surface": surface,
+        "preset": eff_preset,
+        "pose": parts_doc.get("pose", eff_pose or "portrait"),
+        "quality": eff_quality,
+        "surface": eff_surface,
         "mean_iou": mean_iou,
         "per_view_iou": per_view_iou,
         "params": parts_doc.get("sliders", {}),
@@ -840,10 +872,10 @@ def generate_rusty_human_proxy(
     rec = {
         "status": "ok",
         "mode": "rusty-human",
-        "preset": preset,
-        "pose": pose,
-        "quality": quality,
-        "surface": surface,
+        "preset": eff_preset,
+        "pose": parts_doc.get("pose", eff_pose or "portrait"),
+        "quality": eff_quality,
+        "surface": eff_surface,
         "proxy_glb": str(proxy_glb),
         "parts_json": str(parts_json),
         "params_json": str(params_file),
@@ -859,7 +891,7 @@ def generate_rusty_human_proxy(
     (vdir / "proxy.json").write_text(json.dumps(rec, indent=2) + "\n")
 
     print(
-        f"\n[rusty-human-proxy] {char_dir.name} ({preset}, {quality}/{surface}): "
+        f"\n[rusty-human-proxy] {char_dir.name} ({eff_preset}, {eff_quality}/{eff_surface}): "
         f"{rec['verts']} verts, {rec['tris']} tris ({elapsed:.2f}s)",
         file=sys.stderr,
     )
@@ -867,3 +899,304 @@ def generate_rusty_human_proxy(
         print(f"  8-view silhouette IoU: {mean_iou:.4f}", file=sys.stderr)
     print(f"  Hand-edit line:\n    {edit_cmd}\n", file=sys.stderr)
     return rec
+
+
+def _compute_mesh_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
+    e1 = V[F[:, 1]] - V[F[:, 0]]
+    e2 = V[F[:, 2]] - V[F[:, 0]]
+    fn = np.cross(e1, e2)
+    N = np.zeros_like(V, dtype=np.float64)
+    for k in range(3):
+        np.add.at(N, F[:, k], fn)
+    return N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
+
+
+def _render_mesh_shaded_depth(
+    V: np.ndarray,
+    F: np.ndarray,
+    N: np.ndarray,
+    cam: dict[str, Any],
+    size: int,
+    *,
+    backdrop: tuple[int, int, int] = (48, 52, 59),
+    lighting: str = "even",
+) -> tuple[np.ndarray, np.ndarray]:
+    from . import orbit_guide as og
+    from .orbit_vdtm import rasterize_gbuffer
+
+    zb, tri, bary = rasterize_gbuffer(V, F, cam, size, cull_backface=True)
+    ys, xs = np.nonzero(tri >= 0)
+    shaded = np.tile(np.array(backdrop, dtype=np.float32), (size, size, 1))
+    depth = np.zeros((size, size), dtype=np.uint8)
+    if len(ys) > 0:
+        faces = F[tri[ys, xs]]
+        n = (N[faces] * bary[ys, xs][..., None]).sum(axis=1)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
+        lum = np.asarray(og._shade_normals(
+            n[:, 0].astype(np.float32), n[:, 1].astype(np.float32), n[:, 2].astype(np.float32), cam, lighting,
+        ))
+        shaded[ys, xs] = lum[:, None] * 255.0
+        d_norm = np.clip((zb[ys, xs] + og.DEPTH_HALF_RANGE_M) / (2.0 * og.DEPTH_HALF_RANGE_M), 0.0, 1.0)
+        depth[ys, xs] = np.rint(40.0 + 215.0 * d_norm).clip(40, 255).astype(np.uint8)
+    return np.rint(shaded).clip(0, 255).astype(np.uint8), depth
+
+
+def _build_rusty_human_mannequin_mesh(
+    char_dir: Path,
+    cfg: dict[str, Any],
+    *,
+    rusty_human_dir: Path | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], Path]:
+    import os
+
+    rh_dir = Path(rusty_human_dir or os.environ.get("RUSTY_HUMAN_DIR") or DEFAULT_RUSTY_HUMAN_DIR).resolve()
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("`node` not found on PATH; required for rusty-human mannequin guide.")
+    guide_dir = Path(char_dir) / ORBIT_DIR / "guide"
+    guide_dir.mkdir(parents=True, exist_ok=True)
+    mq_glb = guide_dir / "mannequin.glb"
+    mq_parts = guide_dir / "mannequin_parts.json"
+    cfg_path = Path(char_dir) / RUSTY_HUMAN_CONFIG_REL
+    surface = str(cfg.get("mannequin_surface") or "mannequin")
+    preset = str(cfg.get("preset") or "mpfb-wayfarer")
+
+    cmd = [
+        node,
+        "--import",
+        "tsx",
+        str(RUSTY_HUMAN_SCRIPT_PATH),
+        "--preset",
+        preset,
+        "--quality",
+        "low",
+        "--surface",
+        surface,
+        "--params",
+        str(cfg_path),
+        "--out",
+        str(mq_glb),
+        "--parts-out",
+        str(mq_parts),
+    ]
+    env = dict(os.environ)
+    env["RUSTY_HUMAN_DIR"] = str(rh_dir)
+    subprocess.run(cmd, cwd=str(rh_dir), env=env, check=True, capture_output=True, text=True)
+    V, F = load_glb_trimesh(mq_glb, weld_tol=0.0)
+    N = _compute_mesh_normals(V, F)
+    parts_doc = json.loads(mq_parts.read_text(encoding="utf-8"))
+    return V, F, N, parts_doc, mq_glb
+
+
+def build_rusty_human_mannequin(
+    char_dir: Path,
+    *,
+    pitch_deg: float = 25.0,
+    frames: int = 73,
+    size: int = 1088,
+    fill_frac: float = 0.84,
+    rusty_human_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Write `orbit/guide/mannequin.json`, `mannequin_gate.json`, and `mannequin_check.png` from `rusty-human`."""
+    from . import mannequin as mq_mod
+
+    char_dir = Path(char_dir)
+    cfg = load_rusty_human_config(char_dir)
+    if cfg is None:
+        raise RuntimeError(f"Rusty Human is not enabled in {char_dir / RUSTY_HUMAN_CONFIG_REL}")
+
+    V, F, N, parts_doc, mq_glb = _build_rusty_human_mannequin_mesh(char_dir, cfg, rusty_human_dir=rusty_human_dir)
+    joints = parts_doc["joints"]
+    height_m = float(V[:, 1].max() - V[:, 1].min())
+    preset = str(cfg.get("preset") or "mpfb-wayfarer")
+    surface = str(cfg.get("mannequin_surface") or "mannequin")
+
+    doc = {
+        "spec": "puppet-mannequin/1",
+        "archetype": "humanoid",
+        "source": f"rusty-human:{preset}",
+        "surface": surface,
+        "height_m": round(height_m, 4),
+        "hands": "open",
+        "framing": {
+            "pitch_deg": float(pitch_deg),
+            "frames": int(frames),
+            "size": int(size),
+            "path": "level",
+            "lighting": "even",
+            "fill_frac": float(fill_frac),
+        },
+        "joints": {k: [round(float(x), 5) for x in v] for k, v in joints.items()},
+        "primitives": [],
+    }
+    guide_dir = char_dir / ORBIT_DIR / "guide"
+    m_path = guide_dir / "mannequin.json"
+    m_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    target = [0.0, round(0.5 * float(V[:, 1].min() + V[:, 1].max()), 6), 0.0]
+    ortho_scale = round(height_m / max(float(fill_frac), 0.4), 6)
+
+    # Render 4-view mannequin gate sheet (front, 3/4, side, back) + check clipping
+    check_res = 256
+    panels = []
+    clipped = 0
+    for az in (0.0, -45.0, -90.0, -180.0):
+        cam = mq_mod.make_ortho_camera(az, float(pitch_deg), np.array(target, dtype=np.float64), ortho_scale)
+        sh, dp = _render_mesh_shaded_depth(V, F, N, cam, check_res)
+        fg = dp > 0
+        clipped += int(fg[0, :].sum() + fg[-1, :].sum() + fg[:, 0].sum() + fg[:, -1].sum())
+        panels.append(Image.fromarray(sh, "RGB"))
+    strip = Image.new("RGB", (check_res * 4, check_res), (24, 26, 32))
+    for i, p in enumerate(panels):
+        strip.paste(p, (i * check_res, 0))
+    strip.save(guide_dir / "mannequin_check.png")
+
+    gate = {
+        "gate": "pass" if clipped == 0 else "warn",
+        "source": f"rusty-human:{preset}",
+        "surface": surface,
+        "verts": int(len(V)),
+        "tris": int(len(F)),
+        "clipped_pixels": int(clipped),
+        "pitch_deg": float(pitch_deg),
+        "height_m": round(height_m, 4),
+    }
+    (guide_dir / "mannequin_gate.json").write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
+    return {
+        "status": "ok",
+        "mannequin": str(m_path),
+        "mannequin_glb": str(mq_glb),
+        "gate": gate,
+    }
+
+
+def render_rusty_human_guide(
+    char_dir: Path,
+    *,
+    frames_override: int | None = None,
+    size_override: int | None = None,
+    pitch_deg: float | None = None,
+    backdrop: tuple[int, int, int] = (48, 52, 59),
+    encode_video: bool = True,
+    front_painting: Path | None = None,
+    rusty_human_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Render full calibrated 73-frame `shaded.mp4`, `depth.mp4`, `cameras.json`, and `guide.json` from `rusty-human` mannequin mode."""
+    import hashlib
+    import math
+    from . import mannequin as mq_mod
+    from . import orbit_guide as og
+
+    char_dir = Path(char_dir)
+    cfg = load_rusty_human_config(char_dir)
+    if cfg is None:
+        raise RuntimeError(f"Rusty Human is not enabled in {char_dir / RUSTY_HUMAN_CONFIG_REL}")
+
+    guide_dir = char_dir / ORBIT_DIR / "guide"
+    m_path = guide_dir / "mannequin.json"
+    prev_fr = {}
+    if m_path.is_file():
+        try:
+            prev_fr = json.loads(m_path.read_text(encoding="utf-8")).get("framing") or {}
+        except Exception:
+            prev_fr = {}
+    eff_pitch = float(pitch_deg if pitch_deg is not None else prev_fr.get("pitch_deg", 25.0))
+    eff_frames = int(frames_override or prev_fr.get("frames", 73))
+    eff_size = int(size_override or prev_fr.get("size", 1088))
+    fill_frac = float(prev_fr.get("fill_frac", 0.84))
+
+    build_rusty_human_mannequin(
+        char_dir,
+        pitch_deg=eff_pitch,
+        frames=eff_frames,
+        size=eff_size,
+        fill_frac=fill_frac,
+        rusty_human_dir=rusty_human_dir,
+    )
+    mq_glb = guide_dir / "mannequin.glb"
+    V, F = load_glb_trimesh(mq_glb, weld_tol=0.0)
+    N = _compute_mesh_normals(V, F)
+    mq_doc = json.loads(m_path.read_text(encoding="utf-8"))
+    joints = mq_doc["joints"]
+    fig_h = float(V[:, 1].max() - V[:, 1].min())
+    target = np.array([0.0, 0.5 * float(V[:, 1].min() + V[:, 1].max()), 0.0], dtype=np.float64)
+    ortho_scale = fig_h / max(fill_frac, 0.4)
+
+    shaded_dir = guide_dir / "shaded"
+    depth_dir = guide_dir / "depth"
+    shaded_dir.mkdir(parents=True, exist_ok=True)
+    depth_dir.mkdir(parents=True, exist_ok=True)
+
+    cams: list[dict[str, Any]] = []
+    for f in range(eff_frames):
+        u = f * 72.0 / max(1, eff_frames - 1)
+        az = -5.0 * u
+        el = eff_pitch
+        cam = mq_mod.make_ortho_camera(az, el, target, ortho_scale)
+        cam["frame"] = f
+        sh, dp = _render_mesh_shaded_depth(V, F, N, cam, eff_size, backdrop=backdrop, lighting="even")
+        Image.fromarray(sh, "RGB").save(shaded_dir / f"{f:03d}.png")
+        Image.fromarray(dp, "L").save(depth_dir / f"{f:03d}.png")
+        cams.append(cam)
+
+    if encode_video:
+        og._encode_lossless_mp4(shaded_dir, guide_dir / "shaded.mp4")
+        og._encode_lossless_mp4(depth_dir, guide_dir / "depth.mp4")
+
+    refs: dict[str, str] = {}
+    front = front_painting or next(
+        (p for p in (char_dir / "source.png", guide_dir / "ref_front.png") if p.is_file()),
+        None,
+    )
+    if front is not None and front.is_file():
+        refs["front"] = og.prepare_reference_painting(
+            front,
+            guide_dir / "ref_front.png",
+            size=eff_size,
+            backdrop=backdrop,
+            match_depth=depth_dir / "000.png",
+        ).name
+
+    preset = str(cfg.get("preset") or "mpfb-wayfarer")
+    surface = str(cfg.get("mannequin_surface") or "mannequin")
+    cameras_doc = {
+        "spec": "puppet-orbit-guide/1",
+        "rig": "humanoid",
+        "mannequin_source": f"rusty-human:{preset}",
+        "mannequin_surface": surface,
+        "archetype": "humanoid",
+        "size": eff_size,
+        "frames": eff_frames,
+        "path": "level",
+        "pitch_deg": eff_pitch,
+        "lighting": "even",
+        "hands": "open",
+        "backdrop": list(backdrop),
+        "figure_height_m": round(fig_h, 5),
+        "target": [round(float(x), 6) for x in target],
+        "ortho_scale": round(float(ortho_scale), 6),
+        "joints_m": joints,
+        "refs": refs,
+        "cameras": cams,
+    }
+    (guide_dir / "cameras.json").write_text(json.dumps(cameras_doc, indent=2) + "\n", encoding="utf-8")
+    mq_mod._write_guide_check(guide_dir, cameras_doc, {k: np.asarray(v, dtype=np.float64) for k, v in joints.items()}, cams)
+
+    sha = hashlib.sha256((guide_dir / "cameras.json").read_bytes()).hexdigest()[:16]
+    summary = {
+        "status": "ok",
+        "source": f"rusty-human:{preset}",
+        "surface": surface,
+        "guide_dir": str(guide_dir),
+        "mannequin": str(m_path),
+        "frames": eff_frames,
+        "size": eff_size,
+        "pitch_deg": eff_pitch,
+        "path": "level",
+        "lighting": "even",
+        "hands": "open",
+        "refs": refs,
+        "guide_sha": sha,
+    }
+    (guide_dir / "guide.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary

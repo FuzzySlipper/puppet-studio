@@ -264,11 +264,11 @@ def main(argv: list[str] | None = None) -> int:
     o_vp = osub.add_parser("vdtm-proxy", help="Generate a VDTM proxy mesh: either controlled --parametric (zero-Blender Three.js + multi-view slider fit) or 4-view Hunyuan3D-2mv")
     o_vp.add_argument("char_dir", type=Path)
     o_vp.add_argument("--parametric", action="store_true", help="Build a controlled parametric humanoid proxy (zero Blender, zero GPU, exact part tags & hand-editable sliders)")
-    o_vp.add_argument("--backend", default="builtin", choices=("builtin", "rusty-human"), help="With --parametric: generator backend ('builtin' Node/Three.js loft or 'rusty-human' MPFB2 studio)")
-    o_vp.add_argument("--preset", default="mpfb-wayfarer", help="With --backend rusty-human: preset id (e.g. mpfb-wayfarer, mpfb-paladin, mpfb-knight, mpfb-valkyrie)")
-    o_vp.add_argument("--pose", default="portrait", help="With --backend rusty-human: named studio pose (portrait, a-pose, etc.)")
-    o_vp.add_argument("--quality", default="medium", choices=("low", "medium"), help="With --backend rusty-human: mesh density LOD ('low' or 'medium'; stays <= 65,535 u16 verts)")
-    o_vp.add_argument("--surface", default="styled", choices=("styled", "blockout", "mannequin", "stick"), help="With --backend rusty-human: surface mode ('mannequin' for Pass 1 guides, 'styled' for Pass 2 proxy)")
+    o_vp.add_argument("--backend", default=None, choices=("builtin", "rusty-human"), help="With --parametric: generator backend ('builtin' Node/Three.js loft or 'rusty-human' MPFB2 studio; auto-selects 'rusty-human' when orbit/rusty_human.json is enabled)")
+    o_vp.add_argument("--preset", default=None, help="With --backend rusty-human: preset id (defaults to orbit/rusty_human.json or mpfb-wayfarer)")
+    o_vp.add_argument("--pose", default=None, help="With --backend rusty-human: named studio pose (defaults to orbit/rusty_human.json or portrait)")
+    o_vp.add_argument("--quality", default=None, choices=("low", "medium"), help="With --backend rusty-human: mesh density LOD ('low' or 'medium'; defaults to orbit/rusty_human.json or medium)")
+    o_vp.add_argument("--surface", default=None, choices=("styled", "blockout", "mannequin", "stick"), help="With --backend rusty-human: surface mode (defaults to orbit/rusty_human.json proxy_surface or styled)")
     o_vp.add_argument("--no-solidify", action="store_true", help="With --backend rusty-human: disable -1.5mm inner walls on DoubleSide garments/hair")
     o_vp.add_argument("--no-fit", action="store_true", help="With --parametric: skip silhouette slider optimization and build directly from defaults / --params / --set")
     o_vp.add_argument("--params", type=Path, default=None, help="With --parametric: load starting slider values from a proxy_params.json file")
@@ -786,11 +786,15 @@ def main(argv: list[str] | None = None) -> int:
                 from . import orbit_vdtm
 
                 from . import orbit_vdtm_rig
+                from . import parametric_proxy
 
                 if args.restore_first_pass:
                     print(json.dumps(orbit_vdtm_rig.restore_first_pass(args.char_dir), indent=2))
                     return 0
-                if not args.comfy and (args.refine or args.refine_only or (not args.remesh_only and not args.parametric)):
+                rh_enabled = parametric_proxy.load_rusty_human_config(args.char_dir) is not None
+                use_parametric = bool(args.parametric or (rh_enabled and not args.remesh_only))
+                eff_backend = args.backend or ("rusty-human" if rh_enabled else "builtin")
+                if not args.comfy and (args.refine or args.refine_only or (not args.remesh_only and not use_parametric)):
                     parser.error("orbit vdtm-proxy needs --comfy HOST:PORT (or PUPPET_STUDIO_COMFY), --parametric, or --remesh-only")
                 if args.refine_only:
                     rep = orbit_vdtm_rig.refine_orbit_on_proxy(args.char_dir, args.comfy, seed=args.refine_seed)
@@ -799,10 +803,8 @@ def main(argv: list[str] | None = None) -> int:
 
                 prev_json = args.char_dir / "orbit" / "vdtm" / "proxy.json"
                 keep_rig = args.rig or (json.loads(prev_json.read_text()).get("rig") if prev_json.exists() else None)
-                if args.parametric:
-                    from . import parametric_proxy
-
-                    if args.backend == "rusty-human":
+                if use_parametric:
+                    if eff_backend == "rusty-human":
                         rep = parametric_proxy.generate_rusty_human_proxy(
                             args.char_dir,
                             preset=args.preset,

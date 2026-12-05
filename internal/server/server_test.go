@@ -231,3 +231,90 @@ func TestServerRigBonesRoute(t *testing.T) {
 		t.Fatalf("expected low vertex share warning on upperarm_l, got %+v", resp.Bones[2])
 	}
 }
+
+func TestRustyHumanAPIAndStaticMount(t *testing.T) {
+	ws := t.TempDir()
+	charDir := filepath.Join(ws, "rh_demo")
+	_ = os.MkdirAll(filepath.Join(charDir, "orbit"), 0o755)
+	_ = os.WriteFile(filepath.Join(charDir, "generation.json"), []byte(`{"name":"RH Demo","prompt":"heroic paladin"}`), 0o644)
+
+	rhDist := t.TempDir()
+	_ = os.WriteFile(filepath.Join(rhDist, "index.html"), []byte(`<!doctype html><title>Parahuman</title>`), 0o644)
+
+	srv := New(ws, t.TempDir())
+	srv.RustyHumanDistDir = rhDist
+
+	// 1. Static mount serves index.html
+	req := httptest.NewRequest(http.MethodGet, "/rusty-human/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Parahuman")) {
+		t.Fatalf("expected static index.html, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Default state is disabled
+	req = httptest.NewRequest(http.MethodGet, "/api/pipeline/rh_demo/rusty-human", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var st map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &st)
+	if st["enabled"] != false || st["available"] != true {
+		t.Fatalf("unexpected default state: %+v", st)
+	}
+
+	// 3. POST enables Rusty Human and persists params/pose
+	payload, _ := json.Marshal(map[string]any{
+		"enabled":           true,
+		"preset":            "mpfb-paladin",
+		"quality":           "medium",
+		"mannequin_surface": "mannequin",
+		"proxy_surface":     "styled",
+		"params":            map[string]any{"outfit.top": "longsleeve", "frame.height": 1.88},
+		"pose":              map[string]any{"name": "Portrait"},
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/pipeline/rh_demo/rusty-human", bytes.NewReader(payload))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Character detail reports enabled=true and both mannequin & proxy-mesh list source=rusty-human
+	req = httptest.NewRequest(http.MethodGet, "/api/pipeline/rh_demo", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail expected 200, got %d", rec.Code)
+	}
+	var detail map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
+	rhObj := detail["rusty_human"].(map[string]any)
+	if rhObj["enabled"] != true {
+		t.Fatalf("expected rusty_human.enabled=true, got %+v", rhObj)
+	}
+	stages := detail["stages"].(map[string]any)
+	for _, stageID := range []string{"mannequin", "proxy-mesh"} {
+		args := stages[stageID].(map[string]any)["args"].(map[string]any)
+		if args["source"] != "rusty-human" {
+			t.Fatalf("expected %s stage args.source=rusty-human, got %+v", stageID, args)
+		}
+	}
+
+	// 5. Disabling preserves saved params on disk
+	offBody, _ := json.Marshal(map[string]any{"enabled": false})
+	req = httptest.NewRequest(http.MethodPost, "/api/pipeline/rh_demo/rusty-human", bytes.NewReader(offBody))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable expected 200, got %d", rec.Code)
+	}
+	var offResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &offResp)
+	cfg := offResp["config"].(map[string]any)
+	if offResp["enabled"] != false || cfg["preset"] != "mpfb-paladin" {
+		t.Fatalf("expected disabled while preserving preset, got %+v", offResp)
+	}
+}

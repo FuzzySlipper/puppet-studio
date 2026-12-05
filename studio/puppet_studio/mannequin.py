@@ -1015,6 +1015,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "build":
         t0 = time.monotonic()
+        from .parametric_proxy import build_rusty_human_mannequin, load_rusty_human_config
+
+        if (
+            load_rusty_human_config(char_dir) is not None
+            and not args.from_scaffold
+            and not args.template
+            and not args.preset
+        ):
+            res = build_rusty_human_mannequin(char_dir, pitch_deg=args.pitch)
+            res["seconds"] = round(time.monotonic() - t0, 2)
+            print(json.dumps(res, indent=2))
+            return 0
         if args.from_scaffold:
             if args.from_scaffold == "auto":
                 scaf = next((p for p in (char_dir / "rig/scaffold.glb", char_dir / "02-guide/scaffold/scaffold.glb", char_dir / "orbit/vdtm/proxy.glb") if p.is_file()), None)
@@ -1066,17 +1078,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "render-guide":
-        if not m_path.is_file():
-            raise SystemExit(f"mannequin.json not found at {m_path}; run `mannequin build` first.")
+        from .parametric_proxy import load_rusty_human_config, render_rusty_human_guide
+
         front = next((p for p in (
             char_dir / "01-concept/wip/cut/front-cut.png",
             char_dir / "01-concept/approved/front.png",
             char_dir / "source.png",
             char_dir / "orbit/guide/ref_front.png",
-        ) if p.is_file()), None)
-        back = next((p for p in (
-            char_dir / "01-concept/wip/cut/back-cut.png",
-            char_dir / "01-concept/approved/back.png",
         ) if p.is_file()), None)
         bd = DEFAULT_BACKDROP
         if args.backdrop:
@@ -1085,6 +1093,23 @@ def main(argv: list[str] | None = None) -> int:
                 bd = (parts[0], parts[1], parts[2])
         elif args.dagger_guide:
             bd = (128, 128, 128)
+        if load_rusty_human_config(char_dir) is not None:
+            res = render_rusty_human_guide(
+                char_dir,
+                frames_override=args.frames,
+                size_override=args.size,
+                backdrop=bd,
+                encode_video=not args.no_video,
+                front_painting=front,
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+        if not m_path.is_file():
+            raise SystemExit(f"mannequin.json not found at {m_path}; run `mannequin build` first.")
+        back = next((p for p in (
+            char_dir / "01-concept/wip/cut/back-cut.png",
+            char_dir / "01-concept/approved/back.png",
+        ) if p.is_file()), None)
         res = build_orbit_guide_from_mannequin(
             m_path, char_dir / "orbit/guide",
             front_painting=front, back_painting=back,

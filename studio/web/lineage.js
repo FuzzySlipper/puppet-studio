@@ -65,15 +65,32 @@
     if (id === "reference") return m.candidates ? `${m.candidates} drafts` : (info.outputs?.length ? `${info.outputs.length} imgs` : "pending");
     if (id === "mannequin") {
       const parts = [];
+      if (info.args?.source === "rusty-human") {
+        parts.push("rusty-human");
+        if (info.args?.preset) parts.push(info.args.preset);
+        return parts.join(" · ");
+      }
       if (m.archetype || info.args?.archetype) parts.push(m.archetype || info.args.archetype);
       if (m.pitch_deg != null) parts.push(`${Math.round(Number(m.pitch_deg))}°`);
       if (m.extra_primitives) parts.push(`+${m.extra_primitives} prims`);
       return parts.join(" · ") || (info.status || "pending");
     }
-    if (id === "orbit-guide") return m.frames ? `${m.frames}f · ${m.pitch_deg ?? 25}°` : (info.status || "pending");
+    if (id === "orbit-guide") {
+      if (info.args?.source === "rusty-human") {
+        const surf = info.args?.surface || "mannequin";
+        return m.frames ? `rusty-human (${surf}) · ${m.frames}f` : `rusty-human · ${surf}`;
+      }
+      return m.frames ? `${m.frames}f · ${m.pitch_deg ?? 25}°` : (info.status || "pending");
+    }
     if (id === "orbit-bank") return m.views ? `${m.views} views · ${m.cutouts || 0} cut` : (m.raw_frames ? `${m.raw_frames} raw f` : (info.status || "pending"));
     if (id === "proxy-mesh") {
       const parts = [];
+      if (info.args?.source === "rusty-human") {
+        parts.push("rusty-human");
+        if (info.args?.quality) parts.push(info.args.quality);
+        if (m.mean_iou != null) parts.push(`IoU ${Number(m.mean_iou).toFixed(2)}`);
+        return parts.join(" · ");
+      }
       if (m.voxel_div) parts.push(`h/${Math.round(m.voxel_div)}`);
       if (m.mean_iou != null) parts.push(`IoU ${Number(m.mean_iou).toFixed(2)}`);
       if (m.perforation_holes != null) parts.push(`${Number(m.perforation_holes).toFixed(1)} holes`);
@@ -327,9 +344,17 @@
         </button>`;
     }).join("");
 
+    const rh = d.rusty_human || { enabled: false, available: false };
+    const isVdtmTrack = (d.tracks || []).includes("vdtm") || d.kind === "vdtm-character" || d.kind === "hybrid-character";
+    const rhEnabled = Boolean(rh.enabled);
+    const rhVer = encodeURIComponent(rh.config?.updated_at || "1");
+    const rhFrameUrl = (role) =>
+      `rusty-human/index.html?embed=puppet-studio&char=${encodeURIComponent(d.id)}&role=${role}&v=${rhVer}`;
+
     // Concept provenance header
     const pills = [
       d.kind,
+      rhEnabled ? "rusty-human: ON" : null,
       c.rig ? `rig: ${c.rig}` : null,
       c.template ? `template: ${c.template}` : null,
       c.style ? `style: ${c.style}` : null,
@@ -374,6 +399,12 @@
           </div>
           <div class="lin-header-actions">
             ${activeJob ? `<span class="splat-badge st-running">running ${esc(activeJob.current_stage)}…</span>` : ""}
+            ${isVdtmTrack ? `
+              <button class="btn small ${rhEnabled ? "lin-rh-on" : ""}" id="lin-btn-rusty-human"
+                title="Toggle Rusty Human parametric studio for this VDTM character's Mannequin and Proxy Mesh views">
+                Rusty Human: ${rhEnabled ? "ON" : "OFF"}
+              </button>
+            ` : ""}
             <button class="btn small" id="lin-btn-adopt" title="Rescan disk files and refresh pipeline.json">Rescan / Adopt</button>
           </div>
         </div>
@@ -419,9 +450,55 @@
 
           ${st.showLog ? `<pre class="splat-code" id="lin-log-pre">${esc(st.logText || "(no log captured for this stage yet)")}</pre>` : ""}
 
-          ${selDef.id === "mannequin" ? `
+          ${selDef.id === "mannequin" ? (rhEnabled ? `
+            <div class="lin-rusty-panel">
+              <div class="lin-rusty-toolbar">
+                <div>
+                  <strong>Rusty Human — Mannequin Pose Guide</strong>
+                  <span class="muted small"> · Same live 123-bone rig &amp; pose shared with Proxy Mesh (${esc(rh.config?.preset || "mpfb-paladin")})</span>
+                </div>
+                <div class="lin-rusty-actions">
+                  <a class="btn small" href="${rhFrameUrl("mannequin")}" target="_blank" rel="noopener">Open Fullscreen</a>
+                  <button class="btn small" data-toggle-rusty="off">Use Legacy Mannequin</button>
+                </div>
+              </div>
+              ${rh.available ? `
+                <div class="lin-rusty-wrap">
+                  <iframe class="lin-rusty-frame" src="${rhFrameUrl("mannequin")}" title="Rusty Human Pose Guide Studio"></iframe>
+                </div>
+              ` : `
+                <div class="lin-stale-banner" style="margin:12px;">
+                  Rusty Human studio bundle not found. Run <code>pnpm build</code> in <code>experiments/rusty-human</code> (or set <code>RUSTY_HUMAN_DIST</code>).
+                </div>
+              `}
+            </div>
+          ` : `
             <div class="lin-mannequin-wrap">
               <iframe class="lin-mannequin-frame" src="mannequin-editor/embed.html?char=${encodeURIComponent(d.id)}" title="Interactive 3D Mannequin &amp; Framing Editor"></iframe>
+            </div>
+          `) : ""}
+
+          ${selDef.id === "proxy-mesh" && rhEnabled ? `
+            <div class="lin-rusty-panel">
+              <div class="lin-rusty-toolbar">
+                <div>
+                  <strong>Rusty Human — Styled Proxy Mesh &amp; Sliders</strong>
+                  <span class="muted small"> · Live anatomical proportions, wardrobe, armor &amp; hair on the locked pose (${esc(rh.config?.preset || "mpfb-paladin")})</span>
+                </div>
+                <div class="lin-rusty-actions">
+                  <a class="btn small" href="${rhFrameUrl("proxy")}" target="_blank" rel="noopener">Open Fullscreen</a>
+                  <button class="btn small" data-toggle-rusty="off">Disable Rusty Human</button>
+                </div>
+              </div>
+              ${rh.available ? `
+                <div class="lin-rusty-wrap">
+                  <iframe class="lin-rusty-frame" src="${rhFrameUrl("proxy")}" title="Rusty Human Proxy Mesh Studio"></iframe>
+                </div>
+              ` : `
+                <div class="lin-stale-banner" style="margin:12px;">
+                  Rusty Human studio bundle not found. Run <code>pnpm build</code> in <code>experiments/rusty-human</code> (or set <code>RUSTY_HUMAN_DIST</code>).
+                </div>
+              `}
             </div>
           ` : ""}
 
@@ -512,6 +589,26 @@
     if (btnNext && nextDef) btnNext.onclick = () => goToStage(nextDef.id);
 
     const btnAdopt = $("lin-btn-adopt");
+    const toggleRustyHuman = async (nextEnabled) => {
+      try {
+        await apiJson(`api/pipeline/${encodeURIComponent(d.id)}/rusty-human`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: Boolean(nextEnabled) }),
+        });
+        toast(`Rusty Human ${nextEnabled ? "enabled" : "disabled"} for ${d.id}`);
+        await loadAssets(false);
+        await loadDetail(d.id);
+      } catch (err) {
+        toast(String(err), true);
+      }
+    };
+    const btnRusty = $("lin-btn-rusty-human");
+    if (btnRusty) btnRusty.onclick = () => toggleRustyHuman(!rhEnabled);
+    main.querySelectorAll("[data-toggle-rusty]").forEach((btn) => {
+      btn.onclick = () => toggleRustyHuman(btn.dataset.toggleRusty === "on");
+    });
+
     if (btnAdopt) {
       btnAdopt.onclick = async () => {
         try {
@@ -877,6 +974,14 @@
       toast(`Saved mannequin.json for ${ev.data.charId}${gateStr}`);
       await loadAssets(false);
       await loadDetail(st.selectedId);
+    } else if (ev.data?.type === "rusty-human-saved" && ev.data.charId === st.selectedId) {
+      toast(`Saved Rusty Human config for ${ev.data.charId}`);
+      if (st.detail?.rusty_human) {
+        st.detail.rusty_human.enabled = true;
+        st.detail.rusty_human.exists = true;
+        if (ev.data.config) st.detail.rusty_human.config = ev.data.config;
+      }
+      await loadAssets(false);
     }
   });
 
