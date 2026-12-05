@@ -348,8 +348,18 @@
     const isVdtmTrack = (d.tracks || []).includes("vdtm") || d.kind === "vdtm-character" || d.kind === "hybrid-character";
     const rhEnabled = Boolean(rh.enabled);
     const rhVer = encodeURIComponent(rh.config?.updated_at || "1");
+    const refArts = [
+      ...(d.stages?.reference?.outputs || []),
+      ...(d.stages?.["orbit-guide"]?.outputs || []),
+    ];
+    const refArt =
+      refArts.find((a) => a.key === "source" && a.url) ||
+      refArts.find((a) => a.key === "ref_front" && a.url);
+    const refQuery = refArt
+      ? `&ref=${encodeURIComponent("../" + refArt.url.replace(/^\/+/, ""))}`
+      : "";
     const rhFrameUrl = (role) =>
-      `rusty-human/index.html?embed=puppet-studio&char=${encodeURIComponent(d.id)}&role=${role}&v=${rhVer}`;
+      `rusty-human/index.html?embed=puppet-studio&char=${encodeURIComponent(d.id)}&role=${role}${refQuery}&v=${rhVer}`;
 
     // Concept provenance header
     const pills = [

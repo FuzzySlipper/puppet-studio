@@ -258,3 +258,43 @@ def test_rusty_human_config_mannequin_and_unified_body(tmp_path: Path):
         assert np.allclose(mq_doc["joints"][k], parts["joints"][k], atol=2e-3)
 
 
+def test_extract_portrait_mask_preserves_dark_garments_and_serve_eval(tmp_path: Path):
+    """Border flood-fill keeps dark clothing solid inside the figure and --serve evaluates cleanly."""
+    from PIL import Image
+    from puppet_studio.parametric_proxy import (
+        DEFAULT_RUSTY_HUMAN_DIR,
+        _RustyHumanEvalServer,
+        extract_portrait_mask,
+        render_source_fit_check,
+    )
+
+    # Synthetic portrait on dark slate backdrop (48,52,59) with dark charcoal breeches (40,42,46) inside!
+    img = np.full((200, 140, 3), [48, 52, 59], dtype=np.uint8)
+    img[20:180, 45:95] = [60, 95, 80]       # teal tunic
+    img[95:165, 50:90] = [40, 42, 46]       # dark charcoal breeches (within ~13 of bg!)
+    img[95:165, 48:50] = [90, 70, 60]       # outer edge boundary
+    img[95:165, 90:92] = [90, 70, 60]
+    src = tmp_path / "source.png"
+    Image.fromarray(img, "RGB").save(src)
+
+    _, fg, bbox = extract_portrait_mask(src)
+    assert bbox == (45, 20, 94, 179)
+    # Interior dark breeches MUST stay solid foreground (no interior holes)
+    assert fg[130, 70]
+    assert int(fg[100:160, 52:88].sum()) == 60 * 36
+
+    if not (DEFAULT_RUSTY_HUMAN_DIR / "src" / "core" / "index.ts").is_file():
+        pytest.skip("experiments/rusty-human checkout not present")
+
+    with _RustyHumanEvalServer(DEFAULT_RUSTY_HUMAN_DIR) as srv:
+        V1, F1 = srv.eval_mesh("mpfb-wayfarer", {"frame.height": 1.66}, {"name": "Portrait", "portrait": {"arms": -12, "elbowFlex": -16}})
+        V2, F2 = srv.eval_mesh("mpfb-wayfarer", {"frame.height": 1.66}, {"name": "Portrait", "portrait": {"arms": -16, "elbowFlex": -16}})
+        assert len(V1) > 1000 and len(F1) > 1000
+        assert len(V2) == len(V1) and not np.allclose(V1, V2)
+    out_png = tmp_path / "source_fit_check.png"
+    info = render_source_fit_check(V2, F2, src, out_png)
+    assert out_png.is_file()
+    assert 0.0 < info["front_source_iou"] <= 1.0
+
+
+

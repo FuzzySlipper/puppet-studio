@@ -270,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     o_vp.add_argument("--quality", default=None, choices=("low", "medium"), help="With --backend rusty-human: mesh density LOD ('low' or 'medium'; defaults to orbit/rusty_human.json or medium)")
     o_vp.add_argument("--surface", default=None, choices=("styled", "blockout", "mannequin", "stick"), help="With --backend rusty-human: surface mode (defaults to orbit/rusty_human.json proxy_surface or styled)")
     o_vp.add_argument("--no-solidify", action="store_true", help="With --backend rusty-human: disable -1.5mm inner walls on DoubleSide garments/hair")
+    o_vp.add_argument("--fit-source", action="store_true", help="With --backend rusty-human: auto-fit body proportions, boot cuffs, fullness, and arm/elbow stance directly to source.png before building")
     o_vp.add_argument("--no-fit", action="store_true", help="With --parametric: skip silhouette slider optimization and build directly from defaults / --params / --set")
     o_vp.add_argument("--params", type=Path, default=None, help="With --parametric: load starting slider values from a proxy_params.json file")
     o_vp.add_argument("--set", dest="set_sliders", action="append", default=None, metavar="KEY=VAL", help="With --parametric: override slider(s) explicitly (repeatable, e.g. --set pauldron_bulk=0.04 --set chest_width=0.02)")
@@ -814,6 +815,7 @@ def main(argv: list[str] | None = None) -> int:
                             quality=args.quality,
                             surface=args.surface,
                             solidify=not args.no_solidify,
+                            fit_source=args.fit_source,
                         )
                     else:
                         rep = parametric_proxy.generate_parametric_proxy(

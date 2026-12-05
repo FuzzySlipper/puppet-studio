@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const RUSTY_HUMAN_DIR = path.resolve(
@@ -36,6 +37,103 @@ const { snapshot, stancePose } = surfMod;
 const { DoubleSide, SkinnedMesh, Vector3 } = threeMod;
 
 const args = process.argv.slice(2);
+
+if (args.includes('--serve')) {
+  const rl = readline.createInterface({ input: process.stdin, terminal: false });
+  let cachedKey = '';
+  let cachedHuman: any = null;
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const req = JSON.parse(trimmed);
+        if (req.cmd === 'quit') break;
+        const pName = typeof req.preset === 'string' && req.preset ? req.preset : 'mpfb-wayfarer';
+        const qMode = (req.quality === 'medium' ? 'medium' : 'low') as 'low' | 'medium';
+        const sMode = (req.surface || 'styled') as 'stick' | 'mannequin' | 'blockout' | 'styled';
+        const pMap: Record<string, unknown> = { ...presetParams(pName) };
+        if (req.params && typeof req.params === 'object') {
+          for (const [k, v] of Object.entries(req.params)) {
+            const def = PARAM_BY_ID.get(k);
+            if (!def) continue;
+            if (def.kind === 'range') {
+              const nv = Number(v);
+              if (Number.isFinite(nv)) pMap[k] = Math.max(def.min, Math.min(def.max, nv));
+            } else {
+              pMap[k] = v;
+            }
+          }
+        }
+        const key = JSON.stringify([pName, qMode, sMode, pMap]);
+        if (!cachedHuman || key !== cachedKey) {
+          if (cachedHuman) cachedHuman.dispose();
+          cachedHuman = createHuman({
+            params: pMap,
+            quality: qMode,
+            surfaceMode: sMode,
+            textures: false,
+            seed: 1,
+          });
+          cachedKey = key;
+        }
+        const human = cachedHuman;
+        if (req.pose && typeof req.pose === 'object') {
+          human.setPose(req.pose);
+        } else if (typeof req.pose === 'string' && req.pose) {
+          human.setPose(req.pose);
+        } else {
+          human.setPose('portrait');
+        }
+        human.root.updateMatrixWorld(true);
+        const surf = snapshot(human, true);
+        const skinMesh = human.meshes['body.skin'];
+        const tmpV = new Vector3();
+        let px = 0, pz = 0;
+        if (skinMesh && skinMesh instanceof SkinnedMesh) {
+          const pel = skinMesh.skeleton.bones.find((b: any) => b.name === 'pelvis' || b.name === 'hips');
+          if (pel) {
+            pel.getWorldPosition(tmpV);
+            px = tmpV.x;
+            pz = tmpV.z;
+          }
+        }
+        const nV = surf.points.length / 3;
+        let minY = Infinity, maxY = -Infinity;
+        for (let i = 1; i < surf.points.length; i += 3) {
+          const y = surf.points[i];
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        const vBuf = new Float32Array(surf.points.length);
+        for (let i = 0; i < surf.points.length; i += 3) {
+          vBuf[i] = surf.points[i] - px;
+          vBuf[i + 1] = surf.points[i + 1] - minY;
+          vBuf[i + 2] = surf.points[i + 2] - pz;
+        }
+        const fBuf = new Uint32Array(surf.faces);
+        process.stdout.write(
+          JSON.stringify({
+            ok: true,
+            n_v: nV,
+            n_f: fBuf.length / 3,
+            height_m: Number((maxY - minY).toFixed(4)),
+            verts_b64: Buffer.from(vBuf.buffer).toString('base64'),
+            faces_b64: Buffer.from(fBuf.buffer).toString('base64'),
+          }) + '\n',
+        );
+      } catch (err) {
+        process.stdout.write(
+          JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }) + '\n',
+        );
+      }
+    }
+  } finally {
+    if (cachedHuman) cachedHuman.dispose();
+  }
+  return;
+}
+
 function getArg(flag: string, fallback: string | null = null): string | null {
   const i = args.indexOf(flag);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback;

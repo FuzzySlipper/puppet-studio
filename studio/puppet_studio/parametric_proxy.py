@@ -712,6 +712,446 @@ def generate_parametric_proxy(
     return rec
 
 
+def extract_portrait_mask(image_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[int, int, int, int]]:
+    """Extract clean foreground RGB, boolean mask, and `(x0, y0, x1, y1)` bbox from a front portrait.
+
+    Uses alpha when transparent; for opaque solid-backdrop portraits, flood-fills background from the
+    image border (`bg` tolerance 14) and fills interior holes so dark garments (e.g. charcoal breeches
+    on a dark-slate backdrop) stay solid foreground.
+    """
+    from scipy.ndimage import binary_fill_holes, label
+
+    im = Image.open(image_path)
+    use_alpha = False
+    if im.mode in ("RGBA", "LA") or "transparency" in im.info:
+        rgba = im.convert("RGBA")
+        arr_rgba = np.asarray(rgba, dtype=np.uint8)
+        rgb = arr_rgba[..., :3]
+        alpha = arr_rgba[..., 3]
+        if int((alpha < 20).sum()) > int(alpha.size * 0.05):
+            fg = alpha >= 128
+            use_alpha = True
+    if not use_alpha:
+        rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        arr_f = rgb.astype(np.float32)
+        bg = np.median(
+            np.concatenate([arr_f[:20, :20].reshape(-1, 3), arr_f[:20, -20:].reshape(-1, 3)], axis=0),
+            axis=0,
+        )
+        # Flood-fill only pixels matching backdrop AND connected to the outer border
+        bg_cand = np.linalg.norm(arr_f - bg[None, None, :], axis=-1) <= 14.0
+        bg_lab, _ = label(bg_cand)
+        border_labels = set(
+            np.concatenate([bg_lab[0, :], bg_lab[-1, :], bg_lab[:, 0], bg_lab[:, -1]]).tolist()
+        )
+        border_labels.discard(0)
+        is_bg = np.isin(bg_lab, list(border_labels)) if border_labels else bg_cand
+        fg = binary_fill_holes(~is_bg)
+
+    labeled, n_cc = label(fg)
+    if n_cc > 1:
+        counts = np.bincount(labeled.ravel())
+        counts[0] = 0
+        fg = labeled == int(np.argmax(counts))
+    ys, xs = np.nonzero(fg)
+    if len(ys) == 0:
+        raise ValueError(f"Empty foreground mask in portrait {image_path}")
+    return rgb, fg, (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
+
+
+def _project_front_ortho_mask(
+    V: np.ndarray,
+    F: np.ndarray,
+    img_w: int,
+    img_h: int,
+    bbox: tuple[int, int, int, int],
+) -> np.ndarray:
+    """Rasterize `V, F` straight-on (`az=0, pitch=0`) matched to `bbox` `(x0, y0, x1, y1)` in `(img_h, img_w)`."""
+    from .mannequin import make_ortho_camera
+    from .orbit_vdtm import rasterize_gbuffer
+
+    x0, y0, x1, y1 = bbox
+    fig_h_px = max(float(y1 - y0), 1.0)
+    vmin = float(V[:, 1].min())
+    vmax = float(V[:, 1].max())
+    fh_m = max(vmax - vmin, 0.2)
+    ortho = fh_m * (float(img_h) / fig_h_px)
+    src_cy_norm = 0.5 * (y0 + y1) / float(img_h)
+    fig_cy_m = 0.5 * (vmin + vmax)
+    target_y = fig_cy_m + (src_cy_norm - 0.5) * ortho
+
+    cam = make_ortho_camera(0.0, 0.0, np.array([0.0, target_y, 0.0], dtype=np.float64), ortho)
+    _, tri, _ = rasterize_gbuffer(V, F, cam, img_h, cull_backface=True)
+    mask_sq = tri >= 0
+
+    src_cx = int(round(0.5 * (x0 + x1)))
+    m_xs = np.nonzero(mask_sq)[1]
+    if len(m_xs) == 0:
+        return np.zeros((img_h, img_w), dtype=bool)
+    mesh_cx = int(round(0.5 * (int(m_xs.min()) + int(m_xs.max()))))
+    shift_x = src_cx - mesh_cx
+
+    out = np.zeros((img_h, img_w), dtype=bool)
+    src_x_start = max(0, -shift_x)
+    src_x_end = min(img_h, img_w - shift_x)
+    if src_x_end > src_x_start:
+        out[:, src_x_start + shift_x : src_x_end + shift_x] = mask_sq[:, src_x_start:src_x_end]
+    return out
+
+
+def render_source_fit_check(
+    V: np.ndarray,
+    F: np.ndarray,
+    source_path: Path,
+    out_png: Path,
+    *,
+    iou_before: float | None = None,
+    changed: list[str] | None = None,
+) -> dict[str, Any]:
+    """Render 2-panel diagnostic overlay of `source.png` vs straight-on front `rusty-human` mesh."""
+    from scipy.ndimage import binary_erosion
+
+    rgb, fg, bbox = extract_portrait_mask(source_path)
+    img_h, img_w = fg.shape
+    mesh_mask = _project_front_ortho_mask(V, F, img_w, img_h, bbox)
+
+    inter = int(np.count_nonzero(fg & mesh_mask))
+    union = int(np.count_nonzero(fg | mesh_mask))
+    iou = round(inter / max(union, 1), 4)
+
+    x0, y0, x1, y1 = bbox
+    fig_h_px = max(float(y1 - y0), 1.0)
+    band_defs = [
+        ("head", 0.10),
+        ("shoulders", 0.22),
+        ("chest", 0.29),
+        ("waist", 0.40),
+        ("hips", 0.50),
+        ("thighs", 0.60),
+        ("knees", 0.71),
+        ("boot_cuffs", 0.78),
+        ("boots", 0.88),
+    ]
+    band_ratios: dict[str, float] = {}
+    for bname, frac in band_defs:
+        y = int(np.clip(round(y0 + frac * fig_h_px), 0, img_h - 1))
+        sp = int(np.count_nonzero(fg[y]))
+        mp = int(np.count_nonzero(mesh_mask[y]))
+        band_ratios[bname] = round(mp / max(sp, 1), 3)
+
+    ov = rgb.copy()
+    edge = mesh_mask & (~binary_erosion(mesh_mask, iterations=max(2, img_h // 420)))
+    ov[edge] = [0, 255, 255]
+
+    diff = np.full((img_h, img_w, 3), [20, 23, 29], dtype=np.uint8)
+    diff[fg & mesh_mask] = [70, 220, 110]
+    diff[fg & (~mesh_mask)] = [245, 85, 85]
+    diff[(~fg) & mesh_mask] = [80, 150, 255]
+
+    footer_h = 56
+    comp = Image.new("RGB", (img_w * 2, img_h + footer_h), (18, 21, 27))
+    comp.paste(Image.fromarray(ov), (0, 0))
+    comp.paste(Image.fromarray(diff), (img_w, 0))
+    draw = ImageDraw.Draw(comp)
+    iou_str = f"{iou_before:.4f} -> {iou:.4f}" if iou_before is not None else f"{iou:.4f}"
+    band_str = "  ".join(
+        f"{k}:{int(round(band_ratios[k] * 100))}%"
+        for k in ("shoulders", "waist", "hips", "boot_cuffs")
+    )
+    draw.text(
+        (16, img_h + 10),
+        f"Front source.png vs rusty-human IoU: {iou_str} | Green=match Red=portrait wider Blue=mesh wider | {band_str}",
+        fill=(228, 234, 242),
+    )
+    if changed:
+        draw.text((16, img_h + 30), "Fitted: " + ", ".join(changed[:10]), fill=(155, 218, 208))
+    comp.thumbnail((1440, 1080), Image.LANCZOS)
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    comp.save(out_png)
+    return {"front_source_iou": iou, "band_ratios": band_ratios, "source_fit_check_png": str(out_png)}
+
+
+class _RustyHumanEvalServer:
+    """Persistent Node/tsx process wrapping `rusty_human_proxy.ts --serve` for fast silhouette fitting."""
+
+    def __init__(self, rh_dir: Path):
+        import os
+
+        node = shutil.which("node")
+        if not node:
+            raise RuntimeError("`node` not found on PATH; required for rusty-human fitting.")
+        env = dict(os.environ)
+        env["RUSTY_HUMAN_DIR"] = str(rh_dir)
+        self._proc = subprocess.Popen(
+            [node, "--import", "tsx", str(RUSTY_HUMAN_SCRIPT_PATH), "--serve"],
+            cwd=str(rh_dir),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+
+    def eval_mesh(
+        self,
+        preset: str,
+        params: dict[str, Any],
+        pose: Any,
+        *,
+        quality: str = "low",
+        surface: str = "styled",
+    ) -> tuple[np.ndarray, np.ndarray]:
+        import base64
+
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        req = {
+            "preset": preset,
+            "params": params,
+            "pose": pose,
+            "quality": quality,
+            "surface": surface,
+        }
+        self._proc.stdin.write(json.dumps(req) + "\n")
+        self._proc.stdin.flush()
+        line = self._proc.stdout.readline()
+        if not line:
+            err = self._proc.stderr.read() if self._proc.stderr else ""
+            raise RuntimeError(f"rusty_human_proxy --serve exited unexpectedly: {err}")
+        resp = json.loads(line)
+        if not resp.get("ok"):
+            raise RuntimeError(f"rusty_human_proxy eval error: {resp.get('error')}")
+        V = np.frombuffer(base64.b64decode(resp["verts_b64"]), dtype=np.float32).reshape(-1, 3).astype(np.float64)
+        F = np.frombuffer(base64.b64decode(resp["faces_b64"]), dtype=np.uint32).reshape(-1, 3).astype(np.int32)
+        return V, F
+
+    def close(self) -> None:
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.write('{"cmd":"quit"}\n')
+                self._proc.stdin.flush()
+                self._proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            self._proc.wait(timeout=3)
+        except Exception:
+            self._proc.kill()
+
+    def __enter__(self) -> "_RustyHumanEvalServer":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+
+def fit_rusty_human_to_portrait(
+    char_dir: Path,
+    *,
+    source_path: Path | None = None,
+    write_config: bool = True,
+    rusty_human_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Optimize `orbit/rusty_human.json` pose, body proportions, and garment/boot volume directly to `source.png`."""
+    import os
+    import sys
+
+    t0 = time.monotonic()
+    char_dir = Path(char_dir)
+    src_path = Path(source_path) if source_path is not None else (char_dir / "source.png")
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Portrait source image not found at {src_path}")
+
+    rh_dir = Path(rusty_human_dir or os.environ.get("RUSTY_HUMAN_DIR") or DEFAULT_RUSTY_HUMAN_DIR).resolve()
+    cfg_path = char_dir / RUSTY_HUMAN_CONFIG_REL
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    else:
+        cfg = {
+            "schema": "puppet-rusty-human/1",
+            "enabled": True,
+            "preset": "mpfb-wayfarer",
+            "quality": "medium",
+            "mannequin_surface": "mannequin",
+            "proxy_surface": "styled",
+            "params": {},
+            "pose": {"name": "Portrait", "portrait": {}},
+        }
+    cfg["enabled"] = True
+    preset = str(cfg.get("preset") or "mpfb-wayfarer")
+    surface = str(cfg.get("proxy_surface") or "styled")
+    params: dict[str, Any] = dict(cfg.get("params") or {})
+    raw_pose = cfg.get("pose")
+    if isinstance(raw_pose, dict):
+        pose: dict[str, Any] = json.loads(json.dumps(raw_pose))
+        if not isinstance(pose.get("portrait"), dict):
+            pose["portrait"] = {}
+        pose.setdefault("name", "Portrait")
+    else:
+        pose = {"name": "Portrait", "portrait": {}}
+
+    # Downsample source portrait mask to ~240px tall for fast, sharp IoU scoring
+    _, full_fg, full_bbox = extract_portrait_mask(src_path)
+    full_h, full_w = full_fg.shape
+    fit_h = min(240, full_h)
+    scale = fit_h / float(full_h)
+    fit_w = max(64, int(round(full_w * scale)))
+    fg_small = np.asarray(
+        Image.fromarray((full_fg.astype(np.uint8) * 255), "L").resize((fit_w, fit_h), Image.NEAREST),
+        dtype=np.uint8,
+    ) >= 128
+    ys, xs = np.nonzero(fg_small)
+    small_bbox = (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
+
+    def _get(key: str) -> Any:
+        if key.startswith("pose.portrait."):
+            return pose["portrait"].get(key.split(".")[-1])
+        return params.get(key)
+
+    def _set(key: str, val: Any) -> None:
+        if key.startswith("pose.portrait."):
+            pose["portrait"][key.split(".")[-1]] = val
+        else:
+            params[key] = val
+
+    changed_map: dict[str, tuple[Any, Any]] = {}
+    with _RustyHumanEvalServer(rh_dir) as srv:
+        def score_current() -> float:
+            V, F = srv.eval_mesh(preset, params, pose, quality="low", surface=surface)
+            m = _project_front_ortho_mask(V, F, fit_w, fit_h, small_bbox)
+            inter = int(np.count_nonzero(fg_small & m))
+            union = int(np.count_nonzero(fg_small | m))
+            return inter / max(union, 1)
+
+        iou_before = score_current()
+        best_iou = iou_before
+
+        # Pass 1: coarse pose lock (straighten bent elbows + arm/leg spread + limb lengths)
+        # followed by body build & garment/boot volume, then Pass 2 refinement!
+        coarse_grid: list[tuple[str, list[float]]] = [
+            ("pose.portrait.elbowFlex", [-32.0, -24.0, -16.0, -8.0, 0.0]),
+            ("pose.portrait.arms", [-20.0, -16.0, -13.0, -10.0, -7.0, -4.0]),
+            ("pose.portrait.forearms", [-10.0, -6.0, -3.0, 0.0, 4.0, 8.0]),
+            ("pose.portrait.armPitch", [-14.0, -8.0, -4.0, 0.0, 6.0]),
+            ("pose.portrait.legs", [-8.0, -5.0, -2.0, 0.0, 3.0]),
+            ("frame.armLength", [0.96, 1.00, 1.04, 1.08, 1.12]),
+            ("frame.legLength", [0.94, 0.98, 1.02, 1.06]),
+            ("frame.torsoLength", [0.95, 1.00, 1.05]),
+            ("outfit.fullness", [0.40, 0.65, 0.90, 1.15, 1.40]),
+            ("outfit.fit", [0.35, 0.55, 0.72, 0.88]),
+            ("outfit.bootHeight", [0.72, 0.84, 0.96, 1.08]),
+            ("outfit.bootCuffHeight", [0.18, 0.26, 0.34, 0.38]),
+            ("outfit.bootFlare", [0.45, 0.70, 0.95, 1.15, 1.25]),
+            ("body.fat", [0.16, 0.28, 0.40, 0.52]),
+            ("body.muscle", [0.25, 0.40, 0.55]),
+            ("body.shoulderWidth", [0.88, 0.96, 1.04, 1.12]),
+            ("body.shoulderSlope", [0.35, 0.52, 0.68, 0.82]),
+            ("body.chestWidth", [0.90, 0.98, 1.06, 1.14]),
+            ("body.waistWidth", [0.84, 0.92, 1.00, 1.08]),
+            ("body.hipWidth", [0.94, 1.02, 1.10, 1.15]),
+            ("body.armGirth", [0.94, 1.02, 1.10, 1.15]),
+            ("body.legGirth", [0.94, 1.02, 1.10, 1.15]),
+            ("frame.headSize", [0.94, 1.00, 1.06, 1.12]),
+            ("style.hairVolume", [0.20, 0.35, 0.50, 0.65]),
+        ]
+
+        def run_grid(grid: list[tuple[str, list[float]]], min_gain: float = 0.0005) -> None:
+            nonlocal best_iou
+            for key, vals in grid:
+                orig = _get(key)
+                best_val = orig
+                local_best = best_iou
+                for v in vals:
+                    _set(key, v)
+                    sc = score_current()
+                    if sc > local_best + min_gain:
+                        local_best = sc
+                        best_val = v
+                if best_val != orig:
+                    _set(key, best_val)
+                    best_iou = local_best
+                    first_orig = changed_map[key][0] if key in changed_map else orig
+                    changed_map[key] = (first_orig, best_val)
+                else:
+                    if orig is None:
+                        if key.startswith("pose.portrait."):
+                            pose["portrait"].pop(key.split(".")[-1], None)
+                        else:
+                            params.pop(key, None)
+                    else:
+                        _set(key, orig)
+
+        run_grid(coarse_grid, min_gain=0.0005)
+
+        # Pass 2: fine local polish around best pose & silhouette handles
+        fine_specs = [
+            ("pose.portrait.elbowFlex", 4.0, -40.0, 20.0),
+            ("pose.portrait.arms", 1.5, -24.0, 6.0),
+            ("pose.portrait.forearms", 2.0, -16.0, 16.0),
+            ("pose.portrait.armPitch", 3.0, -25.0, 20.0),
+            ("pose.portrait.legs", 1.5, -12.0, 12.0),
+            ("outfit.fullness", 0.10, 0.0, 1.5),
+            ("outfit.fit", 0.08, 0.0, 1.0),
+            ("outfit.bootHeight", 0.05, 0.55, 1.22),
+            ("outfit.bootFlare", 0.10, 0.0, 1.25),
+            ("body.shoulderWidth", 0.03, 0.82, 1.18),
+            ("body.waistWidth", 0.03, 0.82, 1.18),
+            ("body.hipWidth", 0.03, 0.85, 1.15),
+            ("body.armGirth", 0.03, 0.85, 1.15),
+            ("body.legGirth", 0.03, 0.85, 1.15),
+            ("body.fat", 0.05, 0.0, 1.0),
+        ]
+        fine_grid: list[tuple[str, list[float]]] = []
+        for key, step, lo, hi in fine_specs:
+            cur = _get(key)
+            if cur is None:
+                continue
+            cur_f = float(cur)
+            cands = sorted({round(max(lo, min(hi, cur_f + d * step)), 4) for d in (-2, -1, 1, 2)})
+            fine_grid.append((key, cands))
+        run_grid(fine_grid, min_gain=0.0003)
+
+        # Evaluate final high-res diagnostic overlay
+        V_fin, F_fin = srv.eval_mesh(preset, params, pose, quality=str(cfg.get("quality") or "medium"), surface=surface)
+
+    changed_list = [f"{k}={v[1]}" for k, v in changed_map.items()]
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    check_info = render_source_fit_check(
+        V_fin,
+        F_fin,
+        src_path,
+        vdir / "source_fit_check.png",
+        iou_before=iou_before,
+        changed=changed_list,
+    )
+
+    cfg["params"] = params
+    cfg["pose"] = pose
+    cfg["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if write_config:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    elapsed = round(time.monotonic() - t0, 2)
+    print(
+        f"\n[rusty-human-fit] {char_dir.name}: front source.png IoU {iou_before:.4f} -> "
+        f"{check_info['front_source_iou']:.4f} ({len(changed_list)} handles adjusted in {elapsed:.1f}s)",
+        file=sys.stderr,
+    )
+    for k, (old_v, new_v) in changed_map.items():
+        print(f"  {k}: {old_v} -> {new_v}", file=sys.stderr)
+    return {
+        "status": "ok",
+        "config_path": str(cfg_path),
+        "iou_before": round(iou_before, 4),
+        "front_source_iou": check_info["front_source_iou"],
+        "band_ratios": check_info["band_ratios"],
+        "source_fit_check_png": check_info["source_fit_check_png"],
+        "changed": changed_list,
+        "seconds": elapsed,
+    }
+
+
 def generate_rusty_human_proxy(
     char_dir: Path,
     *,
@@ -722,13 +1162,16 @@ def generate_rusty_human_proxy(
     quality: str | None = None,
     surface: str | None = None,
     solidify: bool = True,
+    fit_source: bool = False,
     bank_dir: Path | None = None,
     rusty_human_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Generate a VDTM proxy mesh & `parametric_parts.json` via the `rusty-human` (MPFB2) backend.
 
     When `orbit/rusty_human.json` has `"enabled": true`, automatically loads its `preset`, `quality`,
-    `proxy_surface`, `params`, and `pose` unless overridden on the CLI.
+    `proxy_surface`, `params`, and `pose` unless overridden on the CLI. Pass `fit_source=True` to
+    auto-fit body proportions, boot cuffs, garment fullness, and arm/elbow stance directly to
+    `source.png` before building the proxy.
 
     Bakes 8-weight posed geometry via `snapshot(human, true)`, solidifies `DoubleSide` thin shells
     for single-sided backface culling, and emits exact canonical joints, 6 analytic sockets, and
@@ -740,6 +1183,13 @@ def generate_rusty_human_proxy(
 
     t0 = time.monotonic()
     char_dir = Path(char_dir)
+    source_fit_rec: dict[str, Any] | None = None
+    if fit_source and (char_dir / "source.png").is_file():
+        source_fit_rec = fit_rusty_human_to_portrait(
+            char_dir,
+            write_config=True,
+            rusty_human_dir=rusty_human_dir,
+        )
     rh_cfg = load_rusty_human_config(char_dir)
     if params_path is None and rh_cfg is not None:
         params_path = char_dir / RUSTY_HUMAN_CONFIG_REL
@@ -831,6 +1281,20 @@ def generate_rusty_human_proxy(
             changed=None,
         )
 
+    front_source_iou: float | None = None
+    source_fit_png = vdir / "source_fit_check.png"
+    src_img = char_dir / "source.png"
+    if src_img.is_file():
+        sf = render_source_fit_check(
+            V_rest,
+            F_rest,
+            src_img,
+            source_fit_png,
+            iou_before=source_fit_rec["iou_before"] if source_fit_rec else None,
+            changed=source_fit_rec["changed"] if source_fit_rec else None,
+        )
+        front_source_iou = sf["front_source_iou"]
+
     align_info = {
         "mode": "rusty-human",
         "preset": eff_preset,
@@ -841,6 +1305,7 @@ def generate_rusty_human_proxy(
         "translation": [0.0, 0.0, 0.0],
         "drift_mm": 0.0,
         "mean_iou": mean_iou,
+        "front_source_iou": front_source_iou,
     }
     np.savez(vdir / "aligned_mesh.npz", verts=V_rest.astype(np.float32), faces=F_rest.astype(np.int32))
     (vdir / "aligned_mesh.json").write_text(json.dumps(align_info, indent=2) + "\n")
@@ -880,11 +1345,13 @@ def generate_rusty_human_proxy(
         "parts_json": str(parts_json),
         "params_json": str(params_file),
         "fit_check_png": str(fit_check_png) if fit_check_png.is_file() else None,
+        "source_fit_check_png": str(source_fit_png) if source_fit_png.is_file() else None,
         "verts": int(build_info["verts"]),
         "tris": int(build_info["tris"]),
         "part_tris": build_info.get("part_tris"),
         "height_m": build_info.get("height_m"),
         "mean_iou": mean_iou,
+        "front_source_iou": front_source_iou,
         "seconds": elapsed,
         "edit_command": edit_cmd,
     }

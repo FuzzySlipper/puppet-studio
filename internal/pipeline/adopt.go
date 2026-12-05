@@ -430,6 +430,9 @@ func Adopt(charDir string) (*Manifest, error) {
 				manSt.FinishedAt = fileMtimeISO(rhAbs)
 			}
 		}
+		if art, ok := makeArtifact(absDir, "source_fit_check", "Portrait vs Rusty Human Fit", "orbit/vdtm/source_fit_check.png", ArtifactContactSheet); ok {
+			manSt.Outputs = append(manSt.Outputs, art)
+		}
 	}
 
 	// --- Stage 4: Orbit Guide ---
@@ -585,11 +588,16 @@ func Adopt(charDir string) (*Manifest, error) {
 		if art, ok := makeArtifact(absDir, "aligned_mesh_json", "Silhouette Alignment", "orbit/vdtm/aligned_mesh.json", ArtifactJSON); ok {
 			proxySt.Outputs = append(proxySt.Outputs, art)
 		}
+		if fiou, ok := floatVal(adoc, "front_source_iou"); ok {
+			proxySt.Metrics["front_source_iou"] = fiou
+		}
 	}
 	for _, spec := range []struct {
 		key, label, path string
 		kind             ArtifactKind
 	}{
+		{"source_fit_check", "Portrait vs Proxy Fit", "orbit/vdtm/source_fit_check.png", ArtifactContactSheet},
+		{"parametric_fit_check", "Multi-View Silhouette Fit", "orbit/vdtm/parametric_fit_check.png", ArtifactContactSheet},
 		{"mv_front", "Conditioned Front", "orbit/vdtm/mv_front.png", ArtifactImage},
 		{"mv_right", "Conditioned Right", "orbit/vdtm/mv_right.png", ArtifactImage},
 		{"mv_back", "Conditioned Back", "orbit/vdtm/mv_back.png", ArtifactImage},
