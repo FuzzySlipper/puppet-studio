@@ -263,7 +263,13 @@ def main(argv: list[str] | None = None) -> int:
     o_rig.add_argument("--rig", required=True, choices=("humanoid", "winged_biped", "quadruped"))
     o_vp = osub.add_parser("vdtm-proxy", help="Generate a VDTM proxy mesh: either controlled --parametric (zero-Blender Three.js + multi-view slider fit) or 4-view Hunyuan3D-2mv")
     o_vp.add_argument("char_dir", type=Path)
-    o_vp.add_argument("--parametric", action="store_true", help="Build a controlled parametric humanoid proxy from mannequin.json (zero Blender, zero GPU, exact part tags & hand-editable sliders)")
+    o_vp.add_argument("--parametric", action="store_true", help="Build a controlled parametric humanoid proxy (zero Blender, zero GPU, exact part tags & hand-editable sliders)")
+    o_vp.add_argument("--backend", default="builtin", choices=("builtin", "rusty-human"), help="With --parametric: generator backend ('builtin' Node/Three.js loft or 'rusty-human' MPFB2 studio)")
+    o_vp.add_argument("--preset", default="mpfb-wayfarer", help="With --backend rusty-human: preset id (e.g. mpfb-wayfarer, mpfb-paladin, mpfb-knight, mpfb-valkyrie)")
+    o_vp.add_argument("--pose", default="portrait", help="With --backend rusty-human: named studio pose (portrait, a-pose, etc.)")
+    o_vp.add_argument("--quality", default="medium", choices=("low", "medium"), help="With --backend rusty-human: mesh density LOD ('low' or 'medium'; stays <= 65,535 u16 verts)")
+    o_vp.add_argument("--surface", default="styled", choices=("styled", "blockout", "mannequin", "stick"), help="With --backend rusty-human: surface mode ('mannequin' for Pass 1 guides, 'styled' for Pass 2 proxy)")
+    o_vp.add_argument("--no-solidify", action="store_true", help="With --backend rusty-human: disable -1.5mm inner walls on DoubleSide garments/hair")
     o_vp.add_argument("--no-fit", action="store_true", help="With --parametric: skip silhouette slider optimization and build directly from defaults / --params / --set")
     o_vp.add_argument("--params", type=Path, default=None, help="With --parametric: load starting slider values from a proxy_params.json file")
     o_vp.add_argument("--set", dest="set_sliders", action="append", default=None, metavar="KEY=VAL", help="With --parametric: override slider(s) explicitly (repeatable, e.g. --set pauldron_bulk=0.04 --set chest_width=0.02)")
@@ -796,13 +802,25 @@ def main(argv: list[str] | None = None) -> int:
                 if args.parametric:
                     from . import parametric_proxy
 
-                    rep = parametric_proxy.generate_parametric_proxy(
-                        args.char_dir,
-                        params_path=args.params,
-                        set_overrides=args.set_sliders,
-                        fit=not args.no_fit,
-                        subdiv=args.subdiv,
-                    )
+                    if args.backend == "rusty-human":
+                        rep = parametric_proxy.generate_rusty_human_proxy(
+                            args.char_dir,
+                            preset=args.preset,
+                            params_path=args.params,
+                            set_overrides=args.set_sliders,
+                            pose=args.pose,
+                            quality=args.quality,
+                            surface=args.surface,
+                            solidify=not args.no_solidify,
+                        )
+                    else:
+                        rep = parametric_proxy.generate_parametric_proxy(
+                            args.char_dir,
+                            params_path=args.params,
+                            set_overrides=args.set_sliders,
+                            fit=not args.no_fit,
+                            subdiv=args.subdiv,
+                        )
                 else:
                     rep = orbit_vdtm.generate_proxy_mesh(
                         args.char_dir,

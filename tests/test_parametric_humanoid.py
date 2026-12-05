@@ -12,9 +12,11 @@ from PIL import Image
 from puppet_studio.mannequin import mannequin_from_preset, make_ortho_camera
 from puppet_studio.orbit_vdtm import OrbitVDTMProxy, export_rvdtm, load_glb_trimesh
 from puppet_studio.parametric_proxy import (
+    DEFAULT_RUSTY_HUMAN_DIR,
     DEFAULT_SLIDERS,
     format_slider_diff,
     generate_parametric_proxy,
+    generate_rusty_human_proxy,
     parse_slider_overrides,
     rasterize_silhouette_mask,
 )
@@ -151,3 +153,54 @@ def test_parametric_proxy_skips_wrist_slicing_and_packs_rvdtm(tmp_path: Path):
     assert out_rvdtm.is_file()
     assert pack_rep["vertices"] == len(V_rest)   # ZERO extra vertices from wrist slicing!
     assert pack_rep["triangles"] == len(F_rest)  # ZERO extra triangles from wrist slicing!
+
+
+@pytest.mark.skipif(
+    not (DEFAULT_RUSTY_HUMAN_DIR / "src" / "core" / "index.ts").is_file(),
+    reason="rusty-human repo not present",
+)
+def test_rusty_human_backend_zero_drift_and_part_tags(tmp_path: Path):
+    c_adv = tmp_path / "rh_adv"
+    c_plate = tmp_path / "rh_plate"
+    common = [
+        "frame.height=1.72", "body.gender=1", "body.muscle=0.45",
+        "outfit.cloak=none", "outfit.bottom=trousers", "outfit.shoes=boots",
+        "style.hairStyle=crop", "stance.arms=-12", "stance.legs=-5",
+    ]
+    r_adv = generate_rusty_human_proxy(
+        c_adv,
+        preset="mpfb-soldier",
+        quality="low",
+        surface="styled",
+        set_overrides=common + ["outfit.armor=none", "outfit.top=tunic"],
+    )
+    r_plate = generate_rusty_human_proxy(
+        c_plate,
+        preset="mpfb-soldier",
+        quality="low",
+        surface="styled",
+        set_overrides=common + ["outfit.armor=plate", "outfit.top=tunic"],
+    )
+    assert r_adv["mode"] == "rusty-human"
+    assert r_adv["verts"] <= 65535
+    assert r_plate["verts"] <= 65535
+
+    pa = json.loads(Path(r_adv["parts_json"]).read_text())
+    pb = json.loads(Path(r_plate["parts_json"]).read_text())
+    # Exact 4-part semantic partition with mirror-equal hands
+    for pt in (pa["tri_part_ids"], pb["tri_part_ids"]):
+        arr = np.asarray(pt, dtype=np.int32)
+        assert int((arr == 0).sum()) > 500
+        assert int((arr == 1).sum()) > 500
+        assert int((arr == 2).sum()) > 100
+        assert int((arr == 2).sum()) == int((arr == 3).sum())
+
+    # 0.00 mm bone/socket drift between outfits on the same base body
+    for jname in pa["joints"]:
+        assert np.allclose(pa["joints"][jname], pb["joints"][jname], atol=5e-4)
+    sa = {s["name"]: np.array(s["rest_pos"]) for s in pa["sockets"]}
+    sb = {s["name"]: np.array(s["rest_pos"]) for s in pb["sockets"]}
+    assert set(sa.keys()) == {"weapon_r", "weapon_l", "head_attach", "shoulder_r", "shoulder_l", "back_attach"}
+    for k in ("weapon_r", "weapon_l", "head_attach"):
+        assert np.allclose(sa[k], sb[k], atol=5e-4)
+

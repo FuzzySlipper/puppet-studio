@@ -35,6 +35,8 @@ from .orbit_vdtm import (
 )
 
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "parametric_humanoid.mjs"
+RUSTY_HUMAN_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "rusty_human_proxy.ts"
+DEFAULT_RUSTY_HUMAN_DIR = Path("/home/agent/dev/experiments/rusty-human")
 
 # Exact mirror of DEFAULT_SLIDERS & SLIDER_BOUNDS in scripts/parametric_humanoid.mjs
 DEFAULT_SLIDERS: dict[str, float] = {
@@ -692,4 +694,176 @@ def generate_parametric_proxy(
         print("  Adjusted sliders: (all at default)", file=sys.stderr)
     print(f"  Hand-edit line:\n    {edit_cmd}\n", file=sys.stderr)
 
+    return rec
+
+
+def generate_rusty_human_proxy(
+    char_dir: Path,
+    *,
+    preset: str = "mpfb-wayfarer",
+    params_path: Path | None = None,
+    set_overrides: list[str] | None = None,
+    pose: str = "portrait",
+    quality: str = "medium",
+    surface: str = "styled",
+    solidify: bool = True,
+    bank_dir: Path | None = None,
+    rusty_human_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Generate a VDTM proxy mesh & `parametric_parts.json` via the `rusty-human` (MPFB2) backend.
+
+    Bakes 8-weight posed geometry via `snapshot(human, true)`, solidifies `DoubleSide` thin shells
+    for single-sided backface culling, and emits exact canonical joints, 6 analytic sockets, and
+    per-triangle part tags (`body`, `head`, `hand_r`, `hand_l`) compatible with `OrbitVDTMProxy`
+    and `export_rvdtm` (zero wrist slicing, zero alignment drift).
+    """
+    import os
+    import sys
+
+    t0 = time.monotonic()
+    rh_dir = Path(rusty_human_dir or os.environ.get("RUSTY_HUMAN_DIR") or DEFAULT_RUSTY_HUMAN_DIR).resolve()
+    if not (rh_dir / "src" / "core" / "index.ts").is_file():
+        raise FileNotFoundError(
+            f"rusty-human repo not found at {rh_dir}; set RUSTY_HUMAN_DIR or clone rusty-human there."
+        )
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("`node` not found on PATH; required for rusty-human proxy generation.")
+
+    vdir = char_dir / ORBIT_DIR / VDTM_DIR
+    vdir.mkdir(parents=True, exist_ok=True)
+    proxy_glb = vdir / "proxy.glb"
+    parts_json = vdir / "parametric_parts.json"
+    params_file = vdir / "proxy_params.json"
+    mannequin_path = char_dir / ORBIT_DIR / "guide" / "mannequin.json"
+
+    cmd = [
+        node,
+        "--import",
+        "tsx",
+        str(RUSTY_HUMAN_SCRIPT_PATH),
+        "--preset",
+        str(preset),
+        "--pose",
+        str(pose),
+        "--quality",
+        str(quality),
+        "--surface",
+        str(surface),
+        "--out",
+        str(proxy_glb),
+        "--parts-out",
+        str(parts_json),
+    ]
+    if mannequin_path.is_file():
+        cmd.extend(["--mannequin", str(mannequin_path)])
+    if params_path is not None and Path(params_path).is_file():
+        cmd.extend(["--params", str(params_path)])
+    if not solidify:
+        cmd.append("--no-solidify")
+    flat_sets: list[str] = []
+    for item in set_overrides or []:
+        for tok in str(item).split(","):
+            tok = tok.strip()
+            if tok:
+                cmd.extend(["--set", tok])
+                flat_sets.append(tok)
+
+    env = dict(os.environ)
+    env["RUSTY_HUMAN_DIR"] = str(rh_dir)
+    proc = subprocess.run(cmd, cwd=str(rh_dir), env=env, check=True, capture_output=True, text=True)
+    build_info = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    V_rest, F_rest = load_glb_trimesh(proxy_glb, weld_tol=0.0)
+    b_dir = bank_dir or (char_dir / ORBIT_DIR / "bank")
+    has_bank = (b_dir / "manifest.json").is_file() and (char_dir / ORBIT_DIR / "guide" / "cameras.json").is_file()
+
+    mean_iou: float | None = None
+    per_view_iou: dict[str, float] = {}
+    fit_check_png = vdir / "parametric_fit_check.png"
+    if has_bank:
+        views = _load_fit_views(char_dir, bank_dir=b_dir, n_views=8, fit_res=144)
+        hi_iou, hi_ious = _score_mesh_views(V_rest, F_rest, views, 144)
+        mean_iou = round(hi_iou, 4)
+        per_view_iou = {
+            f"f{f:02d}_{int(round(az))}deg": round(float(v), 4)
+            for (f, az, _, _), v in zip(views, hi_ious)
+        }
+        render_parametric_fit_check(
+            V_rest,
+            F_rest,
+            char_dir,
+            fit_check_png,
+            bank_dir=b_dir,
+            iou_before=mean_iou,
+            iou_after=mean_iou,
+            changed=None,
+        )
+
+    align_info = {
+        "mode": "rusty-human",
+        "preset": preset,
+        "quality": quality,
+        "surface": surface,
+        "scale": 1.0,
+        "yaw_deg": 0.0,
+        "translation": [0.0, 0.0, 0.0],
+        "drift_mm": 0.0,
+        "mean_iou": mean_iou,
+    }
+    np.savez(vdir / "aligned_mesh.npz", verts=V_rest.astype(np.float32), faces=F_rest.astype(np.int32))
+    (vdir / "aligned_mesh.json").write_text(json.dumps(align_info, indent=2) + "\n")
+
+    set_str = " ".join(f"--set {s}" for s in flat_sets)
+    edit_cmd = (
+        f"puppet-studio orbit vdtm-proxy {char_dir} --parametric --backend rusty-human "
+        f"--preset {preset} --pose {pose} --quality {quality} --surface {surface}"
+        + (f" {set_str}" if set_str else "")
+    )
+    parts_doc = json.loads(parts_json.read_text())
+    params_doc = {
+        "spec": "rusty-human-proxy-params/1",
+        "backend": "rusty-human",
+        "preset": preset,
+        "pose": pose,
+        "quality": quality,
+        "surface": surface,
+        "mean_iou": mean_iou,
+        "per_view_iou": per_view_iou,
+        "params": parts_doc.get("sliders", {}),
+        "overrides": flat_sets,
+        "edit_command": edit_cmd,
+    }
+    params_file.write_text(json.dumps(params_doc, indent=2) + "\n")
+
+    elapsed = round(time.monotonic() - t0, 2)
+    rec = {
+        "status": "ok",
+        "mode": "rusty-human",
+        "preset": preset,
+        "pose": pose,
+        "quality": quality,
+        "surface": surface,
+        "proxy_glb": str(proxy_glb),
+        "parts_json": str(parts_json),
+        "params_json": str(params_file),
+        "fit_check_png": str(fit_check_png) if fit_check_png.is_file() else None,
+        "verts": int(build_info["verts"]),
+        "tris": int(build_info["tris"]),
+        "part_tris": build_info.get("part_tris"),
+        "height_m": build_info.get("height_m"),
+        "mean_iou": mean_iou,
+        "seconds": elapsed,
+        "edit_command": edit_cmd,
+    }
+    (vdir / "proxy.json").write_text(json.dumps(rec, indent=2) + "\n")
+
+    print(
+        f"\n[rusty-human-proxy] {char_dir.name} ({preset}, {quality}/{surface}): "
+        f"{rec['verts']} verts, {rec['tris']} tris ({elapsed:.2f}s)",
+        file=sys.stderr,
+    )
+    if mean_iou is not None:
+        print(f"  8-view silhouette IoU: {mean_iou:.4f}", file=sys.stderr)
+    print(f"  Hand-edit line:\n    {edit_cmd}\n", file=sys.stderr)
     return rec
