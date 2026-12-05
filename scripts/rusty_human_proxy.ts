@@ -227,6 +227,14 @@ try {
     if (!si0 || !sw0) return out;
 
     const wRole = new Float32Array(4);
+    // Forearm unit vectors so low-LOD long forearm triangles never bleed into hand_r/hand_l
+    const faR = [joints.r_wrist[0] - joints.r_elbow[0], joints.r_wrist[1] - joints.r_elbow[1], joints.r_wrist[2] - joints.r_elbow[2]];
+    const faRL = Math.hypot(faR[0], faR[1], faR[2]) || 1;
+    faR[0] /= faRL; faR[1] /= faRL; faR[2] /= faRL;
+    const faL = [joints.l_wrist[0] - joints.l_elbow[0], joints.l_wrist[1] - joints.l_elbow[1], joints.l_wrist[2] - joints.l_elbow[2]];
+    const faLL = Math.hypot(faL[0], faL[1], faL[2]) || 1;
+    faL[0] /= faLL; faL[1] /= faLL; faL[2] /= faLL;
+
     for (let i = 0; i < count; i++) {
       wRole.fill(0);
       for (let k = 0; k < 4; k++) {
@@ -239,10 +247,15 @@ try {
           if (w > 0) wRole[roleByBone[si1.getComponent(i, k)] ?? 0] += w;
         }
       }
-      // Check hand first (wrist plane cleanly bound to hand_r/hand_l), then head+neck down to collar line
-      if (wRole[2] >= 0.45) out[i] = 2;
-      else if (wRole[3] >= 0.45) out[i] = 3;
-      else if (wRole[1] >= 0.35 && (surf.points[(start + i) * 3 + 1] + shift[1]) >= neckPos[1] - 0.045) out[i] = 1;
+      const vx = surf.points[(start + i) * 3] + shift[0];
+      const vy = surf.points[(start + i) * 3 + 1] + shift[1];
+      const vz = surf.points[(start + i) * 3 + 2] + shift[2];
+      const dR = (vx - joints.r_wrist[0]) * faR[0] + (vy - joints.r_wrist[1]) * faR[1] + (vz - joints.r_wrist[2]) * faR[2];
+      const dL = (vx - joints.l_wrist[0]) * faL[0] + (vy - joints.l_wrist[1]) * faL[1] + (vz - joints.l_wrist[2]) * faL[2];
+      // Check hand first (strictly distal of wrist - 1.5cm), then head+neck down to collar line
+      if (wRole[2] >= 0.45 && dR >= -0.015) out[i] = 2;
+      else if (wRole[3] >= 0.45 && dL >= -0.015) out[i] = 3;
+      else if (wRole[1] >= 0.35 && vy >= neckPos[1] - 0.045) out[i] = 1;
       else out[i] = 0;
     }
     return out;
