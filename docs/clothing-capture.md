@@ -1,6 +1,9 @@
 # Clothing capture: dressing the parametric body through an image-to-mesh pass
 
-**Status:** proposed (2026-12-03). Nothing here is built yet.
+**Status:** steps 4–6 prototyped in `experiments/rusty-human` (2026-12-04, commit 3e47adb).
+Registration, per-vertex measurement, shell rebuild and grading work on a synthetic round
+trip; hanging pieces and the render/dress/mesh steps are not built. See that repo's
+`docs/clothing-capture.md` for what runs and its known gaps.
 **Depends on:** a parametric base body in canonical `mannequin.json` space
 ([parametric-proxy-spec.md](parametric-proxy-spec.md)), currently being explored outside
 this repo in `experiments/rusty-human`.
