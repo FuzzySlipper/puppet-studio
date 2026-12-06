@@ -1856,17 +1856,37 @@ class OrbitVDTMProxy:
             pids = self.parametric_tri_part_ids
             self.head_tri_mask = (pids == 1)
             self.body_tri_mask = (pids != 1)
-            # Lock disjoint hand vertices cleanly onto their exact forearm bone (zero hip/thigh bleed!)
+            # Keep hand vertices free of hip/thigh/torso bone bleed.
+            # On watertight `unified_body` (rusty-human) meshes, preserve smooth forearm/upperarm weights
+            # across the wrist rather than slamming a hard step that can pinch the wrist ring.
             b_to_i = {str(b): i for i, b in enumerate(self.bone_names)}
-            for part_code, bname in ((2, "forearm_r"), (3, "forearm_l")):
-                if bname in b_to_i:
+            for part_code, fore_name, upper_name in ((2, "forearm_r", "upperarm_r"), (3, "forearm_l", "upperarm_l")):
+                if fore_name in b_to_i:
                     h_tris = self.F[pids == part_code]
                     if len(h_tris) > 0:
                         h_vids = np.unique(h_tris)
-                        self.bone_ids[h_vids] = 0
-                        self.bone_ids[h_vids, 0] = b_to_i[bname]
-                        self.bone_w[h_vids] = 0.0
-                        self.bone_w[h_vids, 0] = 1.0
+                        fi = b_to_i[fore_name]
+                        if self.unified_body and upper_name in b_to_i:
+                            ui = b_to_i[upper_name]
+                            bids_h = self.bone_ids[h_vids]
+                            bw_h = self.bone_w[h_vids]
+                            keep = (bids_h == fi) | (bids_h == ui)
+                            bw_h = np.where(keep, bw_h, 0.0)
+                            s = bw_h.sum(axis=1, keepdims=True)
+                            zero_m = (s[:, 0] <= 1e-6)
+                            if np.any(zero_m):
+                                bids_h[zero_m] = 0
+                                bids_h[zero_m, 0] = fi
+                                bw_h[zero_m] = 0.0
+                                bw_h[zero_m, 0] = 1.0
+                                s[zero_m] = 1.0
+                            self.bone_ids[h_vids] = bids_h
+                            self.bone_w[h_vids] = bw_h / s
+                        else:
+                            self.bone_ids[h_vids] = 0
+                            self.bone_ids[h_vids, 0] = fi
+                            self.bone_w[h_vids] = 0.0
+                            self.bone_w[h_vids, 0] = 1.0
         else:
             self.head_tri_mask, self.body_tri_mask = self.rig.head_split(self.V_rest, self.F, self.bone_ids, self.rest_joints)
 
@@ -2983,6 +3003,8 @@ def export_rvdtm(
     header: dict[str, Any] = {
         "version": 1,
         "name": char_dir.name,
+        "unified_body": bool(proxy.unified_body),
+        "default_trim": 0.0 if proxy.unified_body else 1.0,
         "target": [float(x) for x in proxy.target],
         "ortho_scale": float(proxy.ortho_scale),
         "pitch_deg": float(proxy.pitch_deg),

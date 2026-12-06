@@ -233,9 +233,10 @@ void main() {
 
     vec4 texel = textureLod(u_view_colors, vec3(uv_clamped, float(c)), 0.0);
     bool in_paint = in_bounds && (texel.a > 0.25);
+    bool in_margin = unoccluded && in_bounds && !in_paint && texel.a > 0.0157;
     bool is_valid = unoccluded && in_paint;
 
-    float vis_mult = in_paint ? mix(1e-4, 1.0, occ_soft) : 1e-6;
+    float vis_mult = in_paint ? mix(1e-4, 1.0, occ_soft) : (in_margin ? (0.18 * occ_soft) : 1e-6);
     float score = pow(align, sharpness) * pow(facing + 0.22, 0.65) * vis_mult;
 
     if (score > sc1) {
@@ -254,7 +255,6 @@ void main() {
     // colour outward and marks those texels with a faint alpha (6 of 255; the cut is at 4). Taking
     // that beats handing a sliver of surface to the edge of a neighbouring painting, which is
     // what left stair-steps along the shoulders.
-    bool in_margin = unoccluded && in_bounds && !in_paint && texel.a > 0.0157;
     float h_l = u_head_sharpness * log(max(align, 1e-4))
               + (is_valid ? 0.0 : (in_margin ? -10.0 : (in_paint ? -1.0e4 : -2.0e4)));
     if (align > top_align) {
@@ -1505,6 +1505,7 @@ void main() {
       this.camera.ortho = h.ortho_scale * 1.15;
       this.camera.pitch = h.pitch_deg;
       this.camera.az = 0;
+      this.camera.trim = (typeof h.default_trim === 'number') ? h.default_trim : (h.unified_body ? 0.0 : 1.0);
       const clipNames = Object.keys(parsed.clips);
       if (!clipNames.includes(this.anim.clip)) {
         this.anim.clip = clipNames.includes('idle') ? 'idle' : (clipNames[0] || 'rest');

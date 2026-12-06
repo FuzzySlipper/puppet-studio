@@ -459,6 +459,8 @@
         topPill.textContent = 'loading…';
         const parsed = await vp.loadBodyUrl(url);
         const h = parsed.header;
+        const trimBtnEl = document.getElementById('btn-trim');
+        if (trimBtnEl) trimBtnEl.classList.toggle('active', vp.camera.trim > 0.5);
         topPill.textContent = h.name;
         document.getElementById('st-verts').textContent = h.vertex_count.toLocaleString();
         document.getElementById('st-tris').textContent = Math.round(h.index_count / 3).toLocaleString();

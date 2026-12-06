@@ -424,15 +424,41 @@ try {
       fixedPartId = 0;
     }
 
+    // Weld duplicate UV-seam vertices within 0.1 mm inside this mesh part so body.skin is 100% watertight
+    // across wrists, forearms, neck, and legs (zero UV-seam tears during skeletal animation!).
     const vBase = outPos.length / 3;
+    const localToGlobal = new Int32Array(part.count);
+    const weldMap = new Map<string, number>();
+    const weldNormX: number[] = [];
+    const weldNormY: number[] = [];
+    const weldNormZ: number[] = [];
+    let uniqueCount = 0;
+
     for (let i = 0; i < part.count; i++) {
       const si = (part.start + i) * 3;
-      outPos.push(
-        surf.points[si] + shift[0],
-        surf.points[si + 1] + shift[1],
-        surf.points[si + 2] + shift[2],
-      );
-      outNorm.push(surf.normals[si], surf.normals[si + 1], surf.normals[si + 2]);
+      const px = surf.points[si] + shift[0];
+      const py = surf.points[si + 1] + shift[1];
+      const pz = surf.points[si + 2] + shift[2];
+      const nx = surf.normals[si], ny = surf.normals[si + 1], nz = surf.normals[si + 2];
+      const key = `${Math.round(px * 1e4)},${Math.round(py * 1e4)},${Math.round(pz * 1e4)}`;
+      let wid = weldMap.get(key);
+      if (wid === undefined) {
+        wid = uniqueCount++;
+        weldMap.set(key, wid);
+        outPos.push(px, py, pz);
+        weldNormX.push(nx);
+        weldNormY.push(ny);
+        weldNormZ.push(nz);
+      } else {
+        weldNormX[wid] += nx;
+        weldNormY[wid] += ny;
+        weldNormZ[wid] += nz;
+      }
+      localToGlobal[i] = vBase + wid;
+    }
+    for (let w = 0; w < uniqueCount; w++) {
+      const len = Math.hypot(weldNormX[w], weldNormY[w], weldNormZ[w]) || 1;
+      outNorm.push(weldNormX[w] / len, weldNormY[w] / len, weldNormZ[w] / len);
     }
 
     const triRoles: number[] = [];
@@ -440,6 +466,10 @@ try {
       const la = surf.faces[t] - part.start;
       const lb = surf.faces[t + 1] - part.start;
       const lc = surf.faces[t + 2] - part.start;
+      const ga = localToGlobal[la];
+      const gb = localToGlobal[lb];
+      const gc = localToGlobal[lc];
+      if (ga === gb || gb === gc || gc === ga) continue;
       let pid = fixedPartId;
       if (skinVertRoles) {
         const ra = skinVertRoles[la], rb = skinVertRoles[lb], rc = skinVertRoles[lc];
@@ -453,7 +483,7 @@ try {
           pid = 0;
         }
       }
-      outTris.push([vBase + la, vBase + lb, vBase + lc]);
+      outTris.push([ga, gb, gc]);
       triPartIds.push(pid);
       triRoles.push(pid);
     }
@@ -463,26 +493,27 @@ try {
     const canSolidify =
       isDoubleSide &&
       name !== 'hair.eyebrows' &&
-      (outPos.length / 3) + part.count < 64500;
+      (outPos.length / 3) + uniqueCount < 64500;
     if (canSolidify) {
       const innerBase = outPos.length / 3;
       const inset = 0.0015;
-      for (let i = 0; i < part.count; i++) {
-        const si = (part.start + i) * 3;
-        const nx = surf.normals[si], ny = surf.normals[si + 1], nz = surf.normals[si + 2];
+      for (let w = 0; w < uniqueCount; w++) {
+        const gi = (vBase + w) * 3;
+        const nx = outNorm[gi], ny = outNorm[gi + 1], nz = outNorm[gi + 2];
         outPos.push(
-          surf.points[si] + shift[0] - nx * inset,
-          surf.points[si + 1] + shift[1] - ny * inset,
-          surf.points[si + 2] + shift[2] - nz * inset,
+          outPos[gi] - nx * inset,
+          outPos[gi + 1] - ny * inset,
+          outPos[gi + 2] - nz * inset,
         );
         outNorm.push(-nx, -ny, -nz);
       }
       let ti = 0;
       for (let t = fStart; t < fStart + nIdx; t += 3) {
-        const la = surf.faces[t] - part.start;
-        const lb = surf.faces[t + 1] - part.start;
-        const lc = surf.faces[t + 2] - part.start;
-        outTris.push([innerBase + la, innerBase + lc, innerBase + lb]); // reversed winding!
+        const ga = localToGlobal[surf.faces[t] - part.start];
+        const gb = localToGlobal[surf.faces[t + 1] - part.start];
+        const gc = localToGlobal[surf.faces[t + 2] - part.start];
+        if (ga === gb || gb === gc || gc === ga) continue;
+        outTris.push([innerBase + (ga - vBase), innerBase + (gc - vBase), innerBase + (gb - vBase)]); // reversed winding!
         triPartIds.push(triRoles[ti++]);
       }
     }

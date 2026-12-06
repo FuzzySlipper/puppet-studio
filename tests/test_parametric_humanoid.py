@@ -187,13 +187,25 @@ def test_rusty_human_backend_zero_drift_and_part_tags(tmp_path: Path):
 
     pa = json.loads(Path(r_adv["parts_json"]).read_text())
     pb = json.loads(Path(r_plate["parts_json"]).read_text())
-    # Exact 4-part semantic partition with mirror-equal hands
+    # Exact 4-part semantic partition with mirror-equal hands and 0 unwelded wrist seam edges
     for pt in (pa["tri_part_ids"], pb["tri_part_ids"]):
         arr = np.asarray(pt, dtype=np.int32)
         assert int((arr == 0).sum()) > 500
         assert int((arr == 1).sum()) > 500
         assert int((arr == 2).sum()) > 100
         assert int((arr == 2).sum()) == int((arr == 3).sum())
+
+    from collections import Counter
+    from puppet_studio.orbit_vdtm import load_glb_trimesh
+
+    Va, Fa = load_glb_trimesh(Path(r_adv["proxy_glb"]), weld_tol=0.0)
+    ec = Counter()
+    for a, b, c in Fa:
+        for u, v in ((a, b), (b, c), (c, a)):
+            ec[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+    rw = np.asarray(pa["joints"]["r_wrist"], dtype=np.float64)
+    wrist_open = sum(1 for (u, v), cnt in ec.items() if cnt == 1 and float(np.linalg.norm(0.5 * (Va[u] + Va[v]) - rw)) < 0.08)
+    assert wrist_open == 0, f"Expected 0 unwelded wrist seam edges, got {wrist_open}"
 
     # 0.00 mm bone/socket drift between outfits on the same base body
     for jname in pa["joints"]:
